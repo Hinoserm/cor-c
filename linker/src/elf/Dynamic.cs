@@ -9,19 +9,20 @@ namespace Corsac.Lang.Elf;
 /// that name a shared object and let the system loader finish the link.
 ///
 /// The image of a shared object, which is the executable's layout with the
-/// loader's tables folded into the read-only segment:
+/// loader's tables in the read-only class (Linker.AssignAddresses: each class
+/// begins a page of the file and of memory):
 ///
 ///   0x0000  ELF header, program headers                \
-///           .interp (executables only)                 |
-///           .hash, .dynsym, .dynstr                    |  PT_LOAD R X
-///           .rel.dyn, .rel.plt, .plt                   |
-///           .text, .rodata                             /
+///           .interp (executables only)                 |  PT_LOAD R
+///           .hash, .dynsym, .dynstr, .rel.dyn, .rel.plt |
+///           .rodata                                    /
+///   next page  .plt, .text                             -  PT_LOAD R E
 ///   next page
-///           .data                                      \
-///           .got  (three reserved words, then a slot    |  PT_LOAD RW
-///                  per symbol reached indirectly)       |
+///           .data.rel.ro, .data.rel.ro.imports         \  (PT_GNU_RELRO,
+///           .got  (three reserved words, then a slot    |   to a page)
+///                  per symbol reached indirectly)       |  PT_LOAD RW
 ///           .dynamic                                   |
-///           .bss                                       /
+///           the strings, numbers, .data, .bss          /
 ///
 /// Two decisions are worth naming, because they are choices and not the
 /// only possibility:
@@ -845,8 +846,11 @@ public static partial class Linker
         }
         if (dyn.PageRelocations)
         {
+            // The relocation tables on pages of their own in the read-only
+            // class: they start one, and what follows them (.rodata) starts
+            // the next (the binder gives their whole pages back).
             dyn.RelDyn.Align = Math.Max(dyn.RelDyn.Align, 4096);
-            layout.Text.Align = Math.Max(layout.Text.Align, 4096);
+            layout.ReadOnlyData.Align = Math.Max(layout.ReadOnlyData.Align, 4096);
         }
         layout.ReadOnly.Add(dyn.Hash);
         if (dyn.Shared)
@@ -858,19 +862,22 @@ public static partial class Linker
         layout.ReadOnly.Add(dyn.DynStr);
         layout.ReadOnly.Add(dyn.RelDyn);
         layout.ReadOnly.Add(dyn.RelPlt);
-        layout.ReadOnly.Add(dyn.Plt);
-        layout.ReadOnly.Add(layout.Text);
         layout.ReadOnly.Add(layout.ReadOnlyData);
-        // The numbers first, then the loader-written runs together -- the
-        // strings, the relocated constants, the imports -- so the number
-        // tables share a page with a loader write at one end only.
-        layout.Writable.Add(layout.Numbers);
-        layout.Writable.Add(layout.Objects);
+        layout.Executable.Add(dyn.Plt);
+        layout.Executable.Add(layout.Text);
+        // THE RELOCATED RUN FIRST, ending on a page (PT_GNU_RELRO, which a
+        // loader seals once it has bound the image: nothing writes these after
+        // the binding, DT_INIT included); then what stays writable -- the
+        // strings beside the run's loader writes, the numbers after them, so
+        // the number tables meet a loader write at one end only.
         layout.Writable.Add(layout.RelocatedConstants);
         layout.Writable.Add(layout.RelocatedImports);
-        layout.Writable.Add(layout.Data);
         layout.Writable.Add(dyn.Got);
         layout.Writable.Add(dyn.Dynamic);
+        layout.RelroEnd = dyn.Dynamic;
+        layout.Writable.Add(layout.Objects);
+        layout.Writable.Add(layout.Numbers);
+        layout.Writable.Add(layout.Data);
         layout.Writable.Add(layout.Bss);
     }
 

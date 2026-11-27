@@ -77,6 +77,8 @@ internal static class Elf
     public const uint PtInterp = 3;
     public const uint PtNote = 4;
     public const uint PtGnuStack = 0x6474e551;
+    /// <summary>The run a loader makes read-only once it has bound the image (GNU's -z relro): .data.rel.ro, .got, .dynamic.</summary>
+    public const uint PtGnuRelro = 0x6474e552;
 
     /// <summary>
     /// The dynamic array tags this linker writes. Everything the system

@@ -12,14 +12,14 @@ namespace Corsac.Lang.Elf;
 /// repository, "Modules").
 ///
 ///   0x0000  ELF header, program headers                \
-///           .hash, .dynsym, .dynstr                    |  PT_LOAD R X
-///           .rel.dyn                                   |
-///           .text, .rodata                             /
-///   next page
-///           numbers, the strings (writable: a lock)     \
-///           .data.rel.ro (descriptors)                  |
-///           .data.rel.ro.imports                        |  PT_LOAD RW
-///           .data, .got, .dynamic, .bss                 /
+///           .hash, .dynsym, .dynstr                    |  PT_LOAD R
+///   page    .rel.dyn (pages of its own: given back)    |
+///   page    .rodata                                    /
+///   page    .text                                      -  PT_LOAD R E
+///   page    .data.rel.ro (descriptors)                 \  PT_GNU_RELRO
+///           .data.rel.ro.imports, .got, .dynamic       |  (sealed after
+///   page    the strings (writable: a lock), numbers    |  binding) -- RW
+///           .data, .bss                                /
 ///           .corsac.modinfo   name, ring, aliases, dependencies
 ///
 /// It is a shared object as any library is, so the kernel's binder
@@ -175,6 +175,11 @@ public static partial class Linker
             if (r.Kind is not (RelocKind.Relative or RelocKind.Abs32 or RelocKind.Abs64 or RelocKind.GlobData or RelocKind.JumpSlot)
                 && !(relocatedText && r.Kind == RelocKind.Rel32))
                 errors.Add($"'{r.Symbol}' needs a {r.Kind} relocation, which the kernel's binder does not apply");
+            // NOTHING IS WRITTEN IN THE READ-ONLY CLASS: its pages are mapped
+            // read-only once bound (W^X), relocated text's .text alone being
+            // written in place (DT_TEXTREL).
+            if (r.Section.Kind == SectionKind.ReadOnlyData)
+                errors.Add($"'{r.Symbol}' would be relocated in {r.Section.Name}, the module's read-only class, which its binder never writes");
             // A KERNEL NAME REACHED PC-RELATIVE FROM A LONG-MODE MODULE is an
             // address in the kernel's image: a value that is none -- a
             // layout's absolute one -- means nothing as a distance, and data

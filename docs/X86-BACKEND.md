@@ -319,16 +319,23 @@ position-independent.
 
 | Header | Contents |
 |---|---|
-| `PT_LOAD` R+X | the ELF header, `.interp`, `.hash`, `.gnu.hash` and `.corsac.names64` (shared objects and modules), `.dynsym`, `.dynstr`, `.rel.dyn`, `.rel.plt`, `.plt`, `.text`, `.rodata` |
-| `PT_LOAD` R+W | `.data`, `.got`, `.dynamic`, `.bss` (the zero tail is `p_memsz - p_filesz`) |
+| `PT_LOAD` R | the ELF header, `.interp`, `.hash`, `.gnu.hash` and `.corsac.names64` (shared objects and modules), `.dynsym`, `.dynstr`, `.rel.dyn`, `.rel.plt`, `.rodata` |
+| `PT_LOAD` R+X | `.plt`, `.text` |
+| `PT_LOAD` R+W | `.data.rel.ro`, `.data.rel.ro.imports`, `.got`, `.dynamic` (to a page), then the strings, the numbers, `.data`, `.bss` (the zero tail is `p_memsz - p_filesz`) |
 | `PT_GNU_STACK` R+W | no execute permission on the stack |
+| `PT_GNU_RELRO` R | `.data.rel.ro` to `.dynamic`, ending on a page: what a loader seals once it has bound the image |
 | `PT_INTERP` | executables only: `/lib/ld-linux.so.2` |
 | `PT_DYNAMIC` | `.dynamic` |
 
-Both `PT_LOAD`s are page-aligned and the read-only one is genuinely
-read-only: **there is never a relocation in a text or rodata page**, so
-the whole R+X mapping is shareable between every process running the
-image. `DT_TEXTREL` is never emitted for code the generator made
+Every `PT_LOAD` begins a page of the file and of memory, so no page holds
+two classes and nothing is mapped with another's rights (W^X, as GNU ld's
+`-z separate-code` and LLD's order: R, R+X, R+W). The read-only and
+executable ones are genuinely read-only: **there is never a relocation in a
+text or rodata page**, so both mappings are shareable between every process
+running the image. A kernel (a link given `--paddr`) is laid out text
+first, its headers in the file but in no segment, each class on a
+`--class-align` boundary (2 MiB keeps a 64-bit kernel's large pages whole
+across the permissions); a flat image keeps one unpadded run. `DT_TEXTREL` is never emitted for code the generator made
 position-independent; the linker writes it (and `DF_TEXTREL`) only when
 an object it was given asks for a relocation in text, and such a build
 is a bug in whatever made that object rather than something the loader

@@ -185,7 +185,7 @@ public static partial class Linker
         {
             thunks = new OutputSection(".text$imports", SectionKind.Code) { Align = 4, Size = (uint)(imports.Count * PeThunkBytes) };
             thunks.Content = new byte[thunks.Size];
-            layout.ReadOnly.Insert(layout.ReadOnly.IndexOf(layout.Text) + 1, thunks);
+            layout.Executable.Insert(layout.Executable.IndexOf(layout.Text) + 1, thunks);
             for (int i = 0; i < imports.Count; i++)
             {
                 layout.Globals[imports[i].Symbol] = new Definition("the import directory", thunks, (ulong)(i * PeThunkBytes), null);

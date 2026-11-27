@@ -12,6 +12,7 @@ public static class ObjectLinkCommand
     public static int Run(string[] args, IUnitBackend? backend = null)
     {
         Linker.WritableAlign = 0;   // this link's alone
+        Linker.ClassAlign = 0;
         string? output = null;
         string entry = "_start";
         ulong? baseAddress = null;
@@ -97,7 +98,7 @@ public static class ObjectLinkCommand
             if (arg.StartsWith("--cpu=") || arg.StartsWith("--fpu=")
                 || Lang.X86.X86Cpu.IsSwitch(arg))
             { cpuArguments.Add(arg); continue; }
-            if (arg is "-o" or "--entry" or "--base" or "--paddr" or "--data-align" or "--lto-backend" or "--lto-import-bytes")
+            if (arg is "-o" or "--entry" or "--base" or "--paddr" or "--data-align" or "--class-align" or "--lto-backend" or "--lto-import-bytes")
             {
                 if (++i == args.Length) return Fail("missing value for " + arg);
                 if (arg == "-o") output = args[i];
@@ -120,6 +121,12 @@ public static class ObjectLinkCommand
                         // A power of two of whole pages: a large page's size.
                         if (address < Elf.PageSize || (address & (address - 1)) != 0 || address > 1UL << 30) return Fail("--data-align takes a power of two from 4096 to 1 GiB");
                         Linker.WritableAlign = address;
+                    }
+                    else if (arg == "--class-align")
+                    {
+                        // A kernel's classes (--paddr): each on a large page of its own.
+                        if (address < Elf.PageSize || (address & (address - 1)) != 0 || address > 1UL << 30) return Fail("--class-align takes a power of two from 4096 to 1 GiB");
+                        Linker.ClassAlign = address;
                     }
                     else physicalAddress = address;
                 }
@@ -195,6 +202,9 @@ public static class ObjectLinkCommand
             shared = true;
         }
         if (flat && physicalAddress is not null) return Fail("--paddr is for ELF output; use --base for flat images");
+        // A kernel's classes alone are aligned so (Linker.AssignAddresses): a
+        // program's, a library's and a flat image's never are.
+        if (Linker.ClassAlign != 0 && physicalAddress is null) return Fail("--class-align is for a kernel's image: give it with --paddr");
         if (closed && (shared || sharedLibraries.Count > 0)) return Fail("--closed is for an image linked against no shared library");
         if ((shared || sharedLibraries.Count > 0) && (flat || physicalAddress is not null))
             return Fail("shared libraries cannot be combined with flat output or a physical address");

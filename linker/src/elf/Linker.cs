@@ -16,23 +16,33 @@ namespace Corsac.Lang.Elf;
 /// PT_DYNAMIC as more program headers, GOT and PLT relocations as more
 /// cases in <see cref="Relocate"/> -- without reordering them.
 ///
-/// Memory image, with the traditional i386 Linux load address:
+/// Memory image, W^X: each class of protection a PT_LOAD of its own, each
+/// beginning on a page of the file and of memory alike -- no file page holds
+/// two classes, so nothing of one is ever mapped with another's rights (GNU
+/// ld's -z separate-code, LLD's order):
 ///
-///   0x08048000  ELF header, program headers      \  PT_LOAD R X
-///               .text, .rodata                   /
-///   next page + (file offset mod 4096)
-///               .data                            \  PT_LOAD RW
-///               .bss  (memsz > filesz)           /
+///   0x08048000  ELF header, program headers      \  PT_LOAD R
+///               (dynamic tables), .rodata         /
+///   next page   (.plt), .text                    -   PT_LOAD R E
+///   next page   (.data.rel.ro, .got, .dynamic:      \  PT_LOAD RW
+///               PT_GNU_RELRO, ending on a page)    |
+///               numbers, the strings, .data, .bss  /   (memsz > filesz)
 ///   not loaded  .corsac.meta and other notes, .symtab, .strtab, .shstrtab
 ///
-/// The RW segment's address is congruent to its file offset modulo the
-/// page size, which is what lets the kernel mmap it rather than copy it,
-/// and why there is a gap in the address space and not in the file.
+/// A KERNEL (a link given --paddr) is text first: its first PT_LOAD is R E
+/// at the base, the ELF and program headers in the file and in no segment
+/// (its loader reads them there), then R, then RW, each class on a
+/// --class-align boundary (2 MiB keeps a 64-bit kernel's large pages whole
+/// across the permissions, as Linux's X86_ALIGN_RODATA and Windows' Pad
+/// sections do). A flat image keeps one run with no padding at all.
 /// </summary>
 public static partial class Linker
 {
     /// <summary>--data-align: where the writable segment may start (its address a multiple of this); 0 for the next page.</summary>
     public static ulong WritableAlign { get; set; }
+
+    /// <summary>--class-align: a kernel's every class of protection (text, read-only data, data) starts on a multiple of this; 0 for a page.</summary>
+    public static ulong ClassAlign { get; set; }
 
     /// <summary>Managed shared-library initializer entry point.</summary>
     public const string SharedInitName = Elf.SharedInitName;
@@ -162,7 +172,7 @@ public static partial class Linker
         {
             loadAddress = Elf.DefaultLoadAddress64;
         }
-        Layout layout = new(loadAddress) { LoadBias = loadAddress - (physicalAddress ?? loadAddress), LongMode = isLongMode };
+        Layout layout = new(loadAddress) { LoadBias = loadAddress - (physicalAddress ?? loadAddress), LongMode = isLongMode, Kernel = physicalAddress is not null };
         layout.ArrangeStatic();
         AddManagedMetadata(inputs, layout, errors);
         Merge(inputs, layout, errors);
@@ -401,7 +411,9 @@ public static partial class Linker
     {
         layout.HeaderBytes = 0;
         ulong at = layout.LoadAddress;
-        foreach (OutputSection s in layout.ReadOnly.Concat(layout.Writable))
+        // The old single run: the entry first (a flat image is entered at its
+        // first byte), no class padded -- stage 2's bytes are budgeted.
+        foreach (OutputSection s in layout.Executable.Concat(layout.ReadOnly).Concat(layout.Writable))
         {
             if (s.Size == 0)
             {
@@ -625,7 +637,23 @@ public static partial class Linker
         /// dynamic one inserts the loader's tables around those.
         /// </summary>
         public List<OutputSection> ReadOnly { get; } = new();
+        /// <summary>The executable class: .plt, .text (and a PE image's import thunks).</summary>
+        public List<OutputSection> Executable { get; } = new();
         public List<OutputSection> Writable { get; } = new();
+
+        /// <summary>A kernel's image (a link given --paddr): text first, its headers in no segment (AssignAddresses).</summary>
+        public bool Kernel { get; init; }
+
+        /// <summary>The last section of the writable class's relocated run (.dynamic): PT_GNU_RELRO ends on the page after it; null where there is none.</summary>
+        public OutputSection? RelroEnd { get; set; }
+
+        /// <summary>The loaded classes in address order: R, R E, RW -- a kernel's R E, R, RW.</summary>
+        public IEnumerable<List<OutputSection>> Classes()
+        {
+            if (Kernel) { yield return Executable; yield return ReadOnly; }
+            else { yield return ReadOnly; yield return Executable; }
+            yield return Writable;
+        }
 
         /// <summary>The dynamic-linking state, or null for a static link.</summary>
         public Dyn? Dyn { get; set; }
@@ -645,14 +673,11 @@ public static partial class Linker
         /// <summary>All output sections in file and address order, empty ones included.</summary>
         public IEnumerable<OutputSection> All()
         {
-            foreach (OutputSection s in ReadOnly)
-            {
-                yield return s;
-            }
-            foreach (OutputSection s in Writable)
-            {
-                yield return s;
-            }
+            foreach (List<OutputSection> loaded in Classes())
+                foreach (OutputSection s in loaded)
+                {
+                    yield return s;
+                }
             foreach (OutputSection s in Extra)
             {
                 yield return s;
@@ -666,7 +691,7 @@ public static partial class Linker
         /// <summary>The default arrangement: code and constants, then data and zeroes.</summary>
         public void ArrangeStatic()
         {
-            ReadOnly.Add(Text);
+            Executable.Add(Text);
             ReadOnly.Add(ReadOnlyData);
             Writable.Add(Objects);
             Writable.Add(Numbers);
@@ -861,16 +886,24 @@ public static partial class Linker
 
     private static void AssignAddresses(Layout layout)
     {
-        uint rwSize = 0;
-        foreach (OutputSection s in layout.Writable)
-        {
-            rwSize += s.Size;
-        }
-        bool hasRw = rwSize != 0;
-        // PT_LOAD for text, PT_LOAD for data if any, PT_GNU_STACK so the
-        // kernel maps the stack non-executable, and the two the dynamic
-        // linker needs when there is one.
-        int segmentCount = 1 + (hasRw ? 1 : 0) + 1;
+        bool kernel = layout.Kernel;
+        ulong page = Elf.PageSize;
+        static bool Loaded(List<OutputSection> sections) => sections.Any(s => s.Size != 0);
+        // R holds the headers in every image but a kernel's, so it is always
+        // there; a kernel's has one only with read-only data.
+        bool hasR = !kernel || Loaded(layout.ReadOnly);
+        bool hasX = Loaded(layout.Executable);
+        bool hasRw = Loaded(layout.Writable);
+        // THE RELOCATED RUN of the writable class -- .data.rel.ro, its
+        // imports, .got, .dynamic, all final once the loader has bound them
+        // -- under PT_GNU_RELRO, which a loader makes read-only after binding.
+        List<OutputSection> relroRun = layout.RelroEnd is null ? new()
+            : layout.Writable.Take(layout.Writable.IndexOf(layout.RelroEnd) + 1).ToList();
+        bool relro = hasRw && relroRun.Any(s => s.Size != 0);
+        // A PT_LOAD a class, PT_GNU_STACK so the kernel maps the stack
+        // non-executable, PT_GNU_RELRO, and the two the dynamic linker needs
+        // when there is one.
+        int segmentCount = (hasR ? 1 : 0) + (hasX ? 1 : 0) + (hasRw ? 1 : 0) + 1 + (relro ? 1 : 0);
         // The CORSAC program note has a program header of its own, and the
         // resources are a loadable segment; both are known before layout.
         if (_program is not null)
@@ -890,63 +923,88 @@ public static partial class Linker
             ? (uint)(Elf.Header64Size + segmentCount * Elf.ProgramHeader64Size)
             : (uint)(Elf.HeaderSize + segmentCount * Elf.ProgramHeaderSize);
 
-        // The first segment starts at file offset 0 so the headers are
-        // mapped along with the code; ld does the same, and gdb expects it.
+        // The headers at file offset 0: mapped with the read-only class, which
+        // starts there (ld and gdb expect them mapped) -- or, in a kernel, in
+        // no segment at all, its text at the base on the file's next page.
         uint off = layout.HeaderBytes;
-        foreach (OutputSection s in layout.ReadOnly)
+        ulong addr = checked(layout.LoadAddress + off);
+        if (kernel)
         {
-            if (s.Size == 0)
-            {
-                continue;
-            }
-            off = Elf.AlignUp(off, s.Align);
-            s.FileOffset = off;
-            s.Addr = checked(layout.LoadAddress + off);
-            off = checked(off + s.Size);
+            off = checked((uint)Elf.AlignUp(off, page));
+            addr = layout.LoadAddress;
         }
-        uint rxEnd = off;
-        layout.Segments.Add(new ProgramHeader(Elf.PtLoad, 0, layout.LoadAddress, rxEnd, rxEnd, Elf.PfR | Elf.PfX, Elf.PageSize));
-
-        if (hasRw)
+        ulong classAlign = kernel && ClassAlign > page ? ClassAlign : page;
+        bool first = true;
+        foreach (List<OutputSection> sections in layout.Classes())
         {
-            uint align = 4;
-            foreach (OutputSection s in layout.Writable)
+            bool writable = sections == layout.Writable, executable = sections == layout.Executable;
+            if (!(writable ? hasRw : executable ? hasX : hasR)) continue;
+            uint classOffset;
+            ulong classAddr;
+            if (first && !kernel)
             {
-                align = Math.Max(align, s.Align);
+                // The read-only class from the very first byte, headers included.
+                classOffset = 0;
+                classAddr = layout.LoadAddress;
             }
-            off = Elf.AlignUp(off, align);
-            // --data-align N: the writable segment starts on an N-byte
-            // boundary of the address space, its first byte on it (the
-            // file padded to a page so the offset stays congruent) -- so an
-            // image whose text and read-only data end short of it can be
-            // mapped by large pages, read-only ones and writable ones
-            // sharing none (a kernel's 4 MiB pages, 2 MiB under PAE).
-            if (WritableAlign > Elf.PageSize) off = Elf.AlignUp(off, Elf.PageSize);
-            ulong addr = WritableAlign > Elf.PageSize ? Elf.AlignUp(layout.LoadAddress + rxEnd, WritableAlign)
-                : checked(Elf.AlignUp(layout.LoadAddress + rxEnd, Elf.PageSize) + off % Elf.PageSize);
-            uint rwOffset = off;
-            ulong rwAddr = addr;
-            uint fileEndOfRw = off;
-            foreach (OutputSection s in layout.Writable)
+            else if (first)
+            {
+                classOffset = off;
+                classAddr = addr;
+            }
+            else
+            {
+                // A CLASS BEGINS A PAGE OF THE FILE AND OF MEMORY: the file
+                // padded, so no page of it holds two classes and nothing is
+                // mapped with another class's rights. Its address on a
+                // --class-align boundary in a kernel, the writable class's on
+                // --data-align's too (large pages, read-only and writable
+                // sharing none).
+                off = checked((uint)Elf.AlignUp(off, page));
+                ulong align = classAlign;
+                if (writable && WritableAlign > align) align = WritableAlign;
+                addr = Elf.AlignUp(addr, align);
+                classOffset = off;
+                classAddr = addr;
+            }
+            first = false;
+            uint fileEnd = off;
+            ulong relroEndAddr = 0;
+            foreach (OutputSection s in sections)
             {
                 if (s.Size == 0)
                 {
                     continue;
                 }
+                // (Offset and address are congruent modulo a page, so each
+                // alignment moves them alike.)
                 addr = Elf.AlignUp(addr, s.Align);
-                off = Elf.AlignUp(off, s.Align);
+                off = checked((uint)Elf.AlignUp(off, s.Align));
                 s.Addr = addr;
                 s.FileOffset = off;
                 addr = checked(addr + s.Size);
                 if (s.HasBytes)
                 {
                     off = checked(off + s.Size);
-                    fileEndOfRw = off;
+                    fileEnd = off;
+                }
+                if (writable && relro && relroRun.Contains(s) && s == relroRun.Last(r => r.Size != 0))
+                {
+                    // The relocated run ends on a page: what follows it stays writable.
+                    addr = Elf.AlignUp(addr, page);
+                    off = checked((uint)Elf.AlignUp(off, page));
+                    fileEnd = off;
+                    relroEndAddr = addr;
                 }
             }
-            off = fileEndOfRw;
-            layout.Segments.Add(new ProgramHeader(Elf.PtLoad, rwOffset, rwAddr, fileEndOfRw - rwOffset, checked((uint)(addr - rwAddr)), Elf.PfR | Elf.PfW, Elf.PageSize));
+            off = fileEnd;
+            uint flags = writable ? Elf.PfR | Elf.PfW : executable ? Elf.PfR | Elf.PfX : Elf.PfR;
+            layout.Segments.Add(new ProgramHeader(Elf.PtLoad, classOffset, classAddr, fileEnd - classOffset, checked((uint)(addr - classAddr)), flags, Elf.PageSize));
+            if (writable && relro)
+                layout.Segments.Add(new ProgramHeader(Elf.PtGnuRelro, classOffset, classAddr, checked((uint)(relroEndAddr - classAddr)), checked((uint)(relroEndAddr - classAddr)), Elf.PfR, 1));
         }
+        // The first address past everything loaded, the zeroes included.
+        ulong loadedEnd = addr;
 
         // A CORSAC program's resources: their own read-only, non-executable
         // PT_LOAD, page aligned, so the running program reaches them by
@@ -954,15 +1012,14 @@ public static partial class Linker
         uint resourcesAddr = 0, resourcesSize = 0;
         if (_program is { Resources: { Length: > 0 } resources })
         {
+            // A page of the file and of memory of their own, past everything
+            // loaded -- the writable class's zeroes included.
             off = Elf.AlignUp(off, Elf.PageSize);
-            ulong addr = Elf.AlignUp(layout.LoadAddress + off, Elf.PageSize);
-            // Keep offset and address congruent modulo the page, as every
-            // loadable segment must be.
-            addr = checked(Elf.AlignUp(addr, Elf.PageSize) + off % Elf.PageSize);
-            OutputSection res = new(".corsac.resources", SectionKind.ReadOnlyData) { Content = resources, Size = (uint)resources.Length, Align = Elf.PageSize, Addr = addr, FileOffset = off };
+            ulong at = Elf.AlignUp(loadedEnd, Elf.PageSize);
+            OutputSection res = new(".corsac.resources", SectionKind.ReadOnlyData) { Content = resources, Size = (uint)resources.Length, Align = Elf.PageSize, Addr = at, FileOffset = off };
             layout.Extra.Add(res);
-            layout.Segments.Add(new ProgramHeader(Elf.PtLoad, off, addr, res.Size, res.Size, Elf.PfR, Elf.PageSize));
-            resourcesAddr = checked((uint)addr); resourcesSize = res.Size;
+            layout.Segments.Add(new ProgramHeader(Elf.PtLoad, off, at, res.Size, res.Size, Elf.PfR, Elf.PageSize));
+            resourcesAddr = checked((uint)at); resourcesSize = res.Size;
             off = checked(off + res.Size);
         }
         if (_program is { } info)
