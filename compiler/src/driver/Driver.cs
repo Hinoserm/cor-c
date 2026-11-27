@@ -1780,6 +1780,7 @@ public static class Driver
             // A Windows image moves by its .reloc, not by position-independent
             // code, the runtime DLL and the images over it alike.
             PositionIndependent = !windows && !relocatedText && (shared || args.Contains("--pic")),
+            RelocatedText = relocatedText && target != Target.X86_64,
             WindowsTls = windows,
             Workers = workers,
             EmitLinkSummary = !args.Contains("--no-lto") && !args.Contains("--no-opt"),

@@ -257,7 +257,11 @@ public static partial class Program
         (int code, string output) = Run("readelf", "-a", path);
         Check(code == 0 && !output.Contains("Warning"), "readelf -a accepts the executable", output);
         Check(output.Contains("EXEC (Executable file)"), "it is ET_EXEC", output);
-        Check(Regex.IsMatch(output, @"LOAD\s+0x000000 0x08048000 0x08048000 0x\w+ 0x\w+ R E 0x1000"), "text segment at 0x08048000, RX, page aligned", output);
+        // W^X: the headers and read-only data from the first byte, R; the text a PT_LOAD of its own, R E, on a page of its own.
+        Check(Regex.IsMatch(output, @"LOAD\s+0x000000 0x08048000 0x08048000 0x\w+ 0x\w+ R   0x1000"), "read-only segment at 0x08048000, R, page aligned", output);
+        Match rx = Regex.Match(output, @"LOAD\s+0x(\w+) 0x(\w+) 0x\w+ 0x\w+ 0x\w+ R E 0x1000");
+        Check(rx.Success && Convert.ToUInt32(rx.Groups[1].Value, 16) % 4096 == 0 && Convert.ToUInt32(rx.Groups[2].Value, 16) % 4096 == 0
+            && Convert.ToUInt32(rx.Groups[2].Value, 16) > 0x08048000, "text segment R E, beginning a page of the file and of memory past the read-only one", output);
         Check(output.Contains("GNU_STACK") && Regex.IsMatch(output, @"GNU_STACK.*RW "), "non-executable stack requested", output);
 
         (code, output) = Run("nm", path);
@@ -297,6 +301,30 @@ public static partial class Program
             Check(vaddr - paddr == Link - Load, $"p_paddr 0x{paddr:x8} is 0x{Link - Load:x} below p_vaddr", output);
         }
         Check(loads > 0, "the image has a loadable segment", output);
+        // A KERNEL'S LAYOUT (a link given a physical address): text first, R E
+        // at the link address itself, its headers in the file but in no segment.
+        Match first = Regex.Match(output, @"LOAD\s+0x(\w+) 0x(\w+) 0x\w+ 0x\w+ 0x\w+ (R E|R  |RW ) ");
+        Check(first.Success && first.Groups[3].Value == "R E" && Convert.ToUInt32(first.Groups[2].Value, 16) == Link
+            && Convert.ToUInt32(first.Groups[1].Value, 16) >= 0x1000, "the kernel's first PT_LOAD is its text, R E at the link address, the headers in no segment", output);
+
+        // --class-align: every class after the first on the boundary, in p_vaddr and p_paddr alike.
+        Linker.ClassAlign = 0x200000;
+        try
+        {
+            string aligned = Write("higherhalf-classes", Linker.Link(new[] { ("kernel", Callee()), ("exit", Exit42()) }, "f", Link, Load));
+            (_, string classes) = Run("readelf", "-lW", aligned);
+            int seen = 0;
+            foreach (Match m in Regex.Matches(classes, @"LOAD\s+0x(\w+) 0x(\w+) 0x(\w+)"))
+            {
+                uint vaddr = Convert.ToUInt32(m.Groups[2].Value, 16), paddr = Convert.ToUInt32(m.Groups[3].Value, 16);
+                if (seen++ > 0)
+                    Check(vaddr % 0x200000 == 0 && paddr % 0x200000 == 0, $"a kernel class at 0x{vaddr:x8} (physical 0x{paddr:x8}) begins on --class-align", classes);
+            }
+        }
+        finally
+        {
+            Linker.ClassAlign = 0;
+        }
 
         // The entry is where the loader jumps with paging still off.
         (_, string header) = Run("readelf", "-hW", path);
@@ -354,7 +382,8 @@ public static partial class Program
         Match rw = Regex.Match(output, @"LOAD\s+0x(\w+) 0x(\w+) 0x\w+ 0x(\w+) 0x(\w+) RW ");
         Check(rw.Success && Convert.ToUInt32(rw.Groups[1].Value, 16) % 4096 == Convert.ToUInt32(rw.Groups[2].Value, 16) % 4096, "data segment offset is congruent to its address modulo the page", output);
         Check(rw.Success && Convert.ToUInt32(rw.Groups[4].Value, 16) > Convert.ToUInt32(rw.Groups[3].Value, 16), "data segment memsz exceeds filesz for .bss", output);
-        Check(rw.Success && Convert.ToUInt32(rw.Groups[2].Value, 16) >= 0x08049000 && start < 0x08049000, "data lives on a later page than text", output);
+        Check(rw.Success && Convert.ToUInt32(rw.Groups[2].Value, 16) >= (start & ~0xFFFu) + 0x1000 && Convert.ToUInt32(rw.Groups[1].Value, 16) % 4096 == 0,
+            "data lives on a later page than text, beginning a page of the file", output);
 
         (code, output) = Run("readelf", "-S", path);
         Check(output.Contains(".corsac.meta") && Regex.IsMatch(output, @"\.corsac\.meta\s+PROGBITS\s+00000000"), ".corsac.meta is present and not allocated", output);

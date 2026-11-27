@@ -262,7 +262,8 @@ public static partial class Linker
         public bool Shared { get; init; }
         /// <summary>
         /// THE RELOCATIONS ON PAGES OF THEIR OWN (a kernel module): .rel.dyn
-        /// starts a page and .text starts the page after its end, so that
+        /// starts a page and .rodata, after .rel.plt, the page after their
+        /// end, all in the read-only class, so that
         /// the binder, done with them, gives those pages back -- read once,
         /// at load, they were the largest part of a resident module after
         /// its code (the GUI module's 0.9 MB, the NT module's 1.5 MB).

@@ -632,9 +632,11 @@ public static partial class Linker
         public HashSet<string> NotExported { get; } = new(StringComparer.Ordinal);
 
         /// <summary>
-        /// The read-only and read-write groups, in address order. The
-        /// static link fills them with .text/.rodata and .data/.bss; a
-        /// dynamic one inserts the loader's tables around those.
+        /// The read-only and read-write classes (with Executable, the third),
+        /// each in address order, the classes in Classes()'s order. The
+        /// static link fills them with .rodata, .text and the writable data;
+        /// a dynamic one adds the loader's tables to the read-only class, the
+        /// PLT to the executable one and the relocated run to the writable.
         /// </summary>
         public List<OutputSection> ReadOnly { get; } = new();
         /// <summary>The executable class: .plt, .text (and a PE image's import thunks).</summary>
@@ -1013,7 +1015,8 @@ public static partial class Linker
         if (_program is { Resources: { Length: > 0 } resources })
         {
             // A page of the file and of memory of their own, past everything
-            // loaded -- the writable class's zeroes included.
+            // loaded -- the writable class's zeroes included, so above _end
+            // (.bss's end): a program's break starts past them all.
             off = Elf.AlignUp(off, Elf.PageSize);
             ulong at = Elf.AlignUp(loadedEnd, Elf.PageSize);
             OutputSection res = new(".corsac.resources", SectionKind.ReadOnlyData) { Content = resources, Size = (uint)resources.Length, Align = Elf.PageSize, Addr = at, FileOffset = off };

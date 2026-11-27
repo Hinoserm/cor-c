@@ -568,6 +568,8 @@ public sealed class UnitBackend : IUnitBackend
             X86Backend backend = new()
             {
                 PositionIndependent = positionIndependent,
+                // A module's unit whose compile said no GOT has relocated text, its image moving all the same.
+                RelocatedText = moduleUnit && !positionIndependent,
                 WindowsTls = windows,
                 AutomaticPacked = cpu.AutomaticPacked,
                 OptimizeSize = read.Settings?.OptimizeSize ?? false,

@@ -432,9 +432,11 @@ public sealed class KernelExports
     /// The written kernel's identity, made and put where __corsac_link_id is
     /// and in its .corsac.exports (DT_CORSAC_LINKID): the SHA-256 of what its
     /// PT_LOAD segments take from the file, in their order, the identity's
-    /// own bytes nought as the link left them. Made last, the file's header
-    /// -- in the first segment -- as AddTo left it: a loader hashing the
-    /// file's segments, those 32 bytes nought, makes the same.
+    /// own bytes nought as the link left them. Made last, after AddTo: a
+    /// loader hashing the file's segments, those 32 bytes nought, makes the
+    /// same. (The file's header is in no segment of a kernel's -- its text
+    /// is first, its headers read from the file -- so AddTo's edits to it
+    /// are not in the hash.)
     /// </summary>
     public static byte[] StampLinkId(string imagePath)
     {

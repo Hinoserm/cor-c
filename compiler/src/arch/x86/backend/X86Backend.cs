@@ -71,6 +71,19 @@ public sealed class X86Backend : IBackend
     public bool PositionIndependent { get; set; }
 
     /// <summary>
+    /// A MODULE WHOSE TEXT ITS BINDER RELOCATES (--relocated-text): no
+    /// position-independent code, but an image that moves all the same, so
+    /// every address its data holds -- jump tables, the frame table, the stack
+    /// maps, vtables -- goes with the constants the loader relocates, never in
+    /// the read-only class, which nothing writes (W^X; Linker.LinkModule
+    /// refuses a relocation there). X64Backend.RelocatedText's twin.
+    /// </summary>
+    public bool RelocatedText { get; set; }
+
+    /// <summary>Whether the image moves at load: its addresses in data are the loader's to write (PositionIndependent or RelocatedText).</summary>
+    private bool MovesAtLoad => PositionIndependent || RelocatedText;
+
+    /// <summary>
     /// A Windows image (docs/WIN32-TARGET.md): the thread block is read from
     /// the TLS slot the runtime took, in the TEB, never through GS.
     /// </summary>
@@ -527,7 +540,7 @@ public sealed class X86Backend : IBackend
                 maps.Function<MInstr>(bodyName, start, m.Frame.Size, FamilyObject.SavedMask(m), m.FramePointerFree, encoder.CallSites, m.Safepoints,
                     m.Frame.SlotRanges(), m.SlotLiveness);
 
-            Corsac.Lang.Backends.ObjectData.JumpTables<MBlock>(obj, PositionIndependent ? relocatedConstants : rodata, defined, bodyName,
+            Corsac.Lang.Backends.ObjectData.JumpTables<MBlock>(obj, MovesAtLoad ? relocatedConstants : rodata, defined, bodyName,
                 encoder.Tables, block => block.Offset, 4, RelocKind.Abs32);
             encoder.ReleaseFunction();
             if (ReleaseBodies) Corsac.Lang.Backends.ObjectData.Release(f);
@@ -537,14 +550,14 @@ public sealed class X86Backend : IBackend
         // shared object it holds a relocation, and a relocation may not land
         // in a page the loader has to keep read-only: the relocated
         // constants then. Jump tables move for the same reason.
-        FamilyObject.PlaceFrameTable(obj, PositionIndependent ? relocatedConstants : rodata, frames, defined, pcRelative: false);
+        FamilyObject.PlaceFrameTable(obj, MovesAtLoad ? relocatedConstants : rodata, frames, defined, pcRelative: false);
 
         spills?.Table(module, pointerBytes: 4, errors);
 
         // The data, each item into its section, and the float constants the
         // code reads (ObjectData, both backends').
         Corsac.Lang.Backends.ObjectData.Place(module, obj, rodata, data, bss, relocatedConstants, 4, RelocKind.Abs32,
-            PositionIndependent, imported.Contains, defined, errors, ReleaseBodies);
+            MovesAtLoad, imported.Contains, defined, errors, ReleaseBodies);
         Corsac.Lang.Backends.ObjectData.PlaceFloatPool(obj, text, rodata, FloatPoolPrefix, defined);
 
         // A CALL AND ITS FUNCTION DISAGREEING ON WHERE THE ARGUMENTS ARE
@@ -768,7 +781,7 @@ public sealed class X86Backend : IBackend
         // runtime/src/core/gc.cor's MapSite reads it). Its base is the first
         // function with a call's address, a word the loader writes in a
         // shared object.
-        if (StackMaps) maps.Emit(obj, defined, StackMapSection, StackMapStart, StackMapEnd, pcRelative: false, RelocKind.Abs32, PositionIndependent);
+        if (StackMaps) maps.Emit(obj, defined, StackMapSection, StackMapStart, StackMapEnd, pcRelative: false, RelocKind.Abs32, MovesAtLoad);
 
         Corsac.Lang.Backends.ObjectData.DeclareUndefined(obj, module.Imports, defined);
         if (EmitLinkSummary && !PositionIndependent)
