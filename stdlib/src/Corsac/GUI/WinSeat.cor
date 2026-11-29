@@ -1522,7 +1522,9 @@ static class WinSeat
             {
                 w = Selected();
                 if (w == null) return -BadF;
-                string title = Utf8At(block, 64);
+                // The text's reference (the seat's records, Gui.cor): its
+                // address at 0, eight bytes, its byte count at 8.
+                string title = Utf8At(Sys.ReadAddress(block), LoadInt(block + 8));
                 char[] text = (title + "\0").ToCharArray();
                 SetWindowTextW(w.Hwnd, Sys.ArrayData(text));
                 return 0;
@@ -1531,8 +1533,8 @@ static class WinSeat
             {
                 w = Selected();
                 if (w == null) return -BadF;
-                nuint at = Sys.Read32(block);
-                int n = LoadInt(block + 4);
+                nuint at = Sys.ReadAddress(block);
+                int n = LoadInt(block + 8);
                 char[] text = new char[n + 1];
                 for (int i = 0; i < n; i++) text[i] = (char)Sys.Read16(at + Scaled(i, 2));
                 SetWindowTextW(w.Hwnd, Sys.ArrayData(text));
@@ -1611,7 +1613,7 @@ static class WinSeat
             {
                 int kind = LoadInt(block), width = LoadInt(block + 4), height = LoadInt(block + 8);
                 int hotX = LoadInt(block + 12), hotY = LoadInt(block + 16);
-                nuint pixels = Sys.Read32(block + 20);
+                nuint pixels = Sys.ReadAddress(block + 24);
                 if (width <= 0 || height <= 0) return -Inval;
                 nuint h = MakeCursor(kind != 2, width, height, hotX, hotY, pixels);
                 return h == 0 ? -Inval : (long)h & 0xFFFFFFFF;
@@ -1704,8 +1706,8 @@ static class WinSeat
             {
                 bool colours = request == (long)SeatIoctl.ThemeColours;
                 int count = colours ? 29 : 83;
-                nuint at = Sys.Read32(block);
-                long room = Sys.Read32(block + 4);
+                nuint at = Sys.ReadAddress(block);
+                long room = Sys.Read32(block + 8);
                 int n = (int)Math.Min(room, (long)count);
                 if (at != 0) for (int i = 0; i < n; i++) StoreInt(at + Scaled(i, 4), colours ? Swap(GetSysColor(i)) : GetSystemMetrics(i));
                 return count;
@@ -1728,7 +1730,7 @@ static class WinSeat
             {
                 if (!_windows.TryGetValue(LoadInt(block), out w)) return -BadF;
                 int x = LoadInt(block + 4), y = LoadInt(block + 8), width = LoadInt(block + 12), height = LoadInt(block + 16);
-                nuint into = Sys.Read32(block + 20);
+                nuint into = Sys.ReadAddress(block + 24);
                 if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > w.W || y + height > w.H) return -Inval;
                 for (int row = 0; row < height; row++)
                     for (int k = 0; k < width; k++)
@@ -1800,8 +1802,8 @@ static class WinSeat
     /// one: the ImageLoad ioctl.
     static long LoadImage(nuint arg)
     {
-        nuint bytes = Sys.Read32(arg);
-        int length = LoadInt(arg + 4);
+        nuint bytes = Sys.ReadAddress(arg);
+        int length = LoadInt(arg + 8);
         if (length < 22) return -Inval;
         int type = (int)Sys.Read16(bytes + 2), count = (int)Sys.Read16(bytes + 4);
         if ((type != 1 && type != 2) || count < 1) return -Inval;
@@ -1829,8 +1831,8 @@ static class WinSeat
     static long ThemeFont(nuint arg)
     {
         int kind = LoadInt(arg);
-        nuint at = Sys.Read32(arg + 4);
-        long room = Sys.Read32(arg + 8);
+        nuint at = Sys.ReadAddress(arg + 8);
+        long room = Sys.Read32(arg + 16);
         const int RecordBytes = 96;
         if (kind < 0 || kind > 5) return -Inval;
         if (at == 0 || room < RecordBytes) return RecordBytes;
@@ -1966,8 +1968,8 @@ static class WinSeat
     /// The families, each once: as the seat lists them, texts one after another.
     static long FontFamilies(nuint arg)
     {
-        nuint at = Sys.Read32(arg);
-        long room = Sys.Read32(arg + 4);
+        nuint at = Sys.ReadAddress(arg);
+        long room = Sys.Read32(arg + 8);
         List<string> names = new List<string>();
         foreach (Face f in Faces())
         {
@@ -1986,12 +1988,14 @@ static class WinSeat
     /// -- and in it the nearest weight with the slant asked for.
     static long FontMatch(nuint arg)
     {
-        nuint text = Sys.Read32(arg);
-        int length = LoadInt(arg + 4);
-        int weight = LoadInt(arg + 8);
-        bool italic = (Sys.Read32(arg + 12) & 1) != 0;
-        nuint at = Sys.Read32(arg + 24);
-        long room = Sys.Read32(arg + 28);
+        // The name's reference at 0, the weight at 16, the flags at 20, the
+        // record's reference at 32 (Gui.cor's FontMatch).
+        nuint text = Sys.ReadAddress(arg);
+        int length = LoadInt(arg + 8);
+        int weight = LoadInt(arg + 16);
+        bool italic = (Sys.Read32(arg + 20) & 1) != 0;
+        nuint at = Sys.ReadAddress(arg + 32);
+        long room = Sys.Read32(arg + 40);
         char[] chars = new char[Math.Max(0, length)];
         for (int i = 0; i < chars.Length; i++) chars[i] = (char)Sys.Read16(text + Scaled(i, 2));
         string family = new string(chars);
@@ -2103,11 +2107,13 @@ static class WinSeat
 
     static int Word(byte[] b, int at) { return b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24); }
 
-    static string Utf8At(nuint at, int room)
+    /// The UTF-8 text of `count` bytes at `at` (a reference's), to its first NUL if one comes sooner.
+    static string Utf8At(nuint at, int count)
     {
-        byte[] bytes = new byte[room];
+        if (at == 0 || count <= 0) return "";
+        byte[] bytes = new byte[count];
         int n = 0;
-        while (n < room && (bytes[n] = Sys.Read8(at + Scaled(n, 1))) != 0) n++;
+        while (n < count && (bytes[n] = Sys.Read8(at + Scaled(n, 1))) != 0) n++;
         return System.Text.Encoding.UTF8.GetString(bytes, 0, n);
     }
 }

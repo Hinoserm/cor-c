@@ -955,7 +955,9 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     /// A desktop setting's number: windows dragged whole and the rest 1 on.
     public long ThemeSetting(int setting)
     {
-        byte[] args = new byte[12];
+        // The record whole -- the setting, its zero word, then the reference
+        // the seat reads before it knows the setting is a number.
+        byte[] args = new byte[8 + RefBytes];
         PutWord(args, 0, setting);
         return Ioctl(SeatIoctl.ThemeSetting, Sys.ArrayData(args));
     }
