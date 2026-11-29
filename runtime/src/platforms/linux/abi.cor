@@ -76,6 +76,9 @@ public static class LinuxCall
     public const int Rmdir = 84;
     public const int Dup = 32;
     public const int Pipe = 22;
+    public const int Pipe2 = 293;      // (int[2], flags) -> 0
+    public const int Prctl = 157;      // (option, arg2, arg3, arg4, arg5)
+    public const int PidfdOpen = 434;  // (pid, flags) -> descriptor
     public const int Ioctl = 16;
     public const int Dup2 = 33;
     public const int Ftruncate = 77;   // (fd, length): the length is 64 bits already
@@ -199,6 +202,9 @@ public static class LinuxCall
     public const int Rmdir = 40;
     public const int Dup = 41;
     public const int Pipe = 42;        // (int[2]) -> 0; the two descriptors go in the array
+    public const int Pipe2 = 331;      // (int[2], flags) -> 0
+    public const int Prctl = 172;      // (option, arg2, arg3, arg4, arg5)
+    public const int PidfdOpen = 434;  // (pid, flags) -> descriptor
     public const int Ioctl = 54;
     public const int Dup2 = 63;        // (from, to)
     public const int Ftruncate64 = 194; // (fd, low, high): 64-bit length
