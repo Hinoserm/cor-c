@@ -1113,7 +1113,7 @@ public static class Driver
         // compiled, and only those get a DT_NEEDED.
         if (args.Contains("--dynamic"))
         {
-            string? dir = Value(args, "--libdir") ?? SharedLibraryDirectory();
+            string? dir = Value(args, "--libdir") ?? SharedLibraryDirectory(target == Target.X86_64);
             if (dir is null || !Directory.Exists(dir))
             {
                 return Fail($"--dynamic: no shared library directory{(dir is null ? "" : $" at {dir}")} (build one, or name it with --libdir)");
@@ -2274,10 +2274,16 @@ public static class Driver
     /// Where the shared objects are: build/lib beside the sources, found the
     /// same way the class library's sources are.
     /// </summary>
-    private static string? SharedLibraryDirectory()
+    /// <summary>
+    /// Where --dynamic finds the class library's shared objects by default:
+    /// build/lib, or build/lib64 for a 64-bit program -- the set
+    /// tests/integration/build-libraries.sh writes for TARGET=x86-64. (The
+    /// 32-bit set beside a 64-bit compile was refused by its width.)
+    /// </summary>
+    private static string? SharedLibraryDirectory(bool longMode)
     {
         string? root = LibraryRoot();
-        return root is null ? null : Path.Combine(root, "build", "lib");
+        return root is null ? null : Path.Combine(root, "build", longMode ? "lib64" : "lib");
     }
 
     /// <summary>
