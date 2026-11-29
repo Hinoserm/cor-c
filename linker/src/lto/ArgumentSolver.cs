@@ -194,7 +194,14 @@ public static class ArgumentSolver
         foreach (ArgumentHints unit in units)
         {
             foreach ((string name, ArgumentFunction f) in unit.Functions)
-                if (!functions.TryAdd(name, f) && (!functions[name].Kinds.AsSpan().SequenceEqual(f.Kinds) || !f.Copies || !functions[name].Copies)) disagreed.Add(name);
+            {
+                if (functions.TryAdd(name, f)) continue;
+                if (!functions[name].Kinds.AsSpan().SequenceEqual(f.Kinds) || !f.Copies || !functions[name].Copies) disagreed.Add(name);
+                // (A copy one unit says foreign code enters, or another
+                // image's body -- ArgumentSummary.Of's Fixed -- is fixed in
+                // every unit's, whichever came first.)
+                if (f.Fixed) functions[name].Fixed = true;
+            }
             addressed.UnionWith(unit.Addressed);
             slotted.UnionWith(unit.Slotted);
             unnamed.UnionWith(unit.Unnamed);

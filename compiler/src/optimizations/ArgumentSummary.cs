@@ -44,6 +44,18 @@ public static class ArgumentSummary
             }
         Dictionary<int, int> parameterOf = new();
         Dictionary<int, (int Count, Instr? Definition)> definitions = new();
+        // THE LIBRARY'S CODE ANOTHER IMAGE SUPPLIES (Module.GoesElsewhere: a
+        // --link-shared library's, another module's, the kernel's) OR THIS
+        // IMAGE MAY NOT KEEP (Module.LibraryPrivate): still in the IR the
+        // link gets -- Module.Provided takes it out only after these hints
+        // are made -- to be read and inlined, but the function every call of
+        // it reaches is that image's, as it was compiled. Its parameters stay
+        // its own and nothing is made beside it (Fixed), as the whole-program
+        // judgement has it (Driver, `notOurs`). Left free, the link took a
+        // parameter its body never reads out of every call -- a context
+        // static's context (Lowering.TakesContext) -- and the call reached
+        // the other image's body, which still read its arguments one place on.
+        HashSet<string> notOurs = m.LibraryPrivate();
         foreach (Function f in m.Functions)
         {
             ArgumentFunction said = new(f.Params.Count)
@@ -55,7 +67,8 @@ public static class ArgumentSummary
                 // of another function, whose calls are that function's.
                 // (NativeEntry: Windows calls it by its positions, which the stub maps one for one.)
                 Fixed = f.CalleePops != 0 || f.KeepsCallerRegisters || f.NativeEntry || f.Async is not null || f.InsideState || f.ProgramEntry || f.Version
-                    || f.Name == m.Entry || f.Name == m.Main || f.Name.StartsWith(StackArguments, StringComparison.Ordinal) || helpers.Contains(f.Name),
+                    || f.Name == m.Entry || f.Name == m.Main || f.Name.StartsWith(StackArguments, StringComparison.Ordinal) || helpers.Contains(f.Name)
+                    || m.GoesElsewhere(f) || notOurs.Contains(f.Name),
                 // (Exported: a function local to its unit -- a throw moved
                 // out, a constant's version -- is that unit's alone, whatever
                 // code it was made of; another unit's of the same name is
