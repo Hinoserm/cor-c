@@ -45,6 +45,32 @@ internal static class ArgumentSummaryTests
         return (f, body);
     }
 
+    /// <summary>
+    /// A library body another image supplies (Module.GoesElsewhere: a
+    /// --link-shared library's, the kernel's) is still in the IR the hints
+    /// are made from -- Module.Provided takes it out only after -- and is
+    /// said Fixed: the calls reach that image's body as it was compiled, so
+    /// the link may change none of its parameters. The library's body no
+    /// image provides, and the program's own of the same name, are free.
+    /// </summary>
+    public static void ProvidedBodies()
+    {
+        Module m = new("argument-provided") { ProvidedElsewhere = new HashSet<string>(StringComparer.Ordinal) { "mx_Given", "m_Mine" } };
+        Function given = new("mx_Given", IrType.Void) { FromLibrary = true };
+        Function kept = new("mx_Kept", IrType.Void) { FromLibrary = true };
+        Function mine = new("m_Mine", IrType.Void);
+        foreach (Function f in new[] { given, kept, mine })
+        {
+            for (int k = 0; k < 2; k++) f.Params.Add(f.NewReg(IrTypes.Word));
+            new Builder(f, f.NewBlock("entry")).Ret();
+            m.Functions.Add(f);
+        }
+        ArgumentHints hints = ArgumentSummary.Of(m);
+        Assert(hints.Functions["mx_Given"].Fixed, "a body another image supplies is not said Fixed");
+        Assert(!hints.Functions["mx_Kept"].Fixed, "a library body no image provides is said Fixed");
+        Assert(!hints.Functions["m_Mine"].Fixed, "the program's own function, named as a provided one, is said Fixed");
+    }
+
     public static void UnnamedCalls()
     {
         Module m = new("argument-summary");

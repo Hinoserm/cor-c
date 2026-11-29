@@ -185,6 +185,8 @@ public static class ArgumentSolver
         // nothing is known of it -- nor where one name is two units' own
         // functions, not copies of one (a name local to each).
         Dictionary<string, ArgumentFunction> functions = new(StringComparer.Ordinal);
+        HashSet<string> fixedCopy = new(StringComparer.Ordinal);
+        bool IsFixed(string name, ArgumentFunction f) => f.Fixed || fixedCopy.Contains(name);
         HashSet<string> disagreed = new(StringComparer.Ordinal), addressed = new(StringComparer.Ordinal), slotted = new(StringComparer.Ordinal);
         // Functions some call passes other than their parameters' number of
         // arguments: which of a call's operands is which is not known.
@@ -199,8 +201,9 @@ public static class ArgumentSolver
                 if (!functions[name].Kinds.AsSpan().SequenceEqual(f.Kinds) || !f.Copies || !functions[name].Copies) disagreed.Add(name);
                 // (A copy one unit says foreign code enters, or another
                 // image's body -- ArgumentSummary.Of's Fixed -- is fixed in
-                // every unit's, whichever came first.)
-                if (f.Fixed) functions[name].Fixed = true;
+                // every unit's, whichever came first: IsFixed. Said here,
+                // never written into the units' hints, which are theirs.)
+                if (f.Fixed) fixedCopy.Add(name);
             }
             addressed.UnionWith(unit.Addressed);
             slotted.UnionWith(unit.Slotted);
@@ -309,7 +312,7 @@ public static class ArgumentSolver
             int colon = parameter.IndexOf(':');
             if (colon <= 0 || !int.TryParse(parameter.AsSpan(0, colon), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int k)) return false;
             string name = parameter[(colon + 1)..];
-            if (depth == 0 || !functions.TryGetValue(name, out ArgumentFunction? f) || k >= f.Kinds.Length || f.Fixed || disagreed.Contains(name)
+            if (depth == 0 || !functions.TryGetValue(name, out ArgumentFunction? f) || k >= f.Kinds.Length || IsFixed(name, f) || disagreed.Contains(name)
                 || misfit.Contains(name) || addressed.Contains(name) || slotted.Contains(name) || slotsOf.ContainsKey(name) || unchangeable(name))
                 return namedOnly[parameter] = false;
             // (Called by nothing at all: its parameter is never given anything.)
@@ -344,7 +347,7 @@ public static class ArgumentSolver
             }
         }
         // What may change at all.
-        bool Free(string name) => functions.TryGetValue(name, out ArgumentFunction? f) && !f.Fixed && !disagreed.Contains(name)
+        bool Free(string name) => functions.TryGetValue(name, out ArgumentFunction? f) && !IsFixed(name, f) && !disagreed.Contains(name)
             && !misfit.Contains(name) && !addressed.Contains(name) && !unchangeable(name);
         // A slot's family is known whole in a closed image -- or one whose
         // slot calls from other images are said (`outside`) -- and only
@@ -579,7 +582,7 @@ public static class ArgumentSolver
                     // (Only where every member's reads are its parameters'
                     // own -- one register twice among them is Fixed -- and
                     // every call's operands are its parameters, in place.)
-                    if (members.Any(member => functions[member].Fixed || misfit.Contains(member))) continue;
+                    if (members.Any(member => IsFixed(member, functions[member]) || misfit.Contains(member))) continue;
                     List<int> unread = new();
                     for (int k = 1; k < parameters; k++) if (members.All(member => functions[member].Reads[k] == 0)) unread.Add(k);
                     if (unread.Count == 0) continue;
@@ -651,7 +654,7 @@ public static class ArgumentSolver
         foreach (string name in functions.Keys)
         {
             ArgumentFunction f = functions[name];
-            if (f.Fixed || f.Copies || disagreed.Contains(name) || misfit.Contains(name) || facts.Splits.ContainsKey(name) || elsewhere?.Invoke(name) == true
+            if (IsFixed(name, f) || f.Copies || disagreed.Contains(name) || misfit.Contains(name) || facts.Splits.ContainsKey(name) || elsewhere?.Invoke(name) == true
                 || !direct.TryGetValue(name, out List<ArgumentCall>? sites)) continue;
             // Its parameters as they are once Dropped has taken its own, and
             // which of those come in registers.
@@ -726,7 +729,7 @@ public static class ArgumentSolver
         foreach (string name in functions.Keys)
         {
             ArgumentFunction f = functions[name];
-            if (f.Fixed || f.Copies || f.Recursive || disagreed.Contains(name) || misfit.Contains(name) || facts.Splits.ContainsKey(name) || elsewhere?.Invoke(name) == true
+            if (IsFixed(name, f) || f.Copies || f.Recursive || disagreed.Contains(name) || misfit.Contains(name) || facts.Splits.ContainsKey(name) || elsewhere?.Invoke(name) == true
                 || !direct.TryGetValue(name, out List<ArgumentCall>? sites)) continue;
             HashSet<int> gone = new(facts.Dropped.GetValueOrDefault(name)?.Select(drop => drop.Parameter) ?? Enumerable.Empty<int>());
             List<(int Place, long Value, long Weight, int Sites, int Cost)> wanted = new();

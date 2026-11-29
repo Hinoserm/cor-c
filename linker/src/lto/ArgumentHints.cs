@@ -427,8 +427,11 @@ public sealed class ArgumentFunction
     /// <summary>
     /// Its parameters may not be changed whoever calls it: foreign code
     /// enters it (C's ways in, [StackArguments]), it pops its own
-    /// arguments, it is an async method's or a state machine's, or the
-    /// unit could not tell.
+    /// arguments, it is an async method's or a state machine's, its body
+    /// is another image's or one this image may not keep (Module.
+    /// GoesElsewhere, LibraryPrivate: the calls reach that image's, as
+    /// compiled), or the unit could not tell. One unit's copy saying so
+    /// fixes every unit's (ArgumentSolver.Solve).
     /// </summary>
     public bool Fixed { get; set; }
     /// <summary>It calls itself, directly: a version of it would call the function, not the version.</summary>

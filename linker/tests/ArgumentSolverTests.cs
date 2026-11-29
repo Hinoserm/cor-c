@@ -126,6 +126,33 @@ public static class ArgumentSolverTests
         Check(Loses(ours, "Lib", 0), "the image's own function does not lose the parameter every call passes alike");
         Check(theirs is null || !theirs.Dropped.ContainsKey("Lib") && !theirs.Entries.ContainsKey("Lib") && !theirs.Versions.ContainsKey("Lib") && !theirs.Splits.ContainsKey("Lib"),
             "another image's function changed, or was given a way in or a version");
+        // ONE GENERIC BODY, TWO UNITS' COPIES, ONE SAYING IT IS ANOTHER
+        // IMAGE'S (ArgumentSummary.Of: Module.GoesElsewhere): a context
+        // static whose body never reads its context keeps it, whichever unit
+        // the link met first -- the call reaches that image's body, which
+        // takes it (nt.ko's calls of gui.ko's Dictionary.Comparing lost it).
+        // And the units' hints are left as they were.
+        ArgumentHints CopyUnit(bool elsewhereBody)
+        {
+            ArgumentHints unit = new();
+            ArgumentFunction user = new(0) { Fixed = true };
+            user.Calls.Add(new ArgumentCall("mx_Shared", 0, 1, new[] { default(ArgumentValue), default(ArgumentValue) }));
+            unit.Functions["user" + (elsewhereBody ? "B" : "A")] = user;
+            ArgumentFunction shared = new(2) { Copies = true, Fixed = elsewhereBody };
+            shared.Reads[0] = 0; shared.Reads[1] = 1;
+            unit.Functions["mx_Shared"] = shared;
+            return unit;
+        }
+        ArgumentHints first = CopyUnit(false), second = CopyUnit(true);
+        ArgumentFacts? both = ArgumentSolver.Solve(new[] { CopyUnit(false), CopyUnit(false) }, new Dictionary<string, string[]>(StringComparer.Ordinal), _ => false, closed: false);
+        Check(Loses(both, "mx_Shared", 0), "a copy every unit says is its own kept a parameter it never reads");
+        foreach (ArgumentHints[] order in new[] { new[] { first, second }, new[] { second, first } })
+        {
+            ArgumentFacts? mixed = ArgumentSolver.Solve(order, new Dictionary<string, string[]>(StringComparer.Ordinal), _ => false, closed: false);
+            Check(mixed is null || !mixed.Dropped.ContainsKey("mx_Shared") && !mixed.Entries.ContainsKey("mx_Shared") && !mixed.Versions.ContainsKey("mx_Shared"),
+                "a copy one unit says is another image's changed");
+        }
+        Check(!first.Functions["mx_Shared"].Fixed, "the solver wrote into a unit's hints");
 
         // A kernel: not closed, but every slot call a module may make said
         // (outside). Big's family a module may reach keeps everything, even
