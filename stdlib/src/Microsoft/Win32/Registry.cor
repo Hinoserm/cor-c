@@ -485,10 +485,13 @@ static class NtStore
     const int Open = 1, Create_ = 2, EnumerateKey = 4, QueryValue = 5, EnumerateValue = 6, SetValue = 7, DeleteValue_ = 8, DeleteKey_ = 9, Flush_ = 10;
 
     // The block's words (NtRegRequest), by byte offset.
-    const int OpAt = 0, HiveAt = 4, PathPtrAt = 8, PathBytesAt = 12, NamePtrAt = 16, NameBytesAt = 20;
-    const int TypeAt = 24, DataPtrAt = 28, DataBytesAt = 32, IndexAt = 36, OptionsAt = 40, ClassPtrAt = 44, ClassBytesAt = 48;
-    const int OutNameBytesAt = 88, OutDataBytesAt = 96, OutTypeAt = 100;
-    const int Bytes = 112;
+    // ONE LAYOUT FOR 32-BIT AND 64-BIT PROGRAMS (the kernel's NtRegRequest,
+    // os/lib/ntregistry.cor): every pointer 8 bytes at an 8-aligned offset,
+    // a 32-bit program's high half nought; every other field a 32-bit word.
+    const int OpAt = 0, HiveAt = 4, PathPtrAt = 8, NamePtrAt = 16, DataPtrAt = 24, ClassPtrAt = 32;
+    const int PathBytesAt = 40, NameBytesAt = 44, TypeAt = 48, DataBytesAt = 52, IndexAt = 56, OptionsAt = 60, ClassBytesAt = 64;
+    const int OutNameBytesAt = 104, OutDataBytesAt = 112, OutTypeAt = 116;
+    const int Bytes = 128;
 
     /// A value's name and a key's: the NT layer's longest, 16383 characters.
     const int NameRoom = 32768;
@@ -518,7 +521,13 @@ static class NtStore
 
     static void Word(byte[] block, int at, long value) { Sys.Write32(Sys.ArrayData(block) + (nuint)at, unchecked((uint)value)); }
     static long Word(byte[] block, int at) { return Sys.Read32(Sys.ArrayData(block) + (nuint)at); }
-    static void Pointer(byte[] block, int at, byte[] buffer) { Sys.Write32(Sys.ArrayData(block) + (nuint)at, buffer.Length == 0 ? 0u : (uint)Sys.ArrayData(buffer)); }
+    /// A pointer field: the buffer's address in 8 bytes, zero-extended (0 for an empty buffer).
+    static void Pointer(byte[] block, int at, byte[] buffer)
+    {
+        ulong address = buffer.Length == 0 ? 0UL : (ulong)Sys.ArrayData(buffer);
+        Sys.Write32(Sys.ArrayData(block) + (nuint)at, unchecked((uint)address));
+        Sys.Write32(Sys.ArrayData(block) + (nuint)at + 4, unchecked((uint)(address >> 32)));
+    }
 
     /// One request: `op` on `path` of `hive`, with a name, a type and data,
     /// an index; the kernel's answer, 0 or a negative errno, with the
