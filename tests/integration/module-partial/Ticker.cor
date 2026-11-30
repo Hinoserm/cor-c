@@ -8,5 +8,6 @@ public sealed class Ticker : Driver
 {
     public override string Name => "ticker";
 
-    public override int Bind(int port) => Uptime.Twice() + port;
+    // (And one it throws and catches of its own, OwnFault.)
+    public override int Bind(int port) => Uptime.Twice() + port + Faults.Caught();
 }

@@ -7,7 +7,9 @@
 # members of the type read by the module's part, as one part reads another's.
 # And refused, each with why: a part of a type the kernel did not declare
 # partial, and in a part an instance field, a virtual member, a static field,
-# a static constructor or an instance auto-property.
+# a static constructor or an instance auto-property. And the module's own
+# exception class (OwnFault), which inherits Exception's internal virtual Code:
+# the kernel offers what a derived class inherits.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
@@ -41,7 +43,7 @@ done
 # The module: its index on the kernel's, holding its part of Uptime.
 m=$work/module
 mkdir -p "$m"
-module_files="$here/AUptimeMore.cor $here/Ticker.cor"
+module_files="$here/AUptimeMore.cor $here/OwnFault.cor $here/Ticker.cor"
 # shellcheck disable=SC2086
 "$corc" index --assembly Kernel --ring 0 --on "$k/kernel.idx" $module_files -o "$m/module.idx" 2> "$m/index.log" \
     || { cat "$m/index.log"; fail "the module's index refused its part of the kernel's partial Uptime"; }

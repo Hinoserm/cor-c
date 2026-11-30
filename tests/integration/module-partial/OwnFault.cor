@@ -1,0 +1,24 @@
+// A MODULE'S OWN EXCEPTION CLASS: derived from the kernel's Exception, it
+// inherits every slot of it, Exception's `internal override int Code` among
+// them, and its descriptor names that getter. The kernel offers what a
+// derived class inherits whatever its accessibility (Lowering.RecordPublicApi,
+// `inherited`), as .NET lets another assembly derive from a public class with
+// internal virtual members; the module links.
+
+using System;
+
+namespace Sound;
+
+public sealed class OwnFault : Exception
+{
+    internal OwnFault() : base("the module's own fault") { }
+}
+
+internal static class Faults
+{
+    internal static int Caught()
+    {
+        try { throw new OwnFault(); }
+        catch (OwnFault) { return 1; }
+    }
+}

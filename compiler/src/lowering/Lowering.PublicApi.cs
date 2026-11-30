@@ -139,9 +139,19 @@ public sealed partial class Lowering
                 // The symbol's: an explicit property's or indexer's accessor
                 // carries it there, never in its made declaration.
                 bool dispatched = (open || wide) && m.ExplicitInterface is not null;
+                // AN INHERITED VIRTUAL, whatever its accessibility: C# lets
+                // another assembly derive from a public class that is not
+                // sealed, and the derived class inherits every slot of it --
+                // Exception's `internal override int Code` in a kernel
+                // module's own exception class. The CLR fills such a slot at
+                // load from the base type, never by a name; here the derived
+                // class's descriptor names the base's method in its table, as
+                // a box names an explicit implementation (dispatched), so an
+                // image that offers the type offers that name.
+                bool inherited = open && t.Kind == TypeKind.Class && (d.Mods & (Mods.Sealed | Mods.Static)) == 0 && m.VtableSlot >= 0;
                 List<string> into = split ? _m.KeptSymbols
                     : offered ? _m.PublicSymbols
-                    : dispatched || parts || wide && (startup || Binder.SeenInAssembly(d, method)) ? _m.OptionalSymbols
+                    : dispatched || inherited || parts || wide && (startup || Binder.SeenInAssembly(d, method)) ? _m.OptionalSymbols
                     : _m.WithheldSymbols;
                 into.Add(CallLabel(m));
                 if (CopiesInside(m)) into.Add((TakesContext(m) ? BodyLabel(m) : Label(m)) + "$inside");
