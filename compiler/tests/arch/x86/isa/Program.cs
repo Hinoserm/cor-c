@@ -41,9 +41,14 @@ public static class Program
                 Check(parsed.Name == model && parsed.Features == X86Cpu.Model(model), alias + " is not " + model);
                 Check(X86Cpu.Parse(parsed.Contract.Arguments()).Features == parsed.Features, alias + " did not round-trip");
             }
+            // A long-mode model's name is its profile for either target: k8 is
+            // the Athlon 64 for i386 code too. Only --target x86-64 refuses a
+            // processor that runs no x86-64 code.
+            X86Cpu k8 = X86Cpu.Parse(["--cpu=k8"]);
+            Check(k8.Name == "athlon64" && k8.LongMode && X86Cpu.ParseLongMode(["--cpu=k8"]).Name == "athlon64", "k8 is not the Athlon 64 for both targets");
             bool longModeRefused = false;
-            try { X86Cpu.Parse(["--cpu=k8"]); } catch (ArgumentException) { longModeRefused = true; }
-            Check(longModeRefused, "k8 parsed as a 32-bit profile");
+            try { X86Cpu.ParseLongMode(["--cpu=athlon-xp"]); } catch (ArgumentException) { longModeRefused = true; }
+            Check(longModeRefused, "athlon-xp accepted for x86-64 code");
             X86Cpu pentiumPro = X86Cpu.Parse(["--cpu=pentium-pro"]), athlon = X86Cpu.Parse(["--cpu=athlon"]);
             Check(pentiumPro.Has(X86Feature.Cmov | X86Feature.FloatCmov) && !pentiumPro.Mmx, "Pentium Pro feature matrix");
             Check(athlon.Has(X86Feature.ThreeDNowExtended | X86Feature.MmxExtensions | X86Feature.Cmov) && !athlon.Has(X86Feature.Sse), "Athlon feature matrix");
@@ -171,7 +176,11 @@ public static class Program
             byte[] both = X86Assembler.Assemble(".runtime mmx, cmov\npaddsw mm0, mm1\ncmove eax, ecx\nemms\n", "both.asm",
                 bits: 32, cpu: X86Cpu.Parse(["--cpu=pentium"])).Bytes;
             Check(Convert.ToHexString(both) == "0FEDC10F44C10F77", ".runtime mmx, cmov: " + Convert.ToHexString(both));
-            foreach (string replaced in new[] { ".runtime cmov\n.runtime mmx\ncmove eax, ecx\n", ".runtime sse\n.runtime none\nsfence\n",
+            // .runtime lines add up: cmov then mmx promises both.
+            byte[] added = X86Assembler.Assemble(".runtime cmov\n.runtime mmx\ncmove eax, ecx\npaddsw mm0, mm1\n", "added.asm",
+                bits: 32, cpu: X86Cpu.Parse(["--cpu=pentium"])).Bytes;
+            Check(Convert.ToHexString(added) == "0F44C10FEDC1", ".runtime cmov then mmx: " + Convert.ToHexString(added));
+            foreach (string replaced in new[] { ".runtime sse\n.runtime none\nsfence\n",
                 ".runtime cmov\nprefetcht0 [ebx]\n", ".runtime avx\n", ".runtime none, cmov\n", ".runtime\n" })
             {
                 bool refused = false;
@@ -194,12 +203,18 @@ public static class Program
                 (32, "test byte [ecx + esp], 3", "F6040C03"),
                 (32, "mov eax, [eax + ebx]", "8B0418"),
                 (64, "mov rax, [rsp + rcx]", "488B040C"),
-                (64, "mov rax, [rcx + rsp]", "488B040C") })
+                (64, "mov rax, [rcx + rsp]", "488B040C"),
+                (32, "mov eax, [ecx*2 + esp]", "8B044C"),
+                (32, "mov eax, [ebp + ecx]", "8B440D00"),
+                (64, "mov rax, [r12 + r13]", "4B8B042C"),
+                (64, "mov rax, [r13 + rcx]", "498B440D00"),
+                (64, "mov rax, [r12 + rsp]", "4A8B0424"),
+                (64, "mov eax, [r8d + esp]", "67428B0404") })
             {
                 string got = Convert.ToHexString(X86Assembler.Assemble(text + "\n", "esp-base.asm", bits: bits).Bytes);
                 Check(got == hex, text + " assembled as " + got + ", not " + hex);
             }
-            foreach (string text in new[] { "mov eax, [esp*2 + ecx]", "mov eax, [esp + esp]" })
+            foreach (string text in new[] { "mov eax, [esp*2 + ecx]", "mov eax, [ecx + esp*2]", "mov eax, [esp + esp]" })
             {
                 bool refused = false;
                 try { X86Assembler.Assemble(text + "\n", "esp-index.asm", bits: 32); }
