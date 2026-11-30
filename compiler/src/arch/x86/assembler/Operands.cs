@@ -553,9 +553,12 @@ internal static class Operands
 
         if (regs.Count == 2)
         {
-            // Whichever one carries a scale is the index; esp can never be one,
-            // because the encoding uses that slot to mean "no index".
-            int first = scales[0] != 1 ? 0 : (scales[1] != 1 ? 1 : (regs[0] == Esp ? 0 : 1));
+            // Whichever one carries a scale is the index. With no scale the
+            // first is the base and the second the index, as NASM reads it,
+            // except that esp (rsp) can never be an index -- the SIB byte uses
+            // its number to mean "no index" -- so an unscaled esp is made the
+            // base instead: [esp + ecx] and [ecx + esp] are both base esp.
+            int first = scales[0] != 1 ? 0 : (scales[1] != 1 ? 1 : (regs[1] == Esp ? 0 : 1));
             op.Index = regs[first];
             op.Scale = scales[first];
             op.Base = regs[1 - first];

@@ -185,6 +185,27 @@ public static class Program
                 "imul.asm", bits: 32).Bytes;
             byte[] want = { 0xF7, 0xE9, 0x0F, 0xAF, 0xD1, 0x0F, 0xAF, 0x44, 0x24, 0x14, 0x6B, 0xC3, 0x0A, 0x69, 0xC0, 0xE8, 0x03, 0x00, 0x00 };
             Check(imul.Length == want.Length && imul.AsSpan().SequenceEqual(want), "imul's forms: " + Convert.ToHexString(imul));
+            // Two unscaled registers: the first is the base and the second the
+            // index, but esp/rsp can only be a base (SIB index 100b means none),
+            // so it takes the base slot whichever side it is written on.
+            foreach (var (bits, text, hex) in new[] {
+                (32, "test dword [esp + ecx + 4], 0x20000", "F7440C0400000200"),
+                (32, "test byte [esp + ecx], 3", "F6040C03"),
+                (32, "test byte [ecx + esp], 3", "F6040C03"),
+                (32, "mov eax, [eax + ebx]", "8B0418"),
+                (64, "mov rax, [rsp + rcx]", "488B040C"),
+                (64, "mov rax, [rcx + rsp]", "488B040C") })
+            {
+                string got = Convert.ToHexString(X86Assembler.Assemble(text + "\n", "esp-base.asm", bits: bits).Bytes);
+                Check(got == hex, text + " assembled as " + got + ", not " + hex);
+            }
+            foreach (string text in new[] { "mov eax, [esp*2 + ecx]", "mov eax, [esp + esp]" })
+            {
+                bool refused = false;
+                try { X86Assembler.Assemble(text + "\n", "esp-index.asm", bits: 32); }
+                catch (Corsac.Asm.AsmException) { refused = true; }
+                Check(refused, "accepted esp as an index: " + text);
+            }
             foreach (var forbidden in new[] {
                 ("386", "bswap eax"), ("386", "xadd eax, ebx"), ("386", "invlpg [eax]"),
                 ("486", "rdtsc"), ("486", "cmpxchg8b qword [eax]"), ("pentium", "emms"),
