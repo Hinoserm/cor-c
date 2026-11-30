@@ -1,5 +1,5 @@
 // A MODULE'S OWN EXCEPTION CLASS: derived from the kernel's Exception, it
-// inherits every slot of it, Exception's `internal override int Code` among
+// inherits every slot of it, Exception's `internal virtual int Code` among
 // them, and its descriptor names that getter. The kernel offers what a
 // derived class inherits whatever its accessibility (Lowering.RecordPublicApi,
 // `inherited`), as .NET lets another assembly derive from a public class with

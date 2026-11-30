@@ -124,6 +124,16 @@ public sealed partial class Lowering
             // kernel units were compiled again for an Arch method none of them
             // called.
             using MemberWatch.Scope own = MemberWatch.Within(d.Watch);
+            // ANOTHER ASSEMBLY MAY DERIVE FROM IT: a class, public all the way
+            // out (open), neither sealed nor static, with a constructor it can
+            // call -- public, protected or protected internal; one it does not
+            // declare is the default, public (protected in an abstract class).
+            // `private protected` and internal constructors are its assembly's
+            // alone, and a class with only those -- `abstract class Driver {
+            // internal Driver() }` -- is derived from nowhere else.
+            bool derivable = open && t.Kind == TypeKind.Class && (d.Mods & (Mods.Sealed | Mods.Static)) == 0
+                && t.Methods.Any(c => c.IsCtor && !c.Static && (c.Decl is not MemberDecl ctor
+                    || (ctor.Mods & Mods.Public) != 0 || (ctor.Mods & Mods.Protected) != 0 && (ctor.Mods & Mods.Private) == 0));
             foreach (MethodSymbol m in t.Methods)
             {
                 // Defined here: a part of a type whose first part is another
@@ -139,16 +149,21 @@ public sealed partial class Lowering
                 // The symbol's: an explicit property's or indexer's accessor
                 // carries it there, never in its made declaration.
                 bool dispatched = (open || wide) && m.ExplicitInterface is not null;
-                // AN INHERITED VIRTUAL, whatever its accessibility: C# lets
-                // another assembly derive from a public class that is not
-                // sealed, and the derived class inherits every slot of it --
-                // Exception's `internal override int Code` in a kernel
-                // module's own exception class. The CLR fills such a slot at
-                // load from the base type, never by a name; here the derived
-                // class's descriptor names the base's method in its table, as
-                // a box names an explicit implementation (dispatched), so an
-                // image that offers the type offers that name.
-                bool inherited = open && t.Kind == TypeKind.Class && (d.Mods & (Mods.Sealed | Mods.Static)) == 0 && m.VtableSlot >= 0;
+                // AN INHERITED VIRTUAL, whatever its accessibility: a class
+                // another assembly derives from (derivable) inherits every
+                // slot of it -- Exception's `internal virtual int Code` in a
+                // kernel module's own exception class. The CLR fills such a
+                // slot at load from the base type, never by a name; here the
+                // derived class's descriptor names the base's method in its
+                // table, as a box names an explicit implementation
+                // (dispatched), so an image that offers the type offers that
+                // name. Optional, and in a kernel's link optional names are
+                // roots (ObjectLinkCommand: keep): kept whether or not this
+                // image reads the slot, which is why only a class that can
+                // be derived from elsewhere offers them. (Its bases are
+                // offered by their own units: C#'s CS0060 has a public
+                // class's base public, Binder.CheckExposedAccessibility.)
+                bool inherited = derivable && m.VtableSlot >= 0;
                 List<string> into = split ? _m.KeptSymbols
                     : offered ? _m.PublicSymbols
                     : dispatched || inherited || parts || wide && (startup || Binder.SeenInAssembly(d, method)) ? _m.OptionalSymbols
