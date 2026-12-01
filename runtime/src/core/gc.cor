@@ -364,6 +364,13 @@ public static class Gc
     public static long WalkNoIndex, WalkNoAnchors, WalkPage, WalkBadBlock, WalkTogether;
     public static long LostStackCopyTable, LostNoSegment, LostReportUnsigned, LostNoStackCopies, LostStackCopyMap;
     public static long BarrierTaken, BarrierWaits;
+    /// The barrier's pool, for a platform's report: segments mapped, the
+    /// most one cycle has handed out, the stock the next cycle starts
+    /// with, and how many the running cycle has handed out so far.
+    public static long BarrierSegments => (long)_segsCount;
+    public static long BarrierMostUsed => (long)_segsUsed;
+    public static long BarrierStock => (long)_segsHigh;
+    public static long BarrierHandedOut => GcLock.WordsIfMade() != 0 ? (long)Sys.ReadAddress(GcLock.WordsIfMade() + GcLock.BarrierNext) : 0;
 
     // Work counters, for finding out where a collection's time goes.
     public static long MarkCalls;
