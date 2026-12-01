@@ -13624,6 +13624,33 @@ public static class Gc
         }
     }
 
+    /// THE COLLECTION AN ALLOCATION PUT OFF (DeferHook said "not here"), made
+    /// by a thread the platform keeps for it -- Linux's kswapd to an
+    /// allocation that may not reclaim. Put off, the debt had nobody: it
+    /// waited for an allocation that happened to fall somewhere better, and
+    /// a program whose every slow allocation fell where the platform says
+    /// no -- a kernel's draw path, under its locks -- ran the heap to four
+    /// quotas of garbage and then collected exactly there. By the
+    /// allocator's own rule and no other: only if one is still due
+    /// (Trigger), minor or major as the next would be; nothing when
+    /// another thread's cycle is under way, which is the one owed. True
+    /// when a cycle was made to its end; false for none due, another's
+    /// under way, or one given up (the caller's to ask again, later).
+    public static bool CollectOwed()
+    {
+        if (!HeapChunks.Any()) return false;
+        GcLock.Enter();
+        bool made = false;
+        if (!_collecting && _since >= Trigger())
+        {
+            long had = Collections;
+            CollectLocked();
+            made = Collections != had;
+        }
+        GcLock.Exit();
+        return made;
+    }
+
     /// Waits the platform refused -- for another thread's collection
     /// (WaitForCollector false), or for the barrier's pool (WaitForSegment) --
     /// and of them the allocations that went without the collection, taking
