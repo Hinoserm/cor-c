@@ -15378,10 +15378,16 @@ public static class Gc
     const int SegPlaces = SegmentBytes / (2 * WordSize.Bytes) - SegFirst;
     // Never fewer in the pool than this at a cycle's start: 32 KB.
     const int StockLeast = 16;
-    // Never more mapped than this, four for every thread, or a 128th of the
-    // heap, whichever is most: 2 MB, as far as the ring it replaced grew.
+    // Never more mapped than this, four for every thread, or a sixteenth of
+    // the heap, whichever is most: 2 MB, as far as the ring it replaced grew.
     // Mapped only as a cycle needs them: a program that stores little keeps
-    // the 32 KB it began with.
+    // the 32 KB it began with. (A 128th of the heap it was: a ring-0
+    // kernel's writers never wait inside a barrier, so its pool is no
+    // backpressure and must hold every report made between the barrier's
+    // going on and the mark's taking them. With twenty programs a second
+    // starting -- their address spaces, tables and images all stores of
+    // references -- cycles wanted 2800 segments of a 170 MB heap's 1024,
+    // and fifty of sixty-five were given up.)
     const int StockMost = 1024;
     static bool _stocking;
     // Kept back for the threads that may not wait (WaitForSegment): a
@@ -15415,7 +15421,7 @@ public static class Gc
         // empty stop waiting for it: the cycle is given up. A thread that
         // waits for a segment stores nothing meanwhile, so the pool is
         // backpressure, not a ceiling the stores outrun.
-        nuint most = (nuint)(HeapChunks.HeapBytes / 128 / SegmentBytes);
+        nuint most = (nuint)(HeapChunks.HeapBytes / 16 / SegmentBytes);
         if (most < 4 * GcThreads.Count()) most = 4 * GcThreads.Count();
         if (most < StockMost) most = StockMost;
         if (_segsCount + more > most) more = _segsCount < most ? most - _segsCount : 0;
