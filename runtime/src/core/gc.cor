@@ -8010,7 +8010,10 @@ public static class Gc
             // somewhere better pays it.
             bool later = DeferHook != 0 && _since + (long)need < _threshold * 4
                       && Sys.Call(DeferHook, 0, 0, 0) != 0;
-            if (later) { Deferred = Deferred + 1; _putOff = true; }
+            // (Not while a cycle is under way: that cycle is the debt's,
+            // and marked then, the platform's thread made a second one on
+            // its heels with nothing due.)
+            if (later) { Deferred = Deferred + 1; if (!_collecting) _putOff = true; }
             else
             {
                 CollectLocked();
@@ -13658,14 +13661,21 @@ public static class Gc
         if (!HeapChunks.Any()) return false;
         GcLock.Enter();
         bool made = false;
-        if (!_collecting && _putOff)
+        // The lock let go whatever ends the collection: a throw through it
+        // (a platform's unwind delivered where the collector gives the
+        // processor up between budgets) left it held, and the caller's
+        // next look -- and every allocation after -- waited on it for good.
+        try
         {
-            long had = Collections;
-            CollectLocked();
-            made = Collections != had;
-            if (MemoryShort()) DrainPool();
+            if (!_collecting && _putOff)
+            {
+                long had = Collections;
+                CollectLocked();
+                made = Collections != had;
+                if (MemoryShort()) DrainPool();
+            }
         }
-        GcLock.Exit();
+        finally { if (GcLock.HeldByMe()) GcLock.Exit(); }
         return made;
     }
 
@@ -15002,6 +15012,7 @@ public static class Gc
             SayCensus();
         }
         _sweeping = false;
+        _putOff = false;            // a cycle made to its end: nothing is owed
         RestartRecycling();
         _snapshots = false;
         _markSlots = 0;
@@ -15381,7 +15392,8 @@ public static class Gc
     // Never more mapped than this, four for every thread, or a sixteenth of
     // the heap, whichever is most: 2 MB, as far as the ring it replaced grew.
     // Mapped only as a cycle needs them: a program that stores little keeps
-    // the 32 KB it began with. (A 128th of the heap it was: a ring-0
+    // the 32 KB it began with, and what a cycle once needed stays mapped
+    // (no segment is ever unmapped). (A 128th of the heap it was: a ring-0
     // kernel's writers never wait inside a barrier, so its pool is no
     // backpressure and must hold every report made between the barrier's
     // going on and the mark's taking them. With twenty programs a second
@@ -15452,7 +15464,15 @@ public static class Gc
             _segs = table;
             _segsRoom = room;
         }
+        // HALF, AND HALF AGAIN, where the whole is refused: the budget may be
+        // tens of megabytes of address space now, and a window that has not
+        // that much in one piece still has room for a cycle's first needs.
         nuint pages = Platform.Map(more * SegmentBytes);
+        while (pages == 0 && more > 2)
+        {
+            more = (more / 2 + 1) & ~(nuint)1;
+            pages = Platform.Map(more * SegmentBytes);
+        }
         if (pages == 0)
         {
             Sys.AtomicSwap32(ctl + GcLock.BarrierSpent, 1);
@@ -15508,6 +15528,13 @@ public static class Gc
         long short_ = ReportsWithoutRoom - _withoutRoomAtStart;
         _withoutRoomAtStart = ReportsWithoutRoom;
         if (short_ > 0) used = used + (nuint)((short_ + SegPlaces - 1) / SegPlaces);
+        // No more than the budget could ever hold (StockBarrierWith's): the
+        // reports that found no room are counted without end once a cycle
+        // is lost, and a stock sized by them asked for the whole budget at
+        // every cycle after.
+        nuint budget = (nuint)(HeapChunks.HeapBytes / 16 / SegmentBytes);
+        if (budget < StockMost) budget = StockMost;
+        if (used > budget / 2) used = budget / 2;
         Sys.AtomicSwap(ctl + GcLock.BarrierNext, 0);
         Sys.AtomicSwap32(ctl + GcLock.BarrierLost, 0);
         Sys.AtomicSwap32(ctl + GcLock.BarrierLow, 0);
