@@ -7997,10 +7997,13 @@ public static class Gc
             // and started there it stops every device on the machine for as
             // long. Put off only so far: past four quotas it is taken
             // wherever it falls, and the collection that memory itself
-            // demands (below) asks nobody.
+            // demands (below) asks nobody. PUT OFF, IT IS OWED (_putOff):
+            // a platform with a thread kept for it makes it there
+            // (CollectOwed), and no such thread, the next allocation made
+            // somewhere better pays it.
             bool later = DeferHook != 0 && _since + (long)need < _threshold * 4
                       && Sys.Call(DeferHook, 0, 0, 0) != 0;
-            if (later) Deferred = Deferred + 1;
+            if (later) { Deferred = Deferred + 1; _putOff = true; }
             else
             {
                 CollectLocked();
@@ -13624,28 +13627,36 @@ public static class Gc
         }
     }
 
+    // A collection found due by an allocation and put off (AllocSlow, the
+    // DeferHook's "not here"): owed until one is begun (CollectLocked).
+    static bool _putOff;
+
     /// THE COLLECTION AN ALLOCATION PUT OFF (DeferHook said "not here"), made
     /// by a thread the platform keeps for it -- Linux's kswapd to an
     /// allocation that may not reclaim. Put off, the debt had nobody: it
     /// waited for an allocation that happened to fall somewhere better, and
     /// a program whose every slow allocation fell where the platform says
     /// no -- a kernel's draw path, under its locks -- ran the heap to four
-    /// quotas of garbage and then collected exactly there. By the
-    /// allocator's own rule and no other: only if one is still due
-    /// (Trigger), minor or major as the next would be; nothing when
-    /// another thread's cycle is under way, which is the one owed. True
-    /// when a cycle was made to its end; false for none due, another's
-    /// under way, or one given up (the caller's to ask again, later).
+    /// quotas of garbage and then collected exactly there. THE ONE THE
+    /// ALLOCATION FOUND DUE, by whichever of its rules found it so (its
+    /// quota, the request that tipped it, memory being short): made if
+    /// none has begun since, minor or major as the next would be, and the
+    /// pool's empty pages given back after it when memory is short, as the
+    /// allocation would have. Nothing when another thread's cycle is under
+    /// way, which is the one owed. True when a cycle was made to its end;
+    /// false for none owed, another's under way, or one given up -- owed
+    /// again at the next allocation put off.
     public static bool CollectOwed()
     {
         if (!HeapChunks.Any()) return false;
         GcLock.Enter();
         bool made = false;
-        if (!_collecting && _since >= Trigger())
+        if (!_collecting && _putOff)
         {
             long had = Collections;
             CollectLocked();
             made = Collections != had;
+            if (MemoryShort()) DrainPool();
         }
         GcLock.Exit();
         return made;
@@ -13928,6 +13939,7 @@ public static class Gc
         {
             return;
         }
+        _putOff = false;            // begun: nothing is owed
         // A COLLECTION IS MEMORY WANTED: the spares a free kept go back first.
         HeapChunks.DrainSpares();
         if (_heapCheck)
