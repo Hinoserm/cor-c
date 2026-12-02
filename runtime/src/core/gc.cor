@@ -10917,11 +10917,28 @@ public static class Gc
     /// collection to know; -1 when none could be made (CollectMade).
     public static long CountReferencesInto(nuint low, nuint high)
     {
-        if (high <= low) return 0;
+        return CountReferencesAbove(low - 1, high);
+    }
+
+    /// The same, the range given as (below, high): the byte before it and
+    /// its end. THE RANGE'S FIRST ADDRESS IS NEVER IN A WORD OF THE ASKER'S
+    /// WHILE THE COLLECTION RUNS -- not in a static (the two above), and not
+    /// on its stack either: the asking thread's stack is marked from like
+    /// any other, and the bound itself, live in the frames that carry it
+    /// down to here, was counted as a reference into the range. A removed
+    /// kernel module's addresses were kept for good by "2 words on a stack":
+    /// the module's base at +0, in the frames of the very look that asked
+    /// (the K8WE, 2026-12-02: every removed module, the holder each time
+    /// the insmod whose load made the look). The byte below the range and
+    /// its end are neither of them in it. Callers that can, pass the range
+    /// this way from the start (CutReferencesAbove).
+    public static long CountReferencesAbove(nuint below, nuint high)
+    {
+        if (high - below <= 1 || high <= below) return 0;
         _references = 0;
         if (_holders == 0) _holders = Platform.Map(HolderMost * 4 * WordSize.Bytes);
         _holderCount = 0;
-        _referencesBelow = low - 1;
+        _referencesBelow = below;
         _referencesEnd = high;
         bool made = CollectMade();
         _referencesEnd = 0;
@@ -10944,7 +10961,7 @@ public static class Gc
     public static long ReferencesIntoReport(nuint low, nuint high, long max)
     {
         long marked, cut;
-        return ReferencesInto(low, high, max, null, true, out marked, out cut);
+        return ReferencesInto(low - 1, high, max, null, true, out marked, out cut);
     }
 
     /// THE REFERENCES INTO [low, high) CUT: ReferencesIntoReport's walk, and
@@ -10976,6 +10993,14 @@ public static class Gc
     /// way, each only where the slot still holds the literal.
     public static long CutReferencesInto(nuint low, nuint high, long max, out long marked, out long cut, out long moved)
     {
+        return CutReferencesAbove(low - 1, high, max, out marked, out cut, out moved);
+    }
+
+    /// CutReferencesInto, the range given as (below, high) -- the byte before
+    /// it and its end -- so that its first address is in no frame of the
+    /// asker's while the count's collection runs (CountReferencesAbove).
+    public static long CutReferencesAbove(nuint below, nuint high, long max, out long marked, out long cut, out long moved)
+    {
         moved = 0;
         cut = 0;
         marked = 0;
@@ -10997,7 +11022,7 @@ public static class Gc
                 state.Literals = new nuint[MoveMost];
             }
             long roundMarked, roundCut;
-            long roundFound = ReferencesInto(low, high, round == 0 ? max : 0, state, round == 0, out roundMarked, out roundCut);
+            long roundFound = ReferencesInto(below, high, round == 0 ? max : 0, state, round == 0, out roundMarked, out roundCut);
             if (round == 0) { found = roundFound; marked = roundMarked; }
             // REFUSED IN ANY ROUND: what the rounds before left -- strings not
             // yet copied -- still points in, so "could not tell", never the
@@ -11067,14 +11092,14 @@ public static class Gc
 
     /// `first`: the marking count asked (`marked`) and the summary said;
     /// a cut's later rounds ask neither.
-    static long ReferencesInto(nuint low, nuint high, long max, CutState? cutting, bool first, out long marked, out long cut)
+    static long ReferencesInto(nuint below, nuint high, long max, CutState? cutting, bool first, out long marked, out long cut)
     {
         marked = 0;
         cut = 0;
-        if (high <= low || !_ready) return 0;
+        if (high <= below || high - below <= 1 || !_ready) return 0;
         if (first)
         {
-            marked = CountReferencesInto(low, high);
+            marked = CountReferencesAbove(below, high);
             if (marked < 0) return -1;
         }
         GcLock.Enter();
@@ -11083,6 +11108,9 @@ public static class Gc
             GcLock.Exit();
             return -1;
         }
+        // The range's first address only from here, the count's collection
+        // done (CountReferencesAbove).
+        nuint low = below + 1;
         long found = ReferencesInRange(Sys.DataStart(), Sys.DataEnd(), low, high, max, 0, "gc refs: static at ");
         nuint i = 0;
         while (GcRoots.ExtraTable() != 0 && i < GcRoots.ExtraCount())
