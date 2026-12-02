@@ -10915,6 +10915,9 @@ public static class Gc
 
     /// How many words the mark finds pointing into [low, high). Runs a full
     /// collection to know; -1 when none could be made (CollectMade).
+    /// (`low` in this frame, and in its caller's, is itself a word into the
+    /// range and may be counted: an asker that must have none, as a kernel
+    /// asking of a removed module's addresses, uses CountReferencesAbove.)
     public static long CountReferencesInto(nuint low, nuint high)
     {
         return CountReferencesAbove(low - 1, high);
@@ -10991,6 +10994,7 @@ public static class Gc
     /// hold one across its own module's unloading.) Found under the lock,
     /// copied after it, and put in under it again with no collection under
     /// way, each only where the slot still holds the literal.
+    /// (Its own `low` may be counted, as CountReferencesInto's: see there.)
     public static long CutReferencesInto(nuint low, nuint high, long max, out long marked, out long cut, out long moved)
     {
         return CutReferencesAbove(low - 1, high, max, out marked, out cut, out moved);
