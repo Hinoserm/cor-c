@@ -390,8 +390,7 @@ public static class Tls
     /// thread owes the round until it has settled, so both found it owing
     /// in the middle of its answer and began another on top -- as often as
     /// they came, a kilobyte of stack each time (the stack copy's frames),
-    /// off the end of a kernel's sixteen. (The word a kernel once armed a
-    /// resume-time answer with, HandshakeArmed; nothing arms one now.)
+    /// off the end of a kernel's sixteen.
     public const int Answering = 18 * WordSize.Bytes;
 
     /// The registers of a thread that went blocked. A reference that lives

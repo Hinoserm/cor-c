@@ -6106,9 +6106,9 @@ public static class Gc
     /// class cache -- the one in use, the one a round took aside, those on
     /// its shelf -- may lie in it; one found stops the program where it is.
     /// Written for a thread found with a cache aside whose page read as
-    /// another stack's; the check found no unmapping at fault (the page was
-    /// most likely read through a stale translation, the platform's), and
-    /// stays for the next doubt. THE HEAP LOCK IS NOT TAKEN: the unmaps come
+    /// another stack's; the check found no unmapping at fault (the page had
+    /// been written over by a kernel stack run out above it, Tls.Answering),
+    /// and stays for the next doubt. THE HEAP LOCK IS NOT TAKEN: the unmaps come
     /// with it held and without, so the walk of the other threads' blocks
     /// and shelves is a look that a thread ending at that moment may move
     /// under -- a diagnostic's risk, taken only when it is switched on.
@@ -6166,9 +6166,10 @@ public static class Gc
             SayNumber("gc cachecheck:   bytes ", (long)bytes);
             SayNumber("gc cachecheck:   the thread's block ", (long)tb);
             SayNumber("gc cachecheck:   the unmapping thread's block ", (long)Sys.ThreadBlock());
-            // Stopped where it is, by the platform's own way out: the stack
-            // is the answer, and the unmap must not go on.
-            Platform.Exit(97);
+            // Stopped where it is, by a fault: the stack and the registers
+            // are the answer, and the unmap must not go on. (Not the
+            // platform's exit: a kernel's ends the one program and goes on.)
+            Sys.WriteAddress(0x18, 0);
         }
     }
 
@@ -20083,22 +20084,49 @@ public static class GcThreads
         }
 
         nuint ctl = GcLock.Words();
-        nuint epoch = Sys.ReadAddress(ctl + GcLock.Epoch);
-        nuint request = Sys.ReadAddress(ctl + GcLock.Request);
-        // THE HOLD THIS ANSWER IS FOR, read before it is settled: the round
-        // cannot move on until it is, so this is the fork whose round it
-        // answers. Read after, it was the NEXT fork's when that one began
-        // in between -- a hold whose round this thread had not answered,
-        // waited on all the same: the fork waited for the answer, and the
-        // thread for the fork (test 2592, the sixteenth fork).
-        hold = Sys.Read32(ctl + GcLock.ForkHold);
+        // ROUND AFTER ROUND UNTIL NONE IS OWED. The work may wait (the stack
+        // copy's mapping), and a thread that waits is stopped for the
+        // collector, which answers this round for it and may ask the next
+        // before the wait ends. The answer the wait's end would give for
+        // that next round is the one the mark turns back -- so it is given
+        // here, after this one, by the look made again with the mark down.
+        while (true)
+        {
+            nuint epoch = Sys.ReadAddress(ctl + GcLock.Epoch);
+            nuint request = Sys.ReadAddress(ctl + GcLock.Request);
+            // THE HOLD THIS ANSWER IS FOR, read before it is settled: the
+            // round cannot move on until it is, so this is the fork whose
+            // round it answers. Read after, it was the NEXT fork's when that
+            // one began in between -- a hold whose round this thread had not
+            // answered, waited on all the same: the fork waited for the
+            // answer, and the thread for the fork (test 2592, the sixteenth
+            // fork).
+            hold = Sys.Read32(ctl + GcLock.ForkHold);
 
-        Sys.WriteAddress(block + Tls.Answering, 1);
-        Work(block, request, stack, false, 0);
-        Settle(block);
-        Answered = Answered + 1;
-        Sys.WriteAddress(block + Tls.Answering, 0);
-        return true;
+            Sys.WriteAddress(block + Tls.Answering, 1);
+            try
+            {
+                Work(block, request, stack, false, 0);
+                // SETTLED FOR THE ROUND THE WORK WAS DONE FOR, and no other:
+                // settled for whichever round was open by now, a thread
+                // answered for during its wait took the next round's count
+                // with this round's work -- a STAMP's for a SCAN, its stack
+                // never marked from.
+                SettleFor(block, epoch);
+                Answered = Answered + 1;
+            }
+            finally
+            {
+                // Down on every way out: left up, the thread would owe every
+                // round to come and be passed by for each.
+                Sys.WriteAddress(block + Tls.Answering, 0);
+            }
+            // The mark is down BEFORE this look: a round asked from here on
+            // finds the thread answerable and prompts it; one asked while it
+            // was up (its prompt passed this thread by, Runtime.ThreadOwes)
+            // is found owed here.
+            if (!Owes(block) || Sys.ReadAddress(block + Tls.State) != Running) return true;
+        }
     }
 
     /// A fork under way: this thread held where it stands -- answered, at a
@@ -20136,6 +20164,25 @@ public static class GcThreads
             }
             Platform.Wait(ctl + GcLock.HoldGate, (int)gate);
         }
+    }
+
+    /// Settle, for the round `epoch` only: nothing when another round is
+    /// open by now. That round is then over, and it ended only by this
+    /// thread's count being taken -- by the collector, answering for it
+    /// while it waited. While round `epoch` is still the open one and the
+    /// block is behind it, nobody has taken the count, and the round cannot
+    /// move on until Claim does.
+    static void SettleFor(nuint block, nuint epoch)
+    {
+        nuint ctl = GcLock.Words();
+
+        if (Pending() <= 0 || GcLock.IsCollector(block) || Sys.ReadAddress(ctl + GcLock.Epoch) != epoch || !Claim(block, epoch))
+        {
+            return;
+        }
+
+        Sys.AtomicAdd32(ctl + GcLock.Pending, -1);
+        Stir();
     }
 
     /// `block` is square with the open round, and the collector is told.
