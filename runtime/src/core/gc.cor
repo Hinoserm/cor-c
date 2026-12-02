@@ -20034,6 +20034,7 @@ public static class GcThreads
         // answer from here (the allocator, a thread not running), it costs
         // what it did.
         if (!Owes(block) || Sys.ReadAddress(block + Tls.InAlloc) != 0
+            || Sys.ReadAddress(block + Tls.Answering) != 0
             || Sys.ReadAddress(block + Tls.State) != Running) return;
         uint hold;
         Runtime.PreemptOff();
@@ -20060,7 +20061,22 @@ public static class GcThreads
         // out (Runtime.EndThread) still runs a few loops -- its foreground
         // count's lock -- whose back edges poll (BackEdgePolls), and an
         // answer for it would scan a stack the collector no longer counts.
+        // NOR FROM INSIDE THIS THREAD'S OWN ANSWER (Tls.Answering): it owes
+        // the round until the settle below, and the work in between is open
+        // to everything that answers -- a kernel's interrupt sent for the
+        // purpose, a poll, a safepoint in a wait the stack copy's mapping
+        // makes. Each began another answer on top of this one, and that one
+        // was open to the next: with a collector prompting and the mapping
+        // slow (many processors faulting at once), answer upon answer ran a
+        // kernel's 16 KiB stack out in sixteen laps and wrote on down
+        // through whatever lay below it -- the next thread's stack, its trap
+        // frame (a general protection or debug trap at its return), or a
+        // thread's class cache (a fault in StampPage reading it as pages);
+        // K8WE, 2026-12-01/02. The one answer under way is the answer: what
+        // comes meanwhile finds the mark and goes back, and the collector
+        // asks again or is stirred by the settle.
         if (!Owes(block) || Sys.ReadAddress(block + Tls.InAlloc) != 0 || GcLock.HeldByMe()
+            || Sys.ReadAddress(block + Tls.Answering) != 0
             || Sys.ReadAddress(block + Tls.State) != Running)
         {
             return false;
@@ -20077,10 +20093,11 @@ public static class GcThreads
         // thread for the fork (test 2592, the sixteenth fork).
         hold = Sys.Read32(ctl + GcLock.ForkHold);
 
+        Sys.WriteAddress(block + Tls.Answering, 1);
         Work(block, request, stack, false, 0);
         Settle(block);
         Answered = Answered + 1;
-        Sys.WriteAddress(block + Tls.HandshakeArmed, 0);
+        Sys.WriteAddress(block + Tls.Answering, 0);
         return true;
     }
 

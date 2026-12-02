@@ -383,10 +383,16 @@ public static class Tls
     /// collector does for it while it is blocked. Never a stop.
     public const int Epoch = 17 * WordSize.Bytes;
 
-    /// Set by a kernel that has arranged for this thread to answer a
-    /// handshake the moment it resumes (an interrupted GUI kernel thread),
-    /// so that it is not arranged twice; cleared by the answer.
-    public const int HandshakeArmed = 18 * WordSize.Bytes;
+    /// Nonzero while this thread is inside its own answer to a round
+    /// (GcThreads.AnswerOwed), from the look to the settle: an answer is not
+    /// begun inside an answer. A kernel sends a thread that owes a round to
+    /// answer from wherever it is, and every safepoint answers too; the
+    /// thread owes the round until it has settled, so both found it owing
+    /// in the middle of its answer and began another on top -- as often as
+    /// they came, a kilobyte of stack each time (the stack copy's frames),
+    /// off the end of a kernel's sixteen. (The word a kernel once armed a
+    /// resume-time answer with, HandshakeArmed; nothing arms one now.)
+    public const int Answering = 18 * WordSize.Bytes;
 
     /// The registers of a thread that went blocked. A reference that lives
     /// only in EBX, ESI or EDI for the length of the wait would be nowhere
@@ -1775,12 +1781,14 @@ public static partial class Runtime
     }
 
     /// Whether this thread owes the collector an answer it can give where it
-    /// stands: it is running, not in the allocator or the barrier, and not
-    /// the collector.
+    /// stands: it is running, not in the allocator or the barrier, not in
+    /// the middle of that answer already (Tls.Answering), and not the
+    /// collector.
     public static bool AnswerOwed()
     {
         nuint block = Sys.ThreadBlock();
         return Sys.ReadAddress(block + Tls.State) == 0 && Sys.ReadAddress(block + Tls.InAlloc) == 0
+            && Sys.ReadAddress(block + Tls.Answering) == 0
             && !GcLock.HeldByMe() && GcThreads.Owes(block);
     }
 
@@ -1792,11 +1800,12 @@ public static partial class Runtime
         GcThreads.Answer(stack);
     }
 
-    /// Whether the thread `block` is running and owes an answer: the ones a
-    /// stop hook has to interrupt.
+    /// Whether the thread `block` is running, owes an answer and is not in
+    /// the middle of giving it (Tls.Answering): the ones a stop hook has to
+    /// interrupt.
     public static bool ThreadOwes(nuint block)
     {
-        return Sys.ReadAddress(block + Tls.State) == 0 && GcThreads.Owes(block);
+        return Sys.ReadAddress(block + Tls.State) == 0 && Sys.ReadAddress(block + Tls.Answering) == 0 && GcThreads.Owes(block);
     }
 
     /// THE HEAP THIS THREAD ALLOCATES IN made `heap` (Gc.NewHeap's record,
