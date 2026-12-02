@@ -2042,6 +2042,23 @@ public static class Gc
 
     public static void ScanRootsAttributed(nuint from, nuint to, int kind, bool stack)
     {
+        // While references into a range are counted (CountReferencesInto),
+        // whose words they are: this range's, read here with their places
+        // (NoteHolder). A copied stack's were noted with their own
+        // addresses as it was copied (GcThreads.CopyStack).
+        // Stacks only (1 a thread's own, 4 a parked thread's): a static's
+        // or a root range's word is named by the walk that cuts it
+        // (ReferencesInRange), and would only fill the table.
+        if (_referencesEnd != 0 && (kind == 1 || kind == 4))
+        {
+            nuint look = (from + WordSize.Bytes - 1) & ~(nuint)(WordSize.Bytes - 1);
+            nuint owner = Sys.ThreadBlock();
+            while (look + WordSize.Bytes <= to)
+            {
+                NoteHolder(Sys.ReadAddress(look), look, owner, kind);
+                look = look + WordSize.Bytes;
+            }
+        }
         if (!_census || _minor)
         {
             // A RANGE OF ROOTS A BUDGET AT A TIME, the platform asked between
@@ -7690,6 +7707,13 @@ public static class Gc
         {
             GcLock.Exit();
             GcThreads.Park();
+            // THE PLATFORM ASKED EACH TIME ROUND (Platform.Yield, a kernel's
+            // answer to a translation-buffer shoot-down among what it does
+            // there): this loop finds the heap lock free, so the lock's own
+            // spin, which asks, never runs -- and a kernel's thread here
+            // with its interrupts off answered nothing while the collector
+            // it waited for waited for its answer (GiveUp).
+            Platform.Yield();
             Sys.Pause();
             GcLock.Enter();
         }
@@ -10763,12 +10787,63 @@ public static class Gc
     static nuint _referencesBelow, _referencesEnd;
     static nuint _references;
 
+    // WHOSE THEY ARE, the first few (HolderMost): for each word the count
+    // finds outside the heap's blocks, the word's value, where it was read
+    // (0 when the reader no longer knows: a value handed on by a precise
+    // stack walk), the thread block of the stack it is on -- or of the
+    // thread that read it, for a static or a root range -- and the kind of
+    // place (ScanRootsAttributed's: 1 a thread's own stack, 4 a parked
+    // thread's read for it, 5 a stack copied at the stamp; 2 and 3 statics
+    // and root ranges; 0 unknown). Four words an entry, filled without a
+    // lock by whichever thread reads the word (the index is claimed
+    // atomically), read after the collection (ReferenceHolders). A removed
+    // module's range kept by "one word on a stack" could not be given back
+    // because nothing said which stack.
+    // The table is memory of the operating system's, mapped at the first
+    // count and kept: not an array, whose making a static initialiser every
+    // safepoint reaches would be an allocation in an interrupt's handler.
+    const int HolderMost = 16;
+    static nuint _holders;
+    static nuint _holderCount;
+
+    /// Whether a range's references are being counted (CountReferencesInto).
+    internal static bool CountingReferences { get { return _referencesEnd != 0; } }
+
+    internal static void NoteHolder(nuint value, nuint slot, nuint owner, int kind)
+    {
+        if (_referencesEnd == 0 || value <= _referencesBelow || value >= _referencesEnd || _holders == 0) return;
+        nuint at = Sys.AtomicAdd(Sys.AddressOf(ref _holderCount), 1);
+        if (at >= HolderMost) return;
+        nuint table = _holders + at * 4 * WordSize.Bytes;
+        Sys.WriteAddress(table, value);
+        Sys.WriteAddress(table + WordSize.Bytes, slot);
+        Sys.WriteAddress(table + 2 * WordSize.Bytes, owner);
+        Sys.WriteAddress(table + 3 * WordSize.Bytes, (nuint)kind);
+    }
+
+    /// The holders the last CountReferencesInto noted, four words each
+    /// (value, where, thread block, kind) into `into`; how many (no more
+    /// than into.Length / 4). The count itself may be larger than the
+    /// table: the first sixteen are kept.
+    public static int ReferenceHolders(nuint[] into)
+    {
+        nuint count = _holderCount;
+        if (count > HolderMost) count = HolderMost;
+        if (_holders == 0) count = 0;
+        int n = 0;
+        for (nuint i = 0; i < count && (n + 1) * 4 <= into.Length; i++, n++)
+            for (int k = 0; k < 4; k++) into[n * 4 + k] = Sys.ReadAddress(_holders + (i * 4 + (nuint)k) * WordSize.Bytes);
+        return n;
+    }
+
     /// How many words the mark finds pointing into [low, high). Runs a full
     /// collection to know; -1 when none could be made (CollectMade).
     public static long CountReferencesInto(nuint low, nuint high)
     {
         if (high <= low) return 0;
         _references = 0;
+        if (_holders == 0) _holders = Platform.Map(HolderMost * 4 * WordSize.Bytes);
+        _holderCount = 0;
         _referencesBelow = low - 1;
         _referencesEnd = high;
         bool made = CollectMade();
@@ -11130,7 +11205,14 @@ public static class Gc
     static void NoteReference(nuint at)
     {
         if (at > _referencesBelow && at < _referencesEnd)
+        {
             Sys.AtomicAdd(Sys.AddressOf(ref _references), 1);
+            // One no reader noted with its place (a thread's own stack
+            // walked by its maps hands on values, not addresses): the
+            // thread that found it, at least, when the table is still empty
+            // of it.
+            if (_holderCount == 0) NoteHolder(at, 0, Sys.ThreadBlock(), 0);
+        }
     }
 
     public static void CheckHeapOn()
@@ -14927,6 +15009,24 @@ public static class Gc
         Runtime.Marking = 0;
         OpenPace();
         Sys.AtomicSwap32(ctl + GcLock.Abort, 1);
+        // STAMPING CLOSED FIRST, before anything below that may need another
+        // processor's answer. An allocator that still owes this cycle's
+        // stamp waits for stamping to close (AnswerBeforeTaking), letting
+        // the heap lock go and taking it again in a loop -- on a kernel,
+        // possibly with interrupts off (a thread made under an interrupt
+        // lock: UserMode.PublishProcess). The round it waits to answer is
+        // over and no other will be asked, so it waits for this word alone.
+        // Closed only at the end, after the stack copies were unmapped, the
+        // unmap's translation-buffer shoot-down waited for that processor's
+        // interrupt while it waited, deaf, for this: both for ever (K8WE,
+        // 2026-12-01, the collector's thread in GiveUp under
+        // Smp.Shoot, the other processor in AnswerBeforeTaking with its
+        // interrupts off; the machine stopped by its watchdog). A cycle
+        // given up frees nothing, so what such an allocator takes now needs
+        // no place in the snapshot.
+        GcLock.Enter();
+        _stamping = false;
+        GcLock.Exit();
         GcThreads.Round(GcThreads.Ack);
         GcThreads.ReleaseStackCopies();
 
@@ -15401,6 +15501,10 @@ public static class Gc
     // references -- cycles wanted 2800 segments of a 170 MB heap's 1024,
     // and fifty of sixty-five were given up.)
     const int StockMost = 1024;
+    /// The most segments the pool may ever hold when a platform sets one
+    /// (a kernel's gc.barriercap, to make lost reports and given-up cycles
+    /// frequent on purpose); 0 for the budget above.
+    public static long BarrierCap;
     static bool _stocking;
     // Kept back for the threads that may not wait (WaitForSegment): a
     // thread that may waits while no more than these are left.
@@ -15436,6 +15540,10 @@ public static class Gc
         nuint most = (nuint)(HeapChunks.HeapBytes / 16 / SegmentBytes);
         if (most < 4 * GcThreads.Count()) most = 4 * GcThreads.Count();
         if (most < StockMost) most = StockMost;
+        // A platform's own ceiling, for looking at what a cycle given up
+        // leaves behind (BarrierCap): a pool this small loses a report in
+        // most cycles of a busy machine.
+        if (BarrierCap > 0 && most > (nuint)BarrierCap) most = (nuint)BarrierCap;
         if (_segsCount + more > most) more = _segsCount < most ? most - _segsCount : 0;
         if (more == 0)
         {
@@ -19735,13 +19843,22 @@ public static class GcThreads
             // their stale copies (Gc.ScanOwnStack). Never more words than
             // the stack has.
             kept = Gc.ScanOwnStack(start, to, copy);
+            // The values its maps kept, noted as this thread's with no
+            // place (the walk hands on values, not addresses).
+            if (Gc.CountingReferences)
+                for (nuint n = 0; n < kept; n++) Gc.NoteHolder(Sys.ReadAddress(copy + n * w), 0, block, 5);
         }
         else
         {
+            // Whose word, where, while a range's references are counted
+            // (one test for the whole stack when they are not).
+            bool noting = Gc.CountingReferences;
             nuint i = 0;
             while (i < stackWords)
             {
-                Sys.WriteAddress(copy + i * w, Sys.ReadAddress(start + i * w));
+                nuint word = Sys.ReadAddress(start + i * w);
+                Sys.WriteAddress(copy + i * w, word);
+                if (noting) Gc.NoteHolder(word, start + i * w, block, 5);
                 i = i + 1;
             }
             nuint j = 0;
