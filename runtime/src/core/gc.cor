@@ -6105,10 +6105,13 @@ public static class Gc
     /// gc.cachecheck: before memory goes back to the platform, no thread's
     /// class cache -- the one in use, the one a round took aside, those on
     /// its shelf -- may lie in it; one found stops the program where it is.
-    /// (Written for a thread found with a cache aside whose page read as
-    /// another stack's, K8WE 2026-12-01. That was the kernel's: a processor
-    /// reading the page through a translation it had not flushed. The
-    /// check found no unmapping at fault and stays for the next doubt.)
+    /// Written for a thread found with a cache aside whose page read as
+    /// another stack's; the check found no unmapping at fault (the page was
+    /// most likely read through a stale translation, the platform's), and
+    /// stays for the next doubt. THE HEAP LOCK IS NOT TAKEN: the unmaps come
+    /// with it held and without, so the walk of the other threads' blocks
+    /// and shelves is a look that a thread ending at that moment may move
+    /// under -- a diagnostic's risk, taken only when it is switched on.
     public static bool CheckCaches;
 
     internal static void UnmapChecked(nuint at, nuint bytes)
@@ -6144,7 +6147,8 @@ public static class Gc
 
     static void CheckNoCacheIn(nuint at, nuint bytes)
     {
-        nuint count = GcThreads.Count();
+        // (One thread has no table and a count of 0: BlockAt(0) is it.)
+        nuint count = GcThreads.Count() > 0 ? GcThreads.Count() : 1;
         for (nuint i = 0; i < count; i++)
         {
             nuint tb = GcThreads.BlockAt(i);
@@ -6162,8 +6166,9 @@ public static class Gc
             SayNumber("gc cachecheck:   bytes ", (long)bytes);
             SayNumber("gc cachecheck:   the thread's block ", (long)tb);
             SayNumber("gc cachecheck:   the unmapping thread's block ", (long)Sys.ThreadBlock());
-            // Stopped where it is: the stack is the answer.
-            Sys.WriteAddress(0x18, 0);
+            // Stopped where it is, by the platform's own way out: the stack
+            // is the answer, and the unmap must not go on.
+            Platform.Exit(97);
         }
     }
 
