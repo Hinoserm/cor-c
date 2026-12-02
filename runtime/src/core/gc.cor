@@ -1055,10 +1055,10 @@ public static class Gc
         nuint holding = Platform.Map(HeldBytes);
         if (cards == 0 || taken == 0 || held == 0 || holding == 0)
         {
-            if (cards != 0) Platform.Unmap(cards, (nuint)CardTableBytes);
-            if (taken != 0) Platform.Unmap(taken, (nuint)CardTableBytes);
-            if (held != 0) Platform.Unmap(held, HeldBytes);
-            if (holding != 0) Platform.Unmap(holding, HeldBytes);
+            if (cards != 0) UnmapChecked(cards, (nuint)CardTableBytes);
+            if (taken != 0) UnmapChecked(taken, (nuint)CardTableBytes);
+            if (held != 0) UnmapChecked(held, HeldBytes);
+            if (holding != 0) UnmapChecked(holding, HeldBytes);
             return;
         }
         _taken = taken;
@@ -1388,7 +1388,7 @@ public static class Gc
         _mapsBuilt = true;
         if (_maps != 0)
         {
-            Platform.Unmap(_maps, _mapsBytes);
+            UnmapChecked(_maps, _mapsBytes);
             _maps = 0;
             _mapCount = 0;
         }
@@ -3785,7 +3785,8 @@ public static class Gc
                 Sys.WriteAddress(shelf + number * WordSize.Bytes, 0);
                 KeepCachedPages(parked);
                 RetireCache(tb, parked);
-                Platform.Unmap(parked, 4096);
+                NoteCache(parked, tb, 4);
+                UnmapChecked(parked, 4096);
             }
         }
         nuint working = _h;
@@ -3863,7 +3864,7 @@ public static class Gc
         }
         _heapCount = _heapCount - 1;
         _h = working == heap ? _heap0 : working;
-        Platform.Unmap(heap, HeapRecordBytes);
+        UnmapChecked(heap, HeapRecordBytes);
         GcLock.Exit();
         return true;
     }
@@ -4507,7 +4508,7 @@ public static class Gc
             nuint after = ChunkAfter(c);
             nuint start = ChunkStart(c);
             ArenaUnmapped(c + TrailerBytes - start);
-            Platform.Unmap(start, c + TrailerBytes - start);
+            UnmapChecked(start, c + TrailerBytes - start);
             c = after;
         }
         nuint first = Sys.ReadAddress(tb + Tls.RegionBase);
@@ -4892,7 +4893,7 @@ public static class Gc
             nuint after = ChunkAfter(c);
             nuint start = ChunkStart(c);
             ArenaUnmapped(c + TrailerBytes - start);
-            Platform.Unmap(start, c + TrailerBytes - start);
+            UnmapChecked(start, c + TrailerBytes - start);
             c = after;
         }
     }
@@ -5552,6 +5553,7 @@ public static class Gc
             {
                 return 0;
             }
+            NoteCache(cache, tb, 1);
         }
         Sys.WriteAddress(tb + Tls.ClassesSaved, 0);
         Sys.WriteAddress(tb + Tls.Classes, cache);
@@ -6100,6 +6102,71 @@ public static class Gc
         }
     }
 
+    /// gc.cachecheck: before memory goes back to the platform, no thread's
+    /// class cache -- the one in use, the one a round took aside, those on
+    /// its shelf -- may lie in it; one found stops the program where it is.
+    /// (Written for a thread found with a cache aside whose page read as
+    /// another stack's, K8WE 2026-12-01. That was the kernel's: a processor
+    /// reading the page through a translation it had not flushed. The
+    /// check found no unmapping at fault and stays for the next doubt.)
+    public static bool CheckCaches;
+
+    internal static void UnmapChecked(nuint at, nuint bytes)
+    {
+        if (CheckCaches && at != 0) CheckNoCacheIn(at, bytes);
+        Platform.Unmap(at, bytes);
+    }
+
+    // gc.cachecheck's record: the last CacheLogEntries makings and unmappings
+    // of class caches, four words each -- the cache, the thread block it
+    // was of, what happened (1 made, 2 unmapped as a leaving thread's, 3
+    // unmapped off a leaving thread's shelf, 4 unmapped off a shelf as its
+    // heap was released) and the acting thread's block. Read from a stopped
+    // machine by its address (CacheLogAt, CacheLogNext).
+    const int CacheLogEntries = 1024;
+    public static nuint CacheLogAt, CacheLogNext;
+
+    static void NoteCache(nuint cache, nuint tb, nuint kind)
+    {
+        if (!CheckCaches) return;
+        if (CacheLogAt == 0)
+        {
+            CacheLogAt = Platform.Map((nuint)(CacheLogEntries * 4 * WordSize.Bytes));
+            if (CacheLogAt == 0) return;
+        }
+        nuint at = CacheLogAt + (CacheLogNext % (nuint)CacheLogEntries) * (nuint)(4 * WordSize.Bytes);
+        Sys.WriteAddress(at, cache);
+        Sys.WriteAddress(at + WordSize.Bytes, tb);
+        Sys.WriteAddress(at + 2 * WordSize.Bytes, kind);
+        Sys.WriteAddress(at + 3 * WordSize.Bytes, Sys.ThreadBlock());
+        CacheLogNext = CacheLogNext + 1;
+    }
+
+    static void CheckNoCacheIn(nuint at, nuint bytes)
+    {
+        nuint count = GcThreads.Count();
+        for (nuint i = 0; i < count; i++)
+        {
+            nuint tb = GcThreads.BlockAt(i);
+            if (tb == 0) continue;
+            nuint c = Sys.ReadAddress(tb + Tls.Classes), s = Sys.ReadAddress(tb + Tls.ClassesSaved), shelf = Sys.ReadAddress(tb + Tls.Shelf);
+            int what = c != 0 && c >= at && c - at < bytes ? 1 : s != 0 && s >= at && s - at < bytes ? 2 : 0;
+            for (nuint h = 0; what == 0 && shelf != 0 && h < ShelfUsed; h++)
+            {
+                nuint parked = Sys.ReadAddress(shelf + h * WordSize.Bytes);
+                if (parked != 0 && parked >= at && parked - at < bytes) what = 3;
+            }
+            if (what == 0) continue;
+            SayNumber("gc cachecheck: UNMAPPING A THREAD'S CACHE, kind (1 in use, 2 aside, 3 shelved) ", what);
+            SayNumber("gc cachecheck:   the range ", (long)at);
+            SayNumber("gc cachecheck:   bytes ", (long)bytes);
+            SayNumber("gc cachecheck:   the thread's block ", (long)tb);
+            SayNumber("gc cachecheck:   the unmapping thread's block ", (long)Sys.ThreadBlock());
+            // Stopped where it is: the stack is the answer.
+            Sys.WriteAddress(0x18, 0);
+        }
+    }
+
     /// A thread that is going: its pages given up and its cache unmapped.
     public static void ForgetClasses(nuint tb)
     {
@@ -6112,7 +6179,7 @@ public static class Gc
         if (cache == 0) cache = Sys.ReadAddress(tb + Tls.ClassesSaved);
         Sys.WriteAddress(tb + Tls.Classes, 0);
         Sys.WriteAddress(tb + Tls.ClassesSaved, 0);
-        if (cache != 0) Platform.Unmap(cache, 4096);
+        if (cache != 0) { NoteCache(cache, tb, 2); UnmapChecked(cache, 4096); }
         // AND THE ONES ON ITS SHELF, the heaps it had been in.
         nuint shelf = Sys.ReadAddress(tb + Tls.Shelf);
         if (shelf != 0)
@@ -6122,10 +6189,12 @@ public static class Gc
                 nuint parked = Sys.ReadAddress(shelf + h * WordSize.Bytes);
                 if (parked == 0) continue;
                 RetireCache(tb, parked);
-                Platform.Unmap(parked, 4096);
+                Sys.WriteAddress(shelf + h * WordSize.Bytes, 0);
+                NoteCache(parked, tb, 3);
+                UnmapChecked(parked, 4096);
             }
             Sys.WriteAddress(tb + Tls.Shelf, 0);
-            Platform.Unmap(shelf, ShelfBytes);
+            UnmapChecked(shelf, ShelfBytes);
         }
     }
 
@@ -12919,7 +12988,7 @@ public static class Gc
             nuint bytes = (LocalStacks + LocalStacks * (LocalHead + LocalEntries)) * WordSize.Bytes;
             nuint fresh = Platform.Map(bytes);
             if (fresh == 0) return 0;
-            if (Sys.Cas(Sys.AddressOf(ref _localPool), 0, fresh) != 0) Platform.Unmap(fresh, bytes);
+            if (Sys.Cas(Sys.AddressOf(ref _localPool), 0, fresh) != 0) UnmapChecked(fresh, bytes);
             pool = _localPool;
         }
         const int w = WordSize.Bytes;
@@ -13052,7 +13121,7 @@ public static class Gc
         }
         if (_markAt != 0)
         {
-            Platform.Unmap(_markAt, _markBytes);
+            UnmapChecked(_markAt, _markBytes);
         }
         _markAt = fresh;
         _markBytes = wanted;
@@ -17426,7 +17495,7 @@ public static class HeapChunks
 
         if (_snapCapacity < _indexCount)
         {
-            if (_snap != 0) Platform.Unmap(_snap, _snapCapacity * WordSize.Bytes);
+            if (_snap != 0) Gc.UnmapChecked(_snap, _snapCapacity * WordSize.Bytes);
             _snapCapacity = 0;
             _snap = Platform.Map(_indexCapacity * WordSize.Bytes);
             if (_snap == 0) return false;
@@ -17633,7 +17702,7 @@ public static class HeapChunks
                 // Never publish an incomplete index. The authoritative list
                 // still contains every chunk and remains a correct fallback.
                 _indexFailed = true;
-                if (_indexBase != 0) Platform.Unmap(_indexBase, _indexCapacity * WordSize.Bytes);
+                if (_indexBase != 0) Gc.UnmapChecked(_indexBase, _indexCapacity * WordSize.Bytes);
                 _index = 0;
                 _indexBase = 0;
                 _indexCount = 0;
@@ -18283,10 +18352,10 @@ public static class HeapChunks
         if (anchors != 0)
         {
             nuint bytes = AnchorBytesOf(size);
-            Platform.Unmap(anchors, bytes);
+            Gc.UnmapChecked(anchors, bytes);
             _anchorBytes = _anchorBytes - (long)bytes;
         }
-        Platform.Unmap(chunk, size);
+        Gc.UnmapChecked(chunk, size);
         Releases = Releases + 1;
         if (size > ChunkMost) BigReleases = BigReleases + 1;
     }
@@ -18324,7 +18393,7 @@ public static class HeapChunks
             if (anchors != 0)
             {
                 nuint bytes = AnchorBytes(chunk);
-                Platform.Unmap(anchors, bytes);
+                Gc.UnmapChecked(anchors, bytes);
                 _anchorBytes = _anchorBytes - (long)bytes;
             }
             Platform.Guard(chunk, size);
@@ -18525,7 +18594,7 @@ public static class HeapChunks
         }
         if (PrepareBlockAnchors(raw) == 0)
         {
-            Platform.Unmap(raw, ask);
+            Gc.UnmapChecked(raw, ask);
             if (spare != 0) Reuses = Reuses - 1; else Maps = Maps - 1;
             return 0;
         }
@@ -18761,7 +18830,7 @@ static class GcRoots
             // PUBLISHED ONCE (GcLock.Words): a registration written into a
             // table another first caller then replaced was never scanned.
             nuint fresh = Platform.Map(ExtraBytes);
-            if (fresh != 0 && Sys.Cas(Sys.AddressOf(ref _extra), 0, fresh) != 0) Platform.Unmap(fresh, ExtraBytes);
+            if (fresh != 0 && Sys.Cas(Sys.AddressOf(ref _extra), 0, fresh) != 0) Gc.UnmapChecked(fresh, ExtraBytes);
 
             if (_extra == 0)
             {
@@ -18933,7 +19002,7 @@ public static class GcLock
             // first each mapped words of their own, and spun on two locks
             // that excluded nothing.
             nuint fresh = Platform.Map(4096);
-            if (fresh != 0 && Sys.Cas(Sys.AddressOf(ref _words), 0, fresh) != 0) Platform.Unmap(fresh, 4096);
+            if (fresh != 0 && Sys.Cas(Sys.AddressOf(ref _words), 0, fresh) != 0) Gc.UnmapChecked(fresh, 4096);
         }
         return _words;
     }
@@ -19780,7 +19849,7 @@ public static class GcThreads
         nuint capacity = _capacity > 0 ? _capacity : Max;
         if (_stackCopies != 0 && _stackCopiesFor < capacity)
         {
-            Platform.Unmap(_stackCopies, (_stackCopiesFor + 1) * CopyEntry);
+            Gc.UnmapChecked(_stackCopies, (_stackCopiesFor + 1) * CopyEntry);
             _stackCopies = 0;
         }
         if (_stackCopies == 0)
@@ -19918,7 +19987,7 @@ public static class GcThreads
             nuint copy = Sys.ReadAddress(CopyAt(i));
             if (copy != 0)
             {
-                Platform.Unmap(copy, Sys.ReadAddress(CopyAt(i) + 2 * WordSize.Bytes));
+                Gc.UnmapChecked(copy, Sys.ReadAddress(CopyAt(i) + 2 * WordSize.Bytes));
                 Sys.WriteAddress(CopyAt(i), NoCopy);
             }
         }
