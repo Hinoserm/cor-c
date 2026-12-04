@@ -196,9 +196,13 @@ public static partial class Program
             (Function f, Builder b) = Fn(IrType.I64, IrType.I64);
             b.Ret(RegOperand.Of(b.Call(callee, IrType.I64, RegOperand.Of(f.Params[0]), new ImmOperand(divisor, IrType.I64))!));
             Run(f, new SignedPowerOfTwo());
-            bool eligible = callee != "user_divide" && divisor is 8 or -8 or long.MinValue;
+            // Any constant divisor of a known helper is the IR division again
+            // (9cdb5778: the backend divides by a constant inline); zero and a
+            // signed -1 stay the runtime's, whose checks throw.
+            bool signedHelper = callee.Contains("_DivS_") || callee.Contains("_RemS_");
+            bool eligible = callee != "user_divide" && divisor != 0 && !(signedHelper && divisor == -1);
             Assert(f.Blocks.SelectMany(block => block.Instrs).Any(i => i.Op == Opcode.Call) != eligible,
-                "only known non-exceptional power helpers disappear");
+                $"only known helpers with a divisor that cannot throw disappear ({callee}, {divisor})");
         }
     }
 
@@ -1287,7 +1291,10 @@ public static partial class Program
         b.Jump(w);
         b.SetBlock(w);
         VReg loaded = b.Load(IrType.I32, f.Params[0]);
-        b.Branch(f.Params[0], d, r);
+        // On what the loop reads, not on the parameter: a branch on a
+        // loop-invariant value is unswitched, and v then never reaches the
+        // return assigned. Here it does, from the iteration before.
+        b.Branch(loaded, d, r);
         b.SetBlock(d);
         b.CopyTo(v, RegOperand.Of(loaded));
         b.Jump(w);
@@ -1730,9 +1737,14 @@ public static partial class Program
         b.SetBlock(spin);
         b.Jump(spin);
         RunAll(f);
-        Assert(f.Blocks.Count == 4, $"expected 4 blocks, have {f.Blocks.Count}");
+        // Every loop survives: the counted loop, the spin, and exit's own
+        // loop -- whose test of the parameter, the same on every turn, may
+        // be taken once before it (unswitched into a preheader), leaving
+        // exit a plain self-jump. Counted by what loops, not by blocks.
         Assert(ReferenceEquals(f.Entry, f.Blocks[0]) && f.Entry.Label == "entry0", "entry not first");
         ExpectContains(f, "jump ->spin3");
+        Assert(Body(f).Split('\n').Any(l => l.StartsWith("branch %1 ->body1")), $"the counted loop is gone:\n{Dump(f)}");
+        Assert(f.Blocks.Any(blk => blk.Label == "exit2" && blk.Instrs[^1].Targets.Any(t => ReferenceEquals(t, blk))), $"exit's loop is gone:\n{Dump(f)}");
     }
 
     // ---- Peephole ------------------------------------------------------
