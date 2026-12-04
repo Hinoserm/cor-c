@@ -274,7 +274,9 @@ public static partial class Program
         Check(code == 0 && output.Contains("<_start>:") && output.Contains("int    $0x80"), "objdump -d shows _start", output);
 
         (code, output) = Run("gdb", "-batch", "-ex", "info address _start", path);
-        Check(code == 0 && Regex.IsMatch(output, @"Symbol ""_start"" is .*at (address )?0x8048"), "gdb reads the symbol table", output);
+        // Where nm says: text begins a page of its own after the headers
+        // (0x8049000, as GNU ld's -z separate-code puts it), not 0x8048xxx.
+        Check(code == 0 && Regex.IsMatch(output, @"Symbol ""_start"" is .*at (address )?0x" + m.Groups[1].Value.TrimStart('0') + @"\b"), "gdb reads the symbol table", output);
     }
 
     /// <summary>
