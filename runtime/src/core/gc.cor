@@ -443,22 +443,23 @@ public static class Gc
     // 2^37 bytes of reserved address space in long mode (CardTableBytes) --
     // and a page committed for every four megabytes of heap. Elsewhere every
     // collection is major, as before.
-    // NO MARK CROSSES INTO A CYCLE THAT IS NOT MINOR (StaleMarksCleared).
-    // The snapshot takes off every mark and scanned flag it finds -- the
-    // walk of a mixed chunk (WalkMixed), of a page (SnapshotPage), and each
-    // owner's buffer and pages at its STAMP answer (StampOwnBuffer,
-    // StampPage) -- in a major cycle and in every cycle of a heap without
-    // generations, where a minor one never runs. A mark is this cycle's or
-    // nothing: one left by a cycle given up whose ClearMarks could not see
-    // the block -- listed mid-stop in a chunk with no start table this
-    // cycle, a dedicated array or a chunk mapped for the stop, and marked by
-    // ScanStopBlocks -- read as "marked and scanned" to the next cycle, which
-    // never read the block, and swept what only it held (the NT module's
-    // objects zeroed under their holders on the K8WE, cycles given up by
-    // the hundred for want of a barrier segment). As G1 clears its next
-    // mark bitmap before every mark, an aborted one too, and ZGC's colours
-    // make a mark of an older cycle no mark. Only a minor cycle keeps them:
-    // there they say old.
+    //
+    // NO MARK CROSSES INTO A CYCLE THAT IS NOT MINOR. The snapshot takes off
+    // every mark and scanned flag it finds -- the walk of a mixed chunk
+    // (WalkMixed), of a page (SnapshotPage), and each owner's buffer and
+    // pages at its STAMP answer (StampOwnBuffer, StampPage) -- in a major
+    // cycle and in every cycle of a heap without generations, where a minor
+    // one never runs; all of it before Marking 2, so no mark of the cycle
+    // under way is taken. A mark is this cycle's or nothing: one left by a
+    // cycle given up whose ClearMarks could not see the block -- listed
+    // mid-stop in a chunk with no start table this cycle, a dedicated array
+    // or a chunk mapped for the stop, marked by ScanStopBlocks -- read as
+    // "marked and scanned" to the next cycle, which never read the block,
+    // and swept what only it held: the NT module's objects zeroed under
+    // their holders on the K8WE, whose /proc/gates "collector:" lines showed
+    // cycles given up by the thousand (3070, 3087 barrier reports lost for
+    // want of a segment). A given-up cycle also takes them off itself
+    // (ClearStopMarks). Only a minor cycle keeps them: there they say old.
     static bool _generational;
     static bool _minor;             // the cycle under way is a minor one
     static bool _forceMajor;        // the next cycle must be major
@@ -6806,7 +6807,7 @@ public static class Gc
                 if ((word & FlagFree) == 0)
                 {
                     HeapChunks.SetStartShared(page, at);
-                    // NO MARK CROSSES INTO A CYCLE (StaleMarksCleared): a
+                    // NO MARK CROSSES INTO A CYCLE (the note at _generational): a
                     // cycle that is not minor finds every block unmarked.
                     if (!_minor && (word & (FlagMark | FlagScan)) != 0)
                     {
@@ -15496,7 +15497,7 @@ public static class Gc
                 // A MAJOR CYCLE CLEARS THE MARKS HERE TOO: survivors in a live
                 // buffer keep theirs (UnmarkBuffer), and this is where a major
                 // cycle first walks them, as BuildBlockAnchors walks the rest.
-                // Without generations every cycle does (StaleMarksCleared).
+                // Without generations every cycle does (the note at _generational).
                 if (!_minor && (word & (FlagMark | FlagScan)) != 0)
                 {
                     Stamp(at, size, word & FlagMask & ~(nuint)(FlagMark | FlagScan));
@@ -16581,7 +16582,7 @@ public static class Gc
             // A MAJOR CYCLE MAKES EVERY BLOCK YOUNG AGAIN, taking off
             // the marks the old kept, and finds the live ones afresh --
             // and without generations every cycle takes off whatever a
-            // cycle before it left (StaleMarksCleared).
+            // cycle before it left (the note at _generational).
             if (!_minor && (header & (FlagMark | FlagScan)) != 0)
             {
                 Stamp(block, size, header & FlagMask & ~(nuint)(FlagMark | FlagScan));
