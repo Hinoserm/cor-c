@@ -43,7 +43,8 @@ internal static class ParamClassTests
         VReg list = new Builder(f, pre).LoadRef(RegOperand.Of(descriptor), DescriptorLayout.HeaderWordAt(Lowering.DescriptorInterfacesWord), 0,
             DescriptorLayout.FieldKind.Same, nullable: true, tagged: false);
         pre.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = cursor, Operands = { RegOperand.Of(list) } });
-        new Builder(f, pre).Jump(loop);
+        // Lowering's shape: no list, no interface; else the counted scan.
+        new Builder(f, pre).Branch(list, loop, no);
         VReg entry = f.NewReg(IrTypes.Word), hit = f.NewReg(IrType.I32);
         loop.Instrs.Add(new Instr { Op = Opcode.Load, Dest = entry, Operands = { RegOperand.Of(cursor) }, Offset = 0, Size = Word });
         new Builder(f, loop).Branch(entry, more, no);
@@ -75,12 +76,12 @@ internal static class ParamClassTests
 
         (Module other, _, Block preOther, Block yesOther) = Scan("i_IOther", phiInYes: false);
         new Devirtualize().Run(other);
-        Assert(preOther.Terminator is { Op: Opcode.Jump, Targets: [Block loopOther] } && !ReferenceEquals(loopOther, yesOther),
+        Assert(preOther.Terminator is { Op: Opcode.Branch, Targets: [Block loopOther, _] } && !ReferenceEquals(loopOther, yesOther),
             "an interface the class does not list is left to the scan: a derived class may list it");
 
         (Module phied, _, Block prePhi, Block yesPhi) = Scan("i_ICollection", phiInYes: true);
         new Devirtualize().Run(phied);
-        Assert(prePhi.Terminator is { Op: Opcode.Jump, Targets: [Block loopPhi] } && !ReferenceEquals(loopPhi, yesPhi),
+        Assert(prePhi.Terminator is { Op: Opcode.Branch, Targets: [Block loopPhi, _] } && !ReferenceEquals(loopPhi, yesPhi),
             "a yes that takes a phi is not given an edge it had no value for");
     }
 

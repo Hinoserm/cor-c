@@ -25,6 +25,11 @@ internal static class ArgumentSummaryTests
         return d;
     }
 
+    // A slot's read as Lowering.ReadSlot makes it (IrInfo.IsSlotRead): a
+    // code field's metadata reference from the vtable, `offset` past it.
+    static VReg Slot(Block at, Function f, Operand vtable, int offset)
+        => new Builder(f, at).LoadRef(vtable, offset, 0, DescriptorLayout.FieldKind.Code, nullable: false, tagged: false);
+
     static void Store(Block at, Operand to, Operand value, int size = 0, int offset = 0)
         => at.Instrs.Add(new Instr { Op = Opcode.Store, Operands = { to, value }, Size = size == 0 ? Word : size, Offset = offset });
 
@@ -106,18 +111,18 @@ internal static class ArgumentSummaryTests
         CallThrough(b, callParam.Params[0], One);
         // CallSlot(o): o's descriptor's word at 52 called on another object, dispatching on Op.
         (Function callSlot, b) = Make(m, "CallSlot", 2);
-        VReg method = Load(b, callSlot, Load(b, callSlot, callSlot.Params[0], 0), 52);
+        VReg method = Slot(b, callSlot, Load(b, callSlot, callSlot.Params[0], 0), 52);
         CallThrough(b, method, callSlot.Params[1]).DispatchType = "Op";
         // CallMarked(o, p): the same, Devirtualize's mark on it (no object
         // made here runs it): still a call through Op's slot.
         (Function callMarked, b) = Make(m, "CallMarked", 2);
-        VReg markedMethod = Load(b, callMarked, Load(b, callMarked, callMarked.Params[0], 0), 52);
+        VReg markedMethod = Slot(b, callMarked, Load(b, callMarked, callMarked.Params[0], 0), 52);
         CallThrough(b, markedMethod, callMarked.Params[1]).DispatchType = Devirtualize.NoTarget + ":Op";
         // CallBoxed(p): Op's slot read out of a descriptor named, a boxed struct's.
         (Function callBoxed, b) = Make(m, "CallBoxed", 1);
         VReg boxed = callBoxed.NewReg(IrTypes.Word);
-        b.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = boxed, Operands = { new SymOperand("b_Box", 48) } });
-        CallThrough(b, Load(b, callBoxed, boxed, 56), callBoxed.Params[0]).DispatchType = "Op";
+        b.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = boxed, Operands = { new SymOperand("b_Box", DescriptorLayout.HeadBytes) } });
+        CallThrough(b, Slot(b, callBoxed, boxed, 56), callBoxed.Params[0]).DispatchType = "Op";
         // CallOther(o): a word of o's called -- anything.
         (Function callOther, b) = Make(m, "CallOther", 1);
         CallThrough(b, Load(b, callOther, callOther.Params[0], 8));
@@ -157,7 +162,7 @@ internal static class ArgumentSummaryTests
         Module m = new("argument-apply");
         (Function f, Block b) = Make(m, "Calls", 2);
         VReg copied = f.NewReg(IrTypes.Word);
-        VReg method = Load(b, f, Load(b, f, f.Params[0], 0), 52);
+        VReg method = Slot(b, f, Load(b, f, f.Params[0], 0), 52);
         b.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = copied, Operands = { method } });
         Instr raw = CallThrough(b, copied, f.Params[1], new ImmOperand(7, IrTypes.Word));
         raw.DispatchType = "Op";
@@ -170,7 +175,7 @@ internal static class ArgumentSummaryTests
 
         // A marked call through the same slot loses it too.
         (Function mk, Block mb) = Make(m, "Marked", 2);
-        Instr marked = CallThrough(mb, Load(mb, mk, Load(mb, mk, mk.Params[0], 0), 52), mk.Params[1], new ImmOperand(7, IrTypes.Word));
+        Instr marked = CallThrough(mb, Slot(mb, mk, Load(mb, mk, mk.Params[0], 0), 52), mk.Params[1], new ImmOperand(7, IrTypes.Word));
         marked.DispatchType = Devirtualize.NoTarget + ":Op";
         new Builder(mk, mb).Ret();
         // A call on Op whose target Devirtualize made a named address: judged by that, not refused.
