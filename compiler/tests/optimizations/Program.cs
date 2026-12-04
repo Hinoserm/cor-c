@@ -1288,6 +1288,9 @@ public static partial class Program
         Block d = f.NewBlock("D");
         Block r = f.NewBlock("B");
         VReg v = b.Reg(IrType.I32, "v");
+        // Assigned on entry, so every path to the return has it: the first
+        // turn's exit returns this, a later one the copy from the turn before.
+        b.CopyTo(v, new ImmOperand(0, IrType.I32));
         b.Jump(w);
         b.SetBlock(w);
         VReg loaded = b.Load(IrType.I32, f.Params[0]);

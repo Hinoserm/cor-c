@@ -219,11 +219,13 @@ public static partial class Linker
         ScanDynamic(inputs, layout, dyn, errors);
         // NO LOAD-TIME WRITE INTO TEXT, but for a binder that writes it while
         // it is writable and not yet executable, then maps it executable
-        // (--relocated-text: FreeBSD's rtld since 613a08cf, Linux's module
-        // text by execmem_alloc_rw). A loader that relocates text by making
-        // it writable AND executable (glibc's DT_TEXTREL) is never asked:
-        // LLD's -z text, Android since API 23 and Fedora's binutils (2026)
-        // refuse the same. The code generator never asks it of its own code.
+        // (--relocated-text), as FreeBSD's rtld relocates text since its
+        // commit 613a08cf (review D27953) and Linux writes module text
+        // (execmem_alloc_rw). A loader that relocates text by making it
+        // writable AND executable (glibc's DT_TEXTREL) is never asked: LLD's
+        // -z text, Android since API 23 and Fedora's binutils (Red Hat bug
+        // 2428281) refuse the same. The code generator never asks it of its
+        // own code.
         if (dyn.TextRel && !dyn.DirectCalls)
             errors.Add($"{dyn.TextRelFirst} needs its address written into text when the image is loaded (a text relocation), which no page may take while executable: compile that object position-independent (or, for a kernel module whose binder writes its text before mapping it executable, link it --relocated-text)");
         if (errors.Count != 0)
@@ -528,22 +530,20 @@ public static partial class Linker
                     switch (r.Kind)
                     {
                         case RelocKind.Abs32:
-                            if (d is null)
+                            // Undefined, the loader binds the name; defined in
+                            // a shared object, the address is right for a load
+                            // at zero and wrong everywhere else, so the loader
+                            // adds the base (NeedsLoaderWrite).
+                            if (NeedsLoaderWrite(dyn, r.Kind, d is not null))
                             {
-                                NeedDynReloc(dyn, p, r, RelocKind.Abs32);
-                            }
-                            else if (dyn.Shared)
-                            {
-                                // The address is right for a load at zero and
-                                // wrong everywhere else, so the loader adds the base.
-                                NeedDynReloc(dyn, p, r, RelocKind.Relative);
+                                NeedDynReloc(dyn, p, r, d is null ? RelocKind.Abs32 : RelocKind.Relative, where);
                             }
                             break;
                         case RelocKind.Rel32:
                         case RelocKind.Plt32:
-                            if (d is null && dyn.DirectCalls)
+                            if (NeedsLoaderWrite(dyn, r.Kind, d is not null))
                             {
-                                NeedDynReloc(dyn, p, r, RelocKind.Rel32);
+                                NeedDynReloc(dyn, p, r, RelocKind.Rel32, where);
                             }
                             else if (d is null)
                             {
@@ -593,13 +593,9 @@ public static partial class Linker
         switch (r.Kind)
         {
             case RelocKind.Abs64:
-                if (d is null)
+                if (NeedsLoaderWrite(dyn, r.Kind, d is not null))
                 {
-                    NeedDynReloc(dyn, p, r, RelocKind.Abs64);
-                }
-                else if (dyn.Shared)
-                {
-                    NeedDynReloc(dyn, p, r, RelocKind.Relative);
+                    NeedDynReloc(dyn, p, r, d is null ? RelocKind.Abs64 : RelocKind.Relative, where);
                 }
                 break;
             case RelocKind.Abs32:
@@ -620,9 +616,9 @@ public static partial class Linker
             // its kernel choosing the window (corsac86's is, as Linux's).
             case RelocKind.Rel32:
             case RelocKind.Plt32:
-                if (d is null && dyn.DirectCalls)
+                if (NeedsLoaderWrite(dyn, r.Kind, d is not null))
                 {
-                    NeedDynReloc(dyn, p, r, RelocKind.Rel32, r.Addend);
+                    NeedDynReloc(dyn, p, r, RelocKind.Rel32, where, r.Addend);
                 }
                 else if (d is null && r.Kind == RelocKind.Plt32)
                 {
@@ -791,7 +787,7 @@ public static partial class Linker
     /// PT_GNU_RELRO seals it once bound, and never into the read-only class,
     /// which is mapped read-only and shared and is never written. GCC makes
     /// the same move at compile time under -fPIC, Go's linker by naming
-    /// (2c2cbb69); done here, a foreign object built without it links with
+    /// (Go commit 2c2cbb69, golang.org/issue/10914); done here, a foreign object built without it links with
     /// W^X kept, no DT_TEXTREL and no refusal. Asked as ScanDynamic asks it,
     /// before any section is placed: an absolute word (R_386_32, or
     /// R_X86_64_64 in long mode) whose name no input defines, or any such
@@ -810,18 +806,23 @@ public static partial class Linker
         HashSet<Section> moved = new(ReferenceEqualityComparer.Instance);
         foreach (Input input in inputs)
         {
-            HashSet<string> own = new(StringComparer.Ordinal);
-            foreach (Symbol sym in input.Object.Symbols)
-                if (sym.IsDefined) own.Add(sym.Name);
-            foreach (Section s in input.Object.Sections) own.Add(s.Name);
+            // This input's own names, made only once one of its read-only
+            // sections relocates anything: a kernel-sized link's objects
+            // mostly have none.
+            HashSet<string>? own = null;
             foreach (Section s in input.Object.Sections)
             {
-                if (s.Kind != SectionKind.ReadOnlyData) continue;
+                if (s.Kind != SectionKind.ReadOnlyData || s.Relocs.Count == 0) continue;
+                if (own is null)
+                {
+                    own = new(StringComparer.Ordinal);
+                    foreach (Symbol sym in input.Object.Symbols)
+                        if (sym.IsDefined) own.Add(sym.Name);
+                    foreach (Section named in input.Object.Sections) own.Add(named.Name);
+                }
                 foreach (Relocation r in s.Relocs)
                 {
-                    bool defined = own.Contains(r.Symbol) || global.Contains(r.Symbol);
-                    bool absolute = r.Kind == (dyn.LongMode ? RelocKind.Abs64 : RelocKind.Abs32);
-                    if (absolute && (!defined || dyn.Shared) || !defined && dyn.DirectCalls && r.Kind is RelocKind.Rel32 or RelocKind.Plt32)
+                    if (NeedsLoaderWrite(dyn, r.Kind, own.Contains(r.Symbol) || global.Contains(r.Symbol)))
                     {
                         moved.Add(s);
                         break;
@@ -832,7 +833,22 @@ public static partial class Linker
         return moved;
     }
 
-    private static void NeedDynReloc(Dyn dyn, Placed p, Relocation r, RelocKind kind, long addend = 0)
+    /// <summary>
+    /// WHETHER A RELOCATION OF THIS KIND IS THE LOADER'S TO WRITE: the one
+    /// rule ScanDynamic (and ScanLongMode) applies to place it and
+    /// RelocatedReadOnly applies beforehand to keep it out of the read-only
+    /// class. An absolute word -- R_386_32, or R_X86_64_64 in long mode --
+    /// whose name no input defines (the loader binds it) or any such word in
+    /// a shared object (the loader adds the base); a PC-relative word to a
+    /// name no input defines in an image whose binder writes its text
+    /// (DirectCalls). A 32-bit absolute word in long mode is refused by the
+    /// scan, not written.
+    /// </summary>
+    private static bool NeedsLoaderWrite(Dyn dyn, RelocKind kind, bool defined)
+        => kind == (dyn.LongMode ? RelocKind.Abs64 : RelocKind.Abs32) ? !defined || dyn.Shared
+         : kind is RelocKind.Rel32 or RelocKind.Plt32 && !defined && dyn.DirectCalls;
+
+    private static void NeedDynReloc(Dyn dyn, Placed p, Relocation r, RelocKind kind, string where, long addend = 0)
     {
         // A LOAD-TIME WRITE INTO TEXT (DT_TEXTREL). Read-only data never
         // asks: what of it holds an address the loader writes was placed in
@@ -842,7 +858,7 @@ public static partial class Linker
         if (p.Output.Kind is SectionKind.Code or SectionKind.ReadOnlyData)
         {
             dyn.TextRel = true;
-            dyn.TextRelFirst ??= $"'{r.Symbol}' at {p.Section.Name}+0x{r.Offset:x} ({p.Output.Name})";
+            dyn.TextRelFirst ??= $"'{r.Symbol}' at {where}";
         }
         dyn.Relocations.Add(new DynReloc(p.Output, checked(p.Offset + (uint)r.Offset), r.Symbol, kind, false, addend));
     }

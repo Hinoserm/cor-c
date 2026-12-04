@@ -321,7 +321,9 @@ stack maps and jump tables into .data.rel.ro before mutable .data/.bss.
 Dynamic loading can still relocate the section; __data_start.._end retains
 mutable statics but no longer includes those immutable tables. Static links
 merge the relocated-constant inputs into ordinary .rodata after relocation.
-This does not add PT_GNU_RELRO protection; the section remains loader-writable.
+The section is now under PT_GNU_RELRO (written at load, sealed once bound), and
+read-only data a foreign object asks the loader to relocate is placed there too
+(docs/X86-BACKEND.md, the W^X layout).
 It is root-range reduction based on compiler immutability, not a new precise
 heap tracer or a claim that arbitrary writable native data can be skipped.
 

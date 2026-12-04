@@ -630,7 +630,7 @@ public static partial class Program
         obj.Symbols.Add(new Symbol { Name = "address_table", Section = table, Size = 4 });
         string path = Write("librotable.so", Linker.LinkShared(new[] { ("rotable.o", obj) }, "librotable.so"));
         (int code, string output) = Run("readelf", "-lW", path);
-        Check(code == 0 && !output.Contains("TEXTREL"), "an address in read-only data asks no text relocation", output);
+        Check(code == 0, "readelf -lW reads the library", output);
         Match relro = Regex.Match(output, @"GNU_RELRO\s+0x\w+ 0x(\w+) 0x\w+ 0x\w+ 0x(\w+)");
         (_, string symbols) = Run("nm", path);
         uint table0 = Address(symbols, "D", "address_table");
@@ -640,13 +640,39 @@ public static partial class Program
         (_, string dynamic) = Run("readelf", "-dW", path);
         Check(!dynamic.Contains("TEXTREL"), "no DT_TEXTREL", dynamic);
 
+        // AN EXECUTABLE'S TABLE NAMING WHAT A LIBRARY DEFINES (the name no
+        // input defines): the loader binds it, R_386_32 into RELRO.
+        ObjectFile program = new();
+        Section entry = new(".text", SectionKind.Code) { Align = 16 };
+        entry.Bytes.AddRange(new byte[] { 0xc3 });
+        program.Sections.Add(entry);
+        program.Symbols.Add(new Symbol { Name = "_start", Section = entry, Size = 1, IsFunction = true });
+        Section imported = new(".rodata", SectionKind.ReadOnlyData) { Align = 4 };
+        imported.Bytes.AddRange(new byte[4]);
+        imported.Relocs.Add(new Relocation(0, "answer", 0, RelocKind.Abs32));
+        program.Sections.Add(imported);
+        program.Symbols.Add(new Symbol { Name = "imported_table", Section = imported, Size = 4 });
+        program.Symbols.Add(new Symbol { Name = "answer", Section = null });
+        string exe = Write("rotable-exe", Linker.Link(new[] { ("rotable-exe.o", program) }, "_start", new[] { path }));
+        (_, string exeHeaders) = Run("readelf", "-lW", exe);
+        (_, string exeSymbols) = Run("nm", exe);
+        (_, string exeRelocs) = Run("readelf", "-rW", exe);
+        (_, string exeDynamic) = Run("readelf", "-dW", exe);
+        Match exeRelro = Regex.Match(exeHeaders, @"GNU_RELRO\s+0x\w+ 0x(\w+) 0x\w+ 0x\w+ 0x(\w+)");
+        uint exeTable = Address(exeSymbols, "D", "imported_table");
+        if (exeTable == 0) exeTable = Address(exeSymbols, "d", "imported_table");
+        uint exeStart = exeRelro.Success ? Convert.ToUInt32(exeRelro.Groups[1].Value, 16) : 0, exeSize = exeRelro.Success ? Convert.ToUInt32(exeRelro.Groups[2].Value, 16) : 0;
+        Check(exeRelro.Success && exeTable >= exeStart && exeTable + 4 <= exeStart + exeSize, $"an executable's table at 0x{exeTable:x} naming a library's function is inside PT_GNU_RELRO", exeHeaders + exeSymbols);
+        Check(Regex.IsMatch(exeRelocs, @"R_386_32\s+\w+\s+answer"), "the loader binds the table's word to the library's function (R_386_32)", exeRelocs);
+        Check(!exeDynamic.Contains("TEXTREL"), "the executable asks no text relocation", exeDynamic);
+
         ObjectFile text = Answer(false);
         Section code0 = text.Sections.First(s => s.Kind == SectionKind.Code);
         code0.Relocs.Add(new Relocation(0, "answer", 0, RelocKind.Abs32));
         string why = "";
         try { Linker.LinkShared(new[] { ("textrel.o", text) }, "libtextrel.so"); }
         catch (LinkException error) { why = error.Message; }
-        Check(why.Contains("text relocation") && why.Contains("position-independent"), "an absolute address in text is refused, saying why", why);
+        Check(why.Contains("text relocation") && why.Contains("position-independent") && why.Contains("textrel.o"), "an absolute address in text is refused, naming the object and saying why", why);
     }
 
     private static void SharedObjectStructure()

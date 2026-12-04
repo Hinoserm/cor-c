@@ -315,17 +315,19 @@ deliberately a small subset of what GNU ld emits.
 linked to load at 0; an executable is `ET_EXEC` at `0x08048000` and is NOT
 position-independent.
 
-**Program headers**, in this order and no others:
+**Program headers**, in this order:
 
 | Header | Contents |
 |---|---|
 | `PT_LOAD` R | the ELF header, `.interp`, `.hash`, `.gnu.hash` and `.corsac.names64` (shared objects and modules), `.dynsym`, `.dynstr`, `.rel.dyn`, `.rel.plt`, `.rodata` |
 | `PT_LOAD` R+X | `.plt`, `.text` |
-| `PT_LOAD` R+W | `.data.rel.ro`, `.data.rel.ro.imports`, `.got`, `.dynamic` (to a page), then the strings, the numbers, `.data`, `.bss` (the zero tail is `p_memsz - p_filesz`) |
+| `PT_LOAD` R+W | `.data.rel.ro`, `.data.rel.ro.import`, `.got`, `.dynamic` (to a page), then the strings, the numbers, `.data`, `.bss` (the zero tail is `p_memsz - p_filesz`) |
 | `PT_GNU_STACK` R+W | no execute permission on the stack |
 | `PT_GNU_RELRO` R | `.data.rel.ro` to `.dynamic`, ending on a page: what a loader seals once it has bound the image |
 | `PT_INTERP` | executables only: `/lib/ld-linux.so.2` |
 | `PT_DYNAMIC` | `.dynamic` |
+| `PT_NOTE` | the CORSAC note, where the program has one |
+| `PT_LOAD` R | the program's resources, where it has any, above `_end` |
 
 Every `PT_LOAD` begins a page of the file and of memory, so no page holds
 two classes and nothing is mapped with another's rights (W^X): the classes
@@ -353,12 +355,13 @@ the file but in no segment. Each class after the first begins on a
 `--class-align` boundary (2 MiB keeps a 64-bit kernel's large pages whole
 across the permissions), in its link address and its physical address
 alike, so the base and `--paddr` must lie a multiple of it apart; the first
-class lies at the base as given. `p_align` stays a page. `_end` is the last
-loaded byte. A flat image keeps one unpadded run, with no class padding.
+class lies at the base as given. `p_align` stays a page. `_end` is the end
+of the image's classes, the last byte of R, R+X and R+W (LLD's and
+Solaris's end of the last loaded segment); a program's resources, a
+`PT_LOAD` of their own, lie above it. A flat image keeps one unpadded run, with no class padding.
 
 There is no `PT_TLS` and no `PT_GNU_EH_FRAME`. A per-thread block exists
 but is ordinary memory the runtime allocates; see "The thread block".
-`PT_NOTE` carries the CORSAC note of a program that has one.
 
 **Dynamic tags.** `DT_NEEDED` (one per library actually used),
 `DT_SONAME` (libraries), `DT_RUNPATH` (executables, naming the directory

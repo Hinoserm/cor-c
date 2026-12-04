@@ -1088,7 +1088,7 @@ public static class Driver
             }
             if (physicalBase is null)
             {
-                return Fail("--class-align is for a kernel's image: give it with --load");
+                return Fail("--class-align is for a kernel's image: give it with --load (or --paddr)");
             }
             Corsac.Lang.Elf.Linker.ClassAlign = align;
         }
