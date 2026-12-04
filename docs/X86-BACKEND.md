@@ -328,22 +328,37 @@ position-independent.
 | `PT_DYNAMIC` | `.dynamic` |
 
 Every `PT_LOAD` begins a page of the file and of memory, so no page holds
-two classes and nothing is mapped with another's rights (W^X, as GNU ld's
-`-z separate-code` and LLD's order: R, R+X, R+W). The read-only and
+two classes and nothing is mapped with another's rights (W^X): the classes
+kept apart as GNU ld's `-z separate-code` keeps them, in LLD's order --
+R, R+X, R+W (GNU ld puts `.rodata` after the text). The read-only and
 executable ones are genuinely read-only: **there is never a relocation in a
 text or rodata page**, so both mappings are shareable between every process
-running the image. A kernel (a link given `--paddr`) is laid out text
-first, its headers in the file but in no segment, each class on a
-`--class-align` boundary (2 MiB keeps a 64-bit kernel's large pages whole
-across the permissions); a flat image keeps one unpadded run. `DT_TEXTREL` is never emitted for code the generator made
-position-independent; the linker writes it (and `DF_TEXTREL`) only when
-an object it was given asks for a relocation in text, and such a build
-is a bug in whatever made that object rather than something the loader
-should cope with.
+running the image.
 
-There is no `PT_TLS`, no `PT_GNU_RELRO`, no `PT_NOTE` and no
-`PT_GNU_EH_FRAME`. A per-thread block exists but is ordinary memory the
-runtime allocates; see "The thread block".
+- A read-only input section that holds an address the loader must write
+  (an absolute word naming what a shared library defines, or any absolute
+  word in a shared object) is placed in `.data.rel.ro` by the link, as GCC
+  places it under `-fPIC`: written at load, sealed by `PT_GNU_RELRO`, and
+  never in the read-only class. A foreign object built without `-fPIC` so
+  links with W^X kept.
+- A relocation in text is refused: `DT_TEXTREL` is never written, the
+  generator's own code never asks it, and a loader that relocates text by
+  making it writable and executable at once is never asked to. The one
+  exception is a kernel module linked `--relocated-text`, whose binder
+  writes its text while it is writable and not executable, then maps it
+  executable.
+
+A kernel (a link given `--paddr`) is laid out text first, its headers in
+the file but in no segment. Each class after the first begins on a
+`--class-align` boundary (2 MiB keeps a 64-bit kernel's large pages whole
+across the permissions), in its link address and its physical address
+alike, so the base and `--paddr` must lie a multiple of it apart; the first
+class lies at the base as given. `p_align` stays a page. `_end` is the last
+loaded byte. A flat image keeps one unpadded run, with no class padding.
+
+There is no `PT_TLS` and no `PT_GNU_EH_FRAME`. A per-thread block exists
+but is ordinary memory the runtime allocates; see "The thread block".
+`PT_NOTE` carries the CORSAC note of a program that has one.
 
 **Dynamic tags.** `DT_NEEDED` (one per library actually used),
 `DT_SONAME` (libraries), `DT_RUNPATH` (executables, naming the directory

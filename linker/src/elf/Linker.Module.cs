@@ -168,7 +168,8 @@ public static partial class Linker
 
         // WHAT THE KERNEL'S BINDER WILL BE ASKED TO DO, checked now.
         List<string> errors = new();
-        if (dyn.TextRel && !relocatedText) errors.Add("a module may not relocate its text, and this one would have to (DT_TEXTREL); link it --relocated-text for a binder that does");
+        // (A text relocation without --relocated-text is refused by the link
+        // itself, LinkDynamic, as every image's is.)
         HashSet<string> outOfReach = new(StringComparer.Ordinal);
         foreach (DynReloc r in dyn.Relocations)
         {

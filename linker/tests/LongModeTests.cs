@@ -162,7 +162,7 @@ public static partial class Program
         Check(code == 0 && output.Contains("0x0000000123400000"), "a shared object based at 0x123400000 is loaded there", output);
         try
         {
-            Linker.LinkShared(new[] { ("library", Callee()) }, "libhigh.so", loadAddress: 0x1_2340_0000);
+            Linker.LinkShared(new[] { ("library", Answer(false)) }, "libhigh.so", loadAddress: 0x1_2340_0000);
             Check(false, "an i386 shared object above four gigabytes is refused");
         }
         catch (LinkException e)

@@ -18,8 +18,9 @@ namespace Corsac.Lang.Elf;
 ///
 /// Memory image, W^X: each class of protection a PT_LOAD of its own, each
 /// beginning on a page of the file and of memory alike -- no file page holds
-/// two classes, so nothing of one is ever mapped with another's rights (GNU
-/// ld's -z separate-code, LLD's order):
+/// two classes, so nothing of one is ever mapped with another's rights, as
+/// GNU ld's -z separate-code keeps them apart; in LLD's order, read-only
+/// first (GNU ld puts .rodata after the text):
 ///
 ///   0x08048000  ELF header, program headers      \  PT_LOAD R
 ///               (dynamic tables), .rodata         /
@@ -171,6 +172,17 @@ public static partial class Linker
         if (isLongMode && loadAddress == DefaultLoadAddress)
         {
             loadAddress = Elf.DefaultLoadAddress64;
+        }
+        // A KERNEL'S CLASSES ON THE BOUNDARY IN PHYSICAL MEMORY TOO
+        // (--class-align): only where the base and the physical address lie
+        // a multiple of it apart. Asked here, of the base the link has --
+        // long mode's default once settled above, not i386's -- and of every
+        // caller, the command's and the API's. The first class lies at the
+        // base as given: whether that is on the boundary is the kernel's
+        // choice of base, and the later classes are aligned from it.
+        if (ClassAlign != 0 && physicalAddress is { } physical && (loadAddress - physical) % ClassAlign != 0)
+        {
+            throw new LinkException(new[] { $"--class-align 0x{ClassAlign:x}: the base 0x{loadAddress:x} and --paddr 0x{physical:x} must lie a multiple of it apart, or a class aligned in its addresses is not in physical memory" });
         }
         Layout layout = new(loadAddress) { LoadBias = loadAddress - (physicalAddress ?? loadAddress), LongMode = isLongMode, Kernel = physicalAddress is not null };
         layout.ArrangeStatic();
@@ -616,7 +628,7 @@ public static partial class Linker
         public OutputSection Objects { get; } = new(Section.ObjectsName, SectionKind.Data);
         public OutputSection Bss { get; } = new(".bss", SectionKind.Uninitialised);
         public List<OutputSection> Notes { get; } = new();
-        /// <summary>Loadable sections the linker made itself, outside the RX and RW runs: the resources.</summary>
+        /// <summary>Loadable sections the linker made itself, after the loaded classes (R, R E, RW): the resources.</summary>
         public List<OutputSection> Extra { get; } = new();
 
         public Dictionary<string, Definition> Globals { get; } = new();
@@ -659,6 +671,9 @@ public static partial class Linker
 
         /// <summary>The dynamic-linking state, or null for a static link.</summary>
         public Dyn? Dyn { get; set; }
+
+        /// <summary>A dynamic link's read-only input sections that hold a load-time address (RelocatedReadOnly): placed in .data.rel.ro.</summary>
+        public HashSet<Section>? RelroInputs { get; set; }
 
         public List<ProgramHeader> Segments { get; } = new();
         public uint HeaderBytes { get; set; }
@@ -703,6 +718,8 @@ public static partial class Linker
 
         public OutputSection For(Section s)
         {
+            if (Dyn is not null && RelroInputs is not null && RelroInputs.Contains(s))
+                return RelocatedConstants;
             // A static link resolves these addresses before execution. A
             // dynamic link keeps loader-writable constants ahead of .data,
             // outside __data_start.._end (the conservative static roots).
@@ -1093,8 +1110,15 @@ public static partial class Linker
         ulong textStart = layout.Text.Size != 0 ? layout.Text.Addr : layout.LoadAddress;
         ulong textEnd = textStart + layout.Text.Size;
         // With no .data, the RW segment begins at .bss; with neither, the
-        // statics range is empty and the collector scans nothing.
-        ulong dataStart = layout.Data.Size != 0 ? layout.Data.Addr : layout.Bss.Size != 0 ? layout.Bss.Addr : textEnd;
+        // statics range is empty and the collector scans nothing -- empty AT
+        // THE IMAGE'S END, which _end is: the last loaded byte, past the
+        // read-only class and whatever of the writable one (the numbers, the
+        // image's objects) holds no statics. Empty at the end of text, it
+        // put _end below two classes a kernel's span is measured over.
+        ulong imageEnd = textEnd;
+        foreach (OutputSection o in layout.Executable.Concat(layout.ReadOnly).Concat(layout.Writable))
+            if (o.Size != 0 && o.Addr + o.Size > imageEnd) imageEnd = o.Addr + o.Size;
+        ulong dataStart = layout.Data.Size != 0 ? layout.Data.Addr : layout.Bss.Size != 0 ? layout.Bss.Addr : imageEnd;
         ulong dataEnd = layout.Data.Size != 0 ? layout.Data.Addr + layout.Data.Size : dataStart;
         ulong bssStart = layout.Bss.Size != 0 ? layout.Bss.Addr : dataEnd;
         ulong end = layout.Bss.Size != 0 ? layout.Bss.Addr + layout.Bss.Size : dataEnd;

@@ -890,7 +890,7 @@ public static class Driver
             if (args[i].StartsWith('-'))
             {
                 if (args[i] is "-o" or "--target" or "--entry" or "--link-shared" or "--base" or "--tag" or "--map" or "--why" or "--debug-keep-object"
-                    or "--load" or "--paddr" or "--cpu" or "--fpu" or "--with" or "--asm-entry"
+                    or "--load" or "--paddr" or "--class-align" or "--cpu" or "--fpu" or "--with" or "--asm-entry"
                     or "--ref" or "--libdir" or "--runpath" or "--trace-opt" or "--batch-without" or "--region-report" or "--count-spills-map" or "--unused-report"
                     or "-D" or "--define" or "--jobs" or "--decl-index" or "--assembly" or "--dependency-file" or "--main-type" or "--runtime-knob"
                     or "--syscall-abi" or "--subsystem" or "--resources" or "--icon-resource" or "--using" or "--kernel" or "--ring" or "--module-index" or "--inside-facts")
@@ -1075,6 +1075,22 @@ public static class Driver
         if (physicalBase is not null && flat)
         {
             return Fail("--load is for an ELF image; a flat image is entered at the address it was loaded to");
+        }
+        // A KERNEL'S CLASSES each on a large page of their own, as `corc link
+        // --class-align` lays them (Linker.AssignAddresses): this link takes
+        // the same layout once given --load, and the same choice.
+        Corsac.Lang.Elf.Linker.ClassAlign = 0;
+        if (Value(args, "--class-align") is string alignText)
+        {
+            if (Address(alignText) is not { } align || align < 4096 || (align & (align - 1)) != 0 || align > 1UL << 30)
+            {
+                return Fail("--class-align takes a power of two from 4096 to 1 GiB");
+            }
+            if (physicalBase is null)
+            {
+                return Fail("--class-align is for a kernel's image: give it with --load");
+            }
+            Corsac.Lang.Elf.Linker.ClassAlign = align;
         }
         if (flat && !freestanding)
         {

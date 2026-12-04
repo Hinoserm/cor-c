@@ -200,6 +200,7 @@ public static partial class Linker
         // ("Coalescing definition integrity mismatch").
         if (Corsac.Lang.Lto.Preinit.Lay(inputs.Select(i => i.Object), isLongMode) is ObjectFile preinitialised) inputs.Add(new Input("the statics laid down", preinitialised));
         AddManagedMetadata(inputs, layout, errors);
+        layout.RelroInputs = RelocatedReadOnly(inputs, dyn);
         Merge(inputs, layout, errors);
         Resolve(inputs, layout, errors);
         ResolveManagedMetadata(layout, errors);
@@ -216,6 +217,15 @@ public static partial class Linker
             }
         }
         ScanDynamic(inputs, layout, dyn, errors);
+        // NO LOAD-TIME WRITE INTO TEXT, but for a binder that writes it while
+        // it is writable and not yet executable, then maps it executable
+        // (--relocated-text: FreeBSD's rtld since 613a08cf, Linux's module
+        // text by execmem_alloc_rw). A loader that relocates text by making
+        // it writable AND executable (glibc's DT_TEXTREL) is never asked:
+        // LLD's -z text, Android since API 23 and Fedora's binutils (2026)
+        // refuse the same. The code generator never asks it of its own code.
+        if (dyn.TextRel && !dyn.DirectCalls)
+            errors.Add($"{dyn.TextRelFirst} needs its address written into text when the image is loaded (a text relocation), which no page may take while executable: compile that object position-independent (or, for a kernel module whose binder writes its text before mapping it executable, link it --relocated-text)");
         if (errors.Count != 0)
         {
             throw new LinkException(errors);
@@ -361,6 +371,8 @@ public static partial class Linker
 
         /// <summary>Set when a relocation lands in a section the loader will have to make writable.</summary>
         public bool TextRel { get; set; }
+        /// <summary>The first such relocation, said when the link refuses it (LinkDynamic).</summary>
+        public string? TextRelFirst { get; set; }
         /// <summary>
         /// A call to a name this image does not define goes straight to it, a
         /// PC-relative word the loader fixes (R_386_PC32 in the text; on
@@ -773,14 +785,64 @@ public static partial class Linker
         dyn.Relocations.Add(new DynReloc(dyn.Got, 0, name, RelocKind.JumpSlot, true));
     }
 
+    /// <summary>
+    /// READ-ONLY DATA THAT HOLDS A LOAD-TIME ADDRESS, by input section: each
+    /// goes to .data.rel.ro (Layout.For), where the loader writes it and
+    /// PT_GNU_RELRO seals it once bound, and never into the read-only class,
+    /// which is mapped read-only and shared and is never written. GCC makes
+    /// the same move at compile time under -fPIC, Go's linker by naming
+    /// (2c2cbb69); done here, a foreign object built without it links with
+    /// W^X kept, no DT_TEXTREL and no refusal. Asked as ScanDynamic asks it,
+    /// before any section is placed: an absolute word (R_386_32, or
+    /// R_X86_64_64 in long mode) whose name no input defines, or any such
+    /// word in a shared object, which loads anywhere; and in relocated text's
+    /// image (DirectCalls) a PC-relative word to a name it does not define.
+    /// A name the linker itself defines (_end, _DYNAMIC) counts as no
+    /// input's: that section moves too, harmlessly -- moving more than
+    /// needed costs a shared page, moving less a refusal.
+    /// </summary>
+    private static HashSet<Section> RelocatedReadOnly(List<Input> inputs, Dyn dyn)
+    {
+        HashSet<string> global = new(StringComparer.Ordinal);
+        foreach (Input input in inputs)
+            foreach (Symbol sym in input.Object.Symbols)
+                if (sym.IsDefined && sym.Global) global.Add(sym.Name);
+        HashSet<Section> moved = new(ReferenceEqualityComparer.Instance);
+        foreach (Input input in inputs)
+        {
+            HashSet<string> own = new(StringComparer.Ordinal);
+            foreach (Symbol sym in input.Object.Symbols)
+                if (sym.IsDefined) own.Add(sym.Name);
+            foreach (Section s in input.Object.Sections) own.Add(s.Name);
+            foreach (Section s in input.Object.Sections)
+            {
+                if (s.Kind != SectionKind.ReadOnlyData) continue;
+                foreach (Relocation r in s.Relocs)
+                {
+                    bool defined = own.Contains(r.Symbol) || global.Contains(r.Symbol);
+                    bool absolute = r.Kind == (dyn.LongMode ? RelocKind.Abs64 : RelocKind.Abs32);
+                    if (absolute && (!defined || dyn.Shared) || !defined && dyn.DirectCalls && r.Kind is RelocKind.Rel32 or RelocKind.Plt32)
+                    {
+                        moved.Add(s);
+                        break;
+                    }
+                }
+            }
+        }
+        return moved;
+    }
+
     private static void NeedDynReloc(Dyn dyn, Placed p, Relocation r, RelocKind kind, long addend = 0)
     {
+        // A LOAD-TIME WRITE INTO TEXT (DT_TEXTREL). Read-only data never
+        // asks: what of it holds an address the loader writes was placed in
+        // .data.rel.ro by Merge (RelocatedReadOnly), as GCC places it under
+        // -fPIC. Text is refused by LinkDynamic but where its binder writes
+        // it before it is executable (DirectCalls, --relocated-text).
         if (p.Output.Kind is SectionKind.Code or SectionKind.ReadOnlyData)
         {
-            // The loader can still do it, with DT_TEXTREL, at the cost of
-            // making the page writable and private. The code generator
-            // avoids ever asking in position-independent mode.
             dyn.TextRel = true;
+            dyn.TextRelFirst ??= $"'{r.Symbol}' at {p.Section.Name}+0x{r.Offset:x} ({p.Output.Name})";
         }
         dyn.Relocations.Add(new DynReloc(p.Output, checked(p.Offset + (uint)r.Offset), r.Symbol, kind, false, addend));
     }

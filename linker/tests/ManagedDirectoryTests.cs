@@ -11,11 +11,20 @@ public static class ManagedDirectoryTests
         void Check(bool value, string message) { if (!value) throw new Exception(message); }
         void Reject(Action action)
         { try { action(); } catch (LinkException) { return; } catch (ElfFormatException) { return; } throw new Exception("Invalid image metadata accepted"); }
-        ObjectFile Unit(string name)
+        ObjectFile Unit(string name, bool shared = false)
         {
             ObjectFile obj = new();
             Section code = new(".text", SectionKind.Code); code.Bytes.AddRange(new byte[5]); obj.Sections.Add(code);
-            code.Relocs.Add(new(0, ManagedDirectory.Symbol, 0, RelocKind.Abs32));
+            // The directory named by an absolute word in text, which a static
+            // or flat link writes once; a shared object's from a data word,
+            // for a shared link refuses a text relocation, and
+            // position-independent code never asks one.
+            if (!shared) code.Relocs.Add(new(0, ManagedDirectory.Symbol, 0, RelocKind.Abs32));
+            else
+            {
+                Section named = new(".data", SectionKind.Data) { Align = 4 }; named.Bytes.AddRange(new byte[4]); obj.Sections.Add(named);
+                named.Relocs.Add(new(0, ManagedDirectory.Symbol, 0, RelocKind.Abs32));
+            }
             obj.Symbols.Add(new Symbol { Name = name, Section = code, Size = 5, IsFunction = true });
             Section frames = new(".rodata", SectionKind.ReadOnlyData);
             byte[] header = new byte[20]; BinaryPrimitives.WriteUInt32LittleEndian(header, 0x4d524643);
@@ -62,12 +71,14 @@ public static class ManagedDirectoryTests
         Check(flat.Bytes.SequenceEqual(Linker.LinkFlat(inputs, "_start", 0x10000).Bytes), "Repeated linking mutates inputs");
         byte[] image = Linker.Link(inputs, "_start");
         Check(image.Length > 0, "Static metadata link");
-        byte[] shared = Linker.LinkShared(inputs, "libmetadata.so");
+        ObjectFile sharedA = Unit("_start", shared: true), sharedB = Unit("other", shared: true);
+        byte[] beforeSharedA = ElfWriter.WriteObject(sharedA), beforeSharedB = ElfWriter.WriteObject(sharedB);
+        byte[] shared = Linker.LinkShared(new[] { ("a", sharedA), ("b", sharedB) }, "libmetadata.so");
         Check(shared.Length > 0, "Shared metadata link");
         // NO CONTRACT THE LINK CHECKED REACHES THE IMAGE, static or shared,
-        // and the objects keep theirs: the shared link validates the objects
-        // the static one has just linked, and the comparison below with
-        // beforeA and beforeB finds them as they were. The three are named
+        // and the objects keep theirs: the comparisons below find the static
+        // link's objects (beforeA, beforeB) and the shared link's own
+        // (beforeSharedA, beforeSharedB) as they were. The three are named
         // here, not asked of the predicate, so a name it lost is caught.
         string[] contracts = { TargetContract.SectionName, X86CodeGenerationContract.SectionName, ManagedLayoutContract.SectionName };
         Check(SectionNames(image).Contains(".text") && SectionNames(shared).Contains(".text"), "Image section names");
@@ -76,6 +87,7 @@ public static class ManagedDirectoryTests
         Check(!ElfReader.ExportsOf(shared).Any(name => name == ManagedDirectory.Symbol || name.StartsWith("__corsac_unit_", StringComparison.Ordinal)),
             "Image-local metadata leaked into dynamically interposable exports");
         Check(beforeA.SequenceEqual(ElfWriter.WriteObject(a)) && beforeB.SequenceEqual(ElfWriter.WriteObject(b)), "Metadata synthesis changed original objects");
+        Check(beforeSharedA.SequenceEqual(ElfWriter.WriteObject(sharedA)) && beforeSharedB.SequenceEqual(ElfWriter.WriteObject(sharedB)), "A shared link changed its objects");
         ObjectFile bad = Unit("_start");
         bad.Symbols.Add(new Symbol { Name = ManagedDirectory.Symbol, Section = bad.Sections[0] });
         Reject(() => Linker.Link(new[] { ("bad", bad) }, "_start"));

@@ -72,6 +72,7 @@ public static partial class Program
         Try("linked with gcc object", LinkWithGcc);
         Try("shared object structure", SharedObjectStructure);
         Try("relocated constants stay outside mutable static roots", RelocatedConstantRoots);
+        Try("read-only addresses go to RELRO; text relocations are refused", ReadOnlyAddressesAndText);
         Try("dynamically linked executable runs", DynamicExecutable);
         Try("one shared object importing from another", TwoSharedObjects);
         Try("a needed library cut short is passed over for the next", ExportsPassOverACutShortLibrary);
@@ -318,10 +319,19 @@ public static partial class Program
             int seen = 0;
             foreach (Match m in Regex.Matches(classes, @"LOAD\s+0x(\w+) 0x(\w+) 0x(\w+)"))
             {
+                uint offset = Convert.ToUInt32(m.Groups[1].Value, 16);
                 uint vaddr = Convert.ToUInt32(m.Groups[2].Value, 16), paddr = Convert.ToUInt32(m.Groups[3].Value, 16);
+                Check(offset % 0x1000 == vaddr % 0x1000, $"a class's file offset 0x{offset:x} agrees with its address 0x{vaddr:x8} modulo the page", classes);
                 if (seen++ > 0)
                     Check(vaddr % 0x200000 == 0 && paddr % 0x200000 == 0, $"a kernel class at 0x{vaddr:x8} (physical 0x{paddr:x8}) begins on --class-align", classes);
             }
+            Check(seen == 3, $"text, read-only data and writable data are three PT_LOADs, not {seen}", classes);
+            // A base and a physical address not a multiple of it apart: no
+            // class could be on the boundary in both, and the link says so.
+            bool refused = false;
+            try { Linker.Link(new[] { ("kernel", Callee()), ("exit", Exit42()) }, "f", Link, Load + 0x1000); }
+            catch (LinkException error) { refused = error.Message.Contains("--class-align"); }
+            Check(refused, "a base and --paddr not a multiple of --class-align apart are refused", "");
         }
         finally
         {
@@ -602,6 +612,41 @@ public static partial class Program
         uint end = Address(output, "A", "_end");
         Check(constant != 0 && constant + 4 <= roots, "immutable relocation is before the root range", output);
         Check(value >= roots && value + 4 <= end, "ordinary mutable data remains a root", output);
+    }
+
+    /// <summary>
+    /// A foreign object's read-only data that holds an address the loader
+    /// writes is placed in .data.rel.ro by the link (RelocatedReadOnly): no
+    /// relocation in the read-only class, no DT_TEXTREL, the word inside
+    /// PT_GNU_RELRO. An absolute address in text is refused, saying why.
+    /// </summary>
+    private static void ReadOnlyAddressesAndText()
+    {
+        ObjectFile obj = Answer(false);
+        Section table = new(".rodata", SectionKind.ReadOnlyData) { Align = 4 };
+        table.Bytes.AddRange(new byte[4]);
+        table.Relocs.Add(new Relocation(0, "answer", 0, RelocKind.Abs32));
+        obj.Sections.Add(table);
+        obj.Symbols.Add(new Symbol { Name = "address_table", Section = table, Size = 4 });
+        string path = Write("librotable.so", Linker.LinkShared(new[] { ("rotable.o", obj) }, "librotable.so"));
+        (int code, string output) = Run("readelf", "-lW", path);
+        Check(code == 0 && !output.Contains("TEXTREL"), "an address in read-only data asks no text relocation", output);
+        Match relro = Regex.Match(output, @"GNU_RELRO\s+0x\w+ 0x(\w+) 0x\w+ 0x\w+ 0x(\w+)");
+        (_, string symbols) = Run("nm", path);
+        uint table0 = Address(symbols, "D", "address_table");
+        if (table0 == 0) table0 = Address(symbols, "d", "address_table");
+        uint start = relro.Success ? Convert.ToUInt32(relro.Groups[1].Value, 16) : 0, size = relro.Success ? Convert.ToUInt32(relro.Groups[2].Value, 16) : 0;
+        Check(relro.Success && table0 >= start && table0 + 4 <= start + size, $"the table at 0x{table0:x} is inside PT_GNU_RELRO, sealed once bound", output + symbols);
+        (_, string dynamic) = Run("readelf", "-dW", path);
+        Check(!dynamic.Contains("TEXTREL"), "no DT_TEXTREL", dynamic);
+
+        ObjectFile text = Answer(false);
+        Section code0 = text.Sections.First(s => s.Kind == SectionKind.Code);
+        code0.Relocs.Add(new Relocation(0, "answer", 0, RelocKind.Abs32));
+        string why = "";
+        try { Linker.LinkShared(new[] { ("textrel.o", text) }, "libtextrel.so"); }
+        catch (LinkException error) { why = error.Message; }
+        Check(why.Contains("text relocation") && why.Contains("position-independent"), "an absolute address in text is refused, saying why", why);
     }
 
     private static void SharedObjectStructure()

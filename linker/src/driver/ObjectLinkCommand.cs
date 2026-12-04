@@ -205,10 +205,8 @@ public static class ObjectLinkCommand
         // A kernel's classes alone are aligned so (Linker.AssignAddresses): a
         // program's, a library's and a flat image's never are.
         if (Linker.ClassAlign != 0 && physicalAddress is null) return Fail("--class-align is for a kernel's image: give it with --paddr");
-        // Its classes on the boundary in physical memory too: only where the
-        // distance from the physical address to the base is a multiple of it.
-        if (Linker.ClassAlign != 0 && ((baseAddress ?? Linker.DefaultLoadAddress) - physicalAddress!.Value) % Linker.ClassAlign != 0)
-            return Fail($"--class-align 0x{Linker.ClassAlign:x}: the base and --paddr must lie a multiple of it apart, or a class aligned in its addresses is not in physical memory");
+        // Its classes on the boundary in physical memory too: asked by the
+        // link itself (Linker.LinkImage), of the base it settles on.
         if (closed && (shared || sharedLibraries.Count > 0)) return Fail("--closed is for an image linked against no shared library");
         if ((shared || sharedLibraries.Count > 0) && (flat || physicalAddress is not null))
             return Fail("shared libraries cannot be combined with flat output or a physical address");
