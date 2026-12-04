@@ -28,7 +28,14 @@ read-only data, initialized data, zero-filled data, symbol/string tables, and
 relocation sections. The current implementation is in linker/src/elf.
 
 Supported i386 relocations include absolute and PC-relative references and
-the implemented GOT/PLT forms. The exact accepted encodings are defined by
+the implemented GOT/PLT forms. THE METADATA SECTIONS (`.rodata.corsac.meta`
+and its children: descriptors, tables, frame tables, stack maps, the unit
+directory; `DescriptorLayout`) carry their relocations as RELA in an ELF32
+object as in an ELF64 one: a PC-relative relocation there is a metadata
+reference (`RelocKind.MetaRef`), its word holding its distance past its
+record's anchor with its field's kind (same, identity, code) in the low two
+bits, and its entry the ordinary addend; the link writes S + A + distance -
+P. The exact accepted encodings are defined by
 ElfReader/ElfWriter and documented against the i386 ELF ABI. Unknown formats,
 unsupported relocations, unresolved required symbols, conflicting definitions,
 and invalid entry points fail with input-specific diagnostics. Internal

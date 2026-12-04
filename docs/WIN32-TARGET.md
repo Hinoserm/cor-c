@@ -171,12 +171,18 @@ the runtime is imported from it:
   slot is that GOT slot, filled by the loader -- it fills a data export's
   slot with the data's address as it fills a function's. A symbol the image
   defines itself gets a slot in a small GOT of its own.
-- A WORD HOLDING an imported address -- a vtable's method, a descriptor's
-  ancestor -- has no relocation Windows can apply. The link lists each, by
-  RVA, with its import's slot (DataImports); the word keeps the addend, and
-  the image's DllMain has the runtime add the slot's value before anything
-  else of the image runs (Win32.FillImports), each section made writable
-  for the while and given its protection back.
+- METADATA naming an import needs nothing written (DescriptorLayout): a
+  vtable's method is a relative reference to the image's own import thunk
+  for it, and a descriptor's ancestor or interface another image defines is
+  an identity field naming the import's IAT slot, plus 1 -- the reader goes
+  through the slot. The metadata pages stay image-backed.
+- A WORD HOLDING an imported address outside the metadata -- a static's
+  initial pointer, a slot built with --absolute-slots -- has no relocation
+  Windows can apply. The link lists each, by RVA, with its import's slot
+  (DataImports); the word keeps the addend, and the image's DllMain has the
+  runtime add the slot's value before anything else of the image runs
+  (Win32.FillImports), each section made writable for the while and given
+  its protection back.
 
 The image's DllMain then introduces it to the runtime (Runtime.BeginImage:
 its statics, its frames), runs its module initialisers, and pins it; the

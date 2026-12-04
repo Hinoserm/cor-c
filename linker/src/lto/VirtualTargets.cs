@@ -308,10 +308,10 @@ public static class VirtualTargets
 
     /// <summary>
     /// THE TYPES A CLOSED IMAGE MAKES (rapid type analysis): every descriptor
-    /// something in it names, but for the two names that make nothing -- a
-    /// descriptor's own self word, and the entries of a descriptor's display
-    /// and interface list, which name its ancestors to be asked about and
-    /// never to be stamped with. An object has a type only by a store of its
+    /// something in it names, but for the names that make nothing -- the
+    /// entries of a descriptor's display (inline, and its deep display) and
+    /// interface list, which name its ancestors to be asked about and never
+    /// to be stamped with. An object has a type only by a store of its
     /// descriptor's method table, and that address comes from a relocation
     /// to the descriptor: a code relocation for an allocation, a box, a
     /// shared generic copy's table entry (TypeContext, a data relocation of
@@ -517,8 +517,8 @@ public static class VirtualTargets
         /// The descriptors the image makes (VirtualTargets.Made): named by a
         /// relocation anywhere -- every section of every input, code and data,
         /// with IR or without -- or by a function or a data item of a unit's
-        /// IR, but not by a descriptor's own self word nor from inside a
-        /// table its display or interface list points at. A table is found
+        /// IR, but not by a descriptor's inline display nor from inside a
+        /// table its deep display or interface list points at. A table is found
         /// as Ancestors finds it, in the descriptor's own object first (a
         /// local table of one unit is not another's of the same name); one
         /// with no size is not left out, whose entries then count.

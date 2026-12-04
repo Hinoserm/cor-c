@@ -29,8 +29,10 @@ compiled for different models names its own with `--cpu`.
 
 Eight-byte words, native 64-bit integers. An object header is two words
 (vtable, sync word, 16 bytes); an array header 24 bytes with the count at 16;
-a type descriptor twelve words before its vtable. Lowering already scaled
-every one of these by the word; the two places that had not -- tuple layout
+a type descriptor's 80-byte head before its vtable, its words 32 bits and
+its pointers relative references, as on i386 (`DescriptorLayout`; the slots 4
+bytes, or 8 with `--absolute-slots`). Lowering already scaled the object
+layouts by the word; the two places that had not -- tuple layout
 and the main thread block's size -- now do.
 
 ## Calling convention
@@ -254,11 +256,12 @@ target's conditional symbol. The driver defines .NET CoreLib's names:
 four bytes on either target (Interlocked's int forms). In long mode the
 collector's region filter is two-level over the 47-bit user space.
 
-A long-mode object carries its stack maps (`.corsac.stackmaps`) as an i386
+A long-mode object carries its stack maps (`.rodata.corsac.meta.stackmaps`) as an i386
 one does: the same table (`StackMapTable` in the linker's object model), in
 this target's layout (`StackMapLayout.X64`: eight-byte words; RBX, R12, R13,
 R14 and R15, in the order the prologue saves them; version 1, whose header
-says so and holds the base as a distance from its own word). At each call
+says so; its base, as on i386, the code's distance from the table's start,
+'CSM2'). At each call
 the map names the spill slots and callee-saved registers holding live
 references (the shared allocator's `IPlacement.LiveAcross`) and the IR
 frame slot words live or exposed there (`Frames.FrameSlotLiveness`, shared

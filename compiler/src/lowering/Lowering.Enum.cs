@@ -12,15 +12,15 @@ using Type = Corsac.Lang.Type;
 /// there is no metadata here: an enum is a four-byte number with a symbol
 /// beside it, and by the time a program runs the names have gone. So the code
 /// generator writes them down -- one table per enum a program ever renders,
-/// the names in one array and their values in another, both ordinary read-only
-/// arrays the runtime indexes.
+/// the names in one table and their values in another, both read-only
+/// metadata (DescriptorLayout) the runtime reads in place.
 ///
-/// TWO ARRAYS RATHER THAN ONE BLOB, and both of them real managed arrays,
-/// because everything that reads them is written in the language:
-/// `Runtime.EnumName` walks them the way any other code walks a `string[]`,
-/// and `Enum.GetNames` copies one. The names are the same
-/// interned literals the program's own strings are, so a table costs a word
-/// and four bytes per member and nothing at all for the text.
+/// TWO TABLES RATHER THAN ONE BLOB: `Runtime.EnumName` walks them by index
+/// (Runtime.EnumNameAt, EnumValueAt), and `Enum.GetNames` and `GetValues`
+/// copy one into a fresh array. The names are the same interned literals the
+/// program's own strings are, each a relative reference, so a table costs four
+/// bytes per member and nothing at all for the text -- and no loader writes
+/// it, in an image that moves.
 ///
 /// ON DEMAND: a table exists only for an enum something actually asks the name
 /// of. The shipped libraries declare twenty-seven enums between them and a
@@ -48,7 +48,7 @@ public sealed partial class Lowering
             ? e.EnumValues.OrderBy(m => unchecked((ulong)m.Value)).ToList()
             : e.EnumValues.OrderBy(m => m.Value).ToList();
 
-    /// <summary>The `string[]` of an enum's member names, in value order.</summary>
+    /// <summary>The table of an enum's member names, in value order.</summary>
     private string EnumNamesTable(TypeSymbol e)
     {
         string key = TypeKey(e);
@@ -61,7 +61,7 @@ public sealed partial class Lowering
         // A TABLE, NOT AN ARRAY (DescriptorLayout): its count, then each
         // member's name, a reference to its string literal (a same field) --
         // read by the runtime's Enum routines through its address; nothing
-        // hands it to a program (Enum.GetNames copies).
+        // hands it to a program (Enum.GetNames copies: Runtime.EnumNamesArray).
         List<KeyValuePair<string, long>> members = EnumMembers(e);
         const int u = DescriptorLayout.WordBytes;
         byte[] block = new byte[u + members.Count * u];
@@ -84,7 +84,7 @@ public sealed partial class Lowering
         return sym;
     }
 
-    /// <summary>The `int[]` beside it: what each of those names is worth.</summary>
+    /// <summary>The table beside it: what each of those names is worth.</summary>
     private string EnumValuesTable(TypeSymbol e)
     {
         string key = TypeKey(e);
@@ -96,7 +96,7 @@ public sealed partial class Lowering
 
         // EIGHT BYTES A MEMBER, a long each, whatever the enum is made of: a
         // `long` enum's Huge = 0xF000000000000000 kept four was 0, and (Wide)0
-        // printed as Huge. The runtime reads them as long[] (Runtime.EnumName).
+        // printed as Huge. The runtime reads them as longs (Runtime.EnumValueAt).
         // A TABLE (DescriptorLayout): its count, then from +8 the values,
         // eight-aligned.
         List<KeyValuePair<string, long>> members = EnumMembers(e);

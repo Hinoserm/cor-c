@@ -27,8 +27,8 @@ public static class CoalescingTests
         ObjectFile a = Definition(0x90), b = Definition(0x91);
         b = ElfReader.ReadObject(ElfWriter.WriteObject(b));
         Check(CoalescingContract.Read(b).Count == 1, "contract round trip");
-        Section maps = new(".corsac.stackmaps", SectionKind.Note);
-        maps.Bytes.AddRange(new byte[4]); maps.Relocs.Add(new Relocation(0, "specialization", 0, RelocKind.Abs32)); b.Sections.Add(maps);
+        Section maps = new(DescriptorLayout.StackMapsSection, SectionKind.ReadOnlyData);
+        maps.Bytes.AddRange(new byte[4]); maps.Relocs.Add(new Relocation(0, "specialization", 0, RelocKind.MetaRef)); b.Sections.Add(maps);
         // THE FIRST IN LINK ORDER keeps the definition, not the first by
         // name (5fcca37): a is linked first under a name that sorts last, so
         // only link order makes it the owner.

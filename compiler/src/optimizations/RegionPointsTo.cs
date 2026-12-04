@@ -3052,7 +3052,8 @@ public sealed class RegionPointsTo : IModulePass
     private (string Table, long At)? ConstantTable(Function f, Instr i)
     {
         if (i.Operands.Count < 2 || i.Operands[0] is not RegOperand { Reg: var target }) return null;
-        if (Single(f, target) is not { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] } method) return null;
+        // The slot's read (IrInfo.IsSlotRead), its offset from the anchor.
+        if (Single(f, target) is not { Operands: [RegOperand { Reg: var table }] } method || !IrInfo.IsSlotRead(method)) return null;
         if (Single(f, table) is not { Op: Opcode.Copy, Operands: [SymOperand { Name: var name, Offset: var at }] }) return null;
         // An array's too: its sequence interfaces' slots (Lowering.ArrayFaces).
             if (!(name.StartsWith("t_", StringComparison.Ordinal) || name.StartsWith("b_", StringComparison.Ordinal)
@@ -3065,7 +3066,7 @@ public sealed class RegionPointsTo : IModulePass
         if (i.Operands.Count < 2 || i.Operands[0] is not RegOperand { Reg: var target } || i.Operands[1] is not RegOperand { Reg: var self })
             return null;
         Instr? method = Single(f, target);
-        if (method is not { Op: Opcode.Load } || method.Operands[0] is not RegOperand { Reg: var table }) return null;
+        if (!IrInfo.IsSlotRead(method) || method!.Operands[0] is not RegOperand { Reg: var table }) return null;
         Instr? header = Single(f, table);
         if (header is not { Op: Opcode.Load, Offset: 0 } || header.Operands[0] is not RegOperand { Reg: var from } || from != self) return null;
         return method.Offset;

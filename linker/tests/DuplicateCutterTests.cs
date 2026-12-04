@@ -6,7 +6,7 @@ using Corsac.Lang.Lto;
 namespace Corsac.Tests.Elf;
 
 /// <summary>
-/// The stack-map table ('CSM1', version 0, StackMapTable) as the link's
+/// The stack-map table ('CSM2', version 0, StackMapTable) as the link's
 /// duplicate cutter rewrites it: a cut function's call sites go with it,
 /// the rest start where their code now starts, each site kept as it was
 /// within its function. A table of another magic or version, one too short
@@ -37,16 +37,17 @@ public static class DuplicateCutterTests
             byte[] table = StackMapTable.Encode(functions);
             BinaryPrimitives.WriteUInt32LittleEndian(table.AsSpan(0), magic);
             BinaryPrimitives.WriteUInt32LittleEndian(table.AsSpan(4), version);
-            Section maps = new(".corsac.stackmaps", SectionKind.ReadOnlyData) { Align = 8 };
+            // In its metadata section, its base a metadata reference (StackMapRecorder).
+            Section maps = new(DescriptorLayout.StackMapsSection, SectionKind.ReadOnlyData) { Align = 8 };
             maps.Bytes.AddRange(table);
-            maps.Relocs.Add(new Relocation(StackMapTable.BaseOffset, "f0", 0, RelocKind.Abs32));
+            maps.Relocs.Add(new Relocation(StackMapTable.BaseOffset, "f0", 0, RelocKind.MetaRef));
             obj.Sections.Add(maps);
             return (obj, text, maps, symbols[1]);
         }
 
         var (obj, text, maps, middle) = Make(StackMapTable.Magic, StackMapTable.Version);
         List<Symbol> left = DuplicateCutter.Cut(obj, new List<Symbol> { middle });
-        Check(left.Count == 0 && text.Bytes.Count == 32, "a 'CSM1' table's code left uncut");
+        Check(left.Count == 0 && text.Bytes.Count == 32, "a 'CSM2' table's code left uncut");
         List<StackMapTable.Function>? kept = StackMapTable.Decode(maps.Bytes.Slice(0, maps.Bytes.Count));
         Check(kept is { Count: 2 }, "the cut table, read back");
         Check(kept![0].Start == 0 && kept[1].Start == 16, "the kept functions, where their code now starts");
@@ -69,6 +70,6 @@ public static class DuplicateCutterTests
         maps.Bytes.WriteInt32(32, 0x10000000);
         left = DuplicateCutter.Cut(obj, new List<Symbol> { middle });
         Check(left.Count == 1 && text.Bytes.Count == 48, "a stack-map table pointing past its end cut");
-        Console.WriteLine("  duplicate cutter: 'CSM1' functions and sites follow the cut; any other table leaves the code");
+        Console.WriteLine("  duplicate cutter: 'CSM2' functions and sites follow the cut; any other table leaves the code");
     }
 }

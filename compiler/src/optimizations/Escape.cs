@@ -3188,14 +3188,6 @@ continue;
     private enum SourceKind { Null, Static, Parameter, Fresh, Unknown }
     private readonly record struct Source(SourceKind Kind, int Index, Instr? Made);
 
-    /// <summary>
-    /// A descriptor and every descriptor its ancestry tables name,
-    /// transitively: the classes of its display (word 3, what `is` walks) and
-    /// the interfaces of its interface list (word 4, the closure over its
-    /// whole chain). By position, not name: a class's tables, a box's and an
-    /// array's are named each their own way.
-    /// </summary>
-
     /// <summary>An object's descriptor: a class's (t_), an array's or a string's (q_), a boxed primitive's (v_) or struct's (b_).</summary>
     internal static bool IsDescriptor(string name) => name.Length > 2 && name[1] == '_' && name[0] is 't' or 'q' or 'v' or 'b';
 
@@ -4570,7 +4562,7 @@ continue;
             if (call.Op != Opcode.CallIndirect || call.Operands.Count < 2 || KindsOf(root) is not { Length: > 0 } types || _typeItems is null
                 || call.Operands[0] is not RegOperand { Reg: var method }) return null;
             writes ??= AnalysisCache.WritesOf(f);
-            if (!writes.TryGetValue(method, out WriteList ws) || ws.Count != 1 || ws[0] is not { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] } slot
+            if (!writes.TryGetValue(method, out WriteList ws) || ws.Count != 1 || ws[0] is not { Operands: [RegOperand { Reg: var table }] } slot || !IrInfo.IsSlotRead(slot)
                 || !writes.TryGetValue(table, out WriteList ts) || ts.Count != 1 || ts[0] is not { Op: Opcode.Load, Offset: 0, Operands: [RegOperand { Reg: var self }] }
                 || Holding(RegOperand.Of(self)) is not (var selfRoot, 0) || !Equals(Canon(selfRoot), Canon(root))) return null;
             List<string> found = new();
@@ -4608,7 +4600,7 @@ continue;
             if (exact is null) return null;
             writes ??= AnalysisCache.WritesOf(f);
             if (!writes.TryGetValue(method, out WriteList methodWrites) || methodWrites.Count != 1
-                || methodWrites[0] is not { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] } slotLoad
+                || methodWrites[0] is not { Operands: [RegOperand { Reg: var table }] } slotLoad || !IrInfo.IsSlotRead(slotLoad)
                 || !writes.TryGetValue(table, out WriteList tableWrites) || tableWrites.Count != 1
                 || tableWrites[0] is not { Op: Opcode.Load, Offset: 0, Operands: [RegOperand { Reg: var self }] }) return null;
             (string Name, long Offset)? stamp = OfExactType(receiver) && OfExactType(self) ? exact : null;

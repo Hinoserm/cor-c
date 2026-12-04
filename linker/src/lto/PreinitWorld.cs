@@ -68,6 +68,12 @@ public sealed class PreinitWorld
         public string? Maker { get; init; }
         public required byte[] Bytes;
         public Dictionary<int, Val> Refs = new();
+        /// <summary>
+        /// Its metadata references (RelocKind.MetaRef, DescriptorLayout), by
+        /// their word's offset: what a LoadRef reads (PreinitWorld.LoadRef).
+        /// Only in read-only metadata, which a run never writes.
+        /// </summary>
+        public Dictionary<int, Val> MetaRefs = new();
         /// <summary>Read-only data: a descriptor, a literal's contents (a lock writes only its header's sync word, at run time). Never written here.</summary>
         public bool ReadOnly { get; init; }
         /// <summary>A symbol the image does not define, made for the run alone (Address): never laid down, nor kept.</summary>
@@ -338,6 +344,14 @@ public sealed class PreinitWorld
             if (!_sorted.TryGetValue(section, out SortedRelocations? sorted)) _sorted[section] = sorted = new SortedRelocations(section);
             foreach (Relocation r in sorted.Within(at.Symbol.Offset, at.Symbol.Offset + size))
             {
+                // A METADATA REFERENCE (DescriptorLayout): its symbol and
+                // addend, the word holding its pending distance -- read by
+                // LoadRef as the address, never as a number.
+                if (r.Kind == RelocKind.MetaRef)
+                {
+                    region.MetaRefs[(int)(r.Offset - at.Symbol.Offset)] = new Unresolved(r.Symbol, r.Addend, owner);
+                    continue;
+                }
                 if (r.Kind is not (RelocKind.Abs32 or RelocKind.Abs64)) continue;
                 region.Refs[(int)(r.Offset - at.Symbol.Offset)] = new Unresolved(r.Symbol, r.Addend, owner);
             }
@@ -423,10 +437,38 @@ public sealed class PreinitWorld
             if (offset != at || size != WordSize) throw new Refused("part of an address loaded from '" + r + "'");
             return Resolve(r, offset, v);
         }
+        // A metadata reference's word holds its pending distance: read only by LoadRef.
+        foreach (int offset in r.MetaRefs.Keys)
+            if (offset + 4 > at && offset < at + size) throw new Refused("a metadata reference in '" + r + "' loaded as a number");
         long bits = 0;
         for (int b = size - 1; b >= 0; b--) bits = (bits << 8) | r.Bytes[at + b];
         if (size < 8) bits = signed ? (bits << (64 - 8 * size)) >> (64 - 8 * size) : bits & ((1L << (8 * size)) - 1);
         return new Num(bits);
+    }
+
+    /// <summary>
+    /// A METADATA REFERENCE READ (Opcode.LoadRef) at `address`: the address
+    /// its relocation names -- the image's own record, direct or through
+    /// another image's slot alike, being the same symbol here -- or, where
+    /// none is and the field allows it, null. A word read as a number there
+    /// (Load) is refused: it holds a pending distance until the link.
+    /// </summary>
+    public Val LoadRef(Val address, bool nullable)
+    {
+        if (address is not Ptr p) throw new Refused(address is Num { Bits: 0 } ? "a null dereference" : "a metadata read from " + address);
+        Region r = p.Region;
+        if (p.Offset < 0 || p.Offset + 4 > r.Bytes.Length) throw new Refused("a metadata read past '" + r + "'");
+        MayRead(r);
+        int at = (int)p.Offset;
+        if (r.MetaRefs.TryGetValue(at, out Val? v))
+        {
+            if (v is not Unresolved u) return v;
+            Val resolved = Address(u.Symbol, u.Addend, u.From);
+            r.MetaRefs[at] = resolved;
+            return resolved;
+        }
+        if (nullable && r.Bytes[at] == 0 && r.Bytes[at + 1] == 0 && r.Bytes[at + 2] == 0 && r.Bytes[at + 3] == 0) return new Num(0);
+        throw new Refused("a metadata reference '" + r + "' does not hold at " + at);
     }
 
     private Val Resolve(Region r, int offset, Val v)

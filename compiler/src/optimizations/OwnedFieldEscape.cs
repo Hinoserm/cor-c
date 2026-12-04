@@ -690,7 +690,7 @@ internal sealed class OwnedFieldEscape
         if (call.Operands.Count < 2 || call.Operands[0] is not RegOperand { Reg: var method }
             || call.Operands[1] is not RegOperand { Reg: var receiver } || !addresses.TryGetValue(receiver, out long at) || at != 0
             || !defs.IsSingle(method) || defs.Site(method) is not { } slotSite
-            || slotSite.Block.Instrs[slotSite.Index] is not { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] } slotLoad
+            || slotSite.Block.Instrs[slotSite.Index] is not { Operands: [RegOperand { Reg: var table }] } slotLoad || !IrInfo.IsSlotRead(slotLoad)
             || !defs.IsSingle(table) || defs.Site(table) is not { } tableSite
             || tableSite.Block.Instrs[tableSite.Index] is not { Op: Opcode.Load, Offset: 0, Operands: [RegOperand { Reg: var self }] }
             || !addresses.TryGetValue(self, out long selfAt) || selfAt != 0) return null;

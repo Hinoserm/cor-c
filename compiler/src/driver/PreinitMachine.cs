@@ -231,6 +231,11 @@ public sealed class PreinitMachine : Preinit.IMachine
                     case Opcode.Load:
                         regs[i.Dest!.Id] = Fit(w.Load(Offset(Get(i.Operands[0]), i.Offset), i.Size, i.Signed), i.Dest.Type);
                         break;
+                    // A metadata reference (DescriptorLayout): the address its
+                    // relocation names, or null (PreinitWorld.LoadRef).
+                    case Opcode.LoadRef:
+                        regs[i.Dest!.Id] = w.LoadRef(Offset(Get(i.Operands[0]), i.Offset), i.RefNullable);
+                        break;
                     case Opcode.Store:
                         w.Store(Offset(Get(i.Operands[0]), i.Offset), i.Size, Get(i.StoredValue));
                         break;

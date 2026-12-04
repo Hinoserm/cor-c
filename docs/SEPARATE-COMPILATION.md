@@ -147,8 +147,10 @@ calling convention and GC reference maps. A missing mandatory layout cannot be
 deferred merely because the symbol name is known. Runtime-dependent layouts
 must use an explicit dictionary/descriptor access rather than a guessed offset.
 
-Class identity already uses descriptor addresses and inheritance depth rather
-than the old whole-program ancestor masks. Interface slots still need a common
+Class identity already uses descriptor addresses (a descriptor's start) and
+inheritance depth rather than the old whole-program ancestor masks; a display
+or interface list names another image's descriptor through the loader's slot
+for it (an identity field, DescriptorLayout). Interface slots still need a common
 reservation plan: the indexed path now reads compact family counts independently
 of loaded declarations. Full managed acceptance additionally requires canonical
 ownership and complete type contracts; a machine-object test alone is not proof.

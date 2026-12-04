@@ -44,6 +44,12 @@ public sealed class UnitBackend : IUnitBackend
         // data and convention at its edges, regenerated as it was compiled.
         bool windows = TargetContract.IsWindows(original);
         Target.Current = longMode ? Target.X86_64 : Target.X86;
+        // THE SLOT ENCODING THE UNIT WAS COMPILED WITH (--absolute-slots, its
+        // contract's flag): the passes here read slots as its lowering wrote
+        // them (IrInfo.IsSlotRead, VirtualSlotUses, Inline). A link refuses a
+        // mixed world (TargetContract.Validate), so every unit of one
+        // backend's link says the same.
+        Corsac.Lang.Lower.Lowering.AbsoluteSlots = TargetContract.AbsoluteSlotsOf(original);
         // Each invocation must restore its own permissions; a previous unit may
         // have selected a newer CPU or explicitly disabled an extension.
         X86CodeGenerationContract cpu = X86CodeGenerationContract.Read(original)

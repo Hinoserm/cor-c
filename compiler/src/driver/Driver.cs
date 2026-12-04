@@ -2243,6 +2243,9 @@ public static class Driver
     /// </summary>
     internal static IEnumerable<string> TargetSymbols(Target target)
     {
+        // THE SLOT ENCODING (--absolute-slots, Lowering.AbsoluteSlots): the
+        // runtime reads its slots as the compile writes them (Meta.Slot).
+        if (Corsac.Lang.Lower.Lowering.AbsoluteSlots) yield return "ABSOLUTE_SLOTS";
         if (target == Target.X86_64)
         {
             yield return "TARGET_64BIT";

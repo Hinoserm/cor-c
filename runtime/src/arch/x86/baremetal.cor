@@ -262,6 +262,9 @@ public static class Platform
     // and the kernel takes it at page grain.
     public static nuint MapHook;
     public static nuint UnmapHook;
+    // MapNearHook(bytes, 1, 0) -> address: memory within 2 GiB of the image's
+    // code (MapNearCode), a kernel's module window; 0 where it has none.
+    public static nuint MapNearHook;
 
     /// MEMORY GIVEN BACK. What the region handed out (SetHeap) is the
     /// region's again, hooks or none -- a kernel's UnmapHook is for what its
@@ -412,6 +415,20 @@ public static class Platform
     /// INLINED, nor is MapPieces: the kernel's record of a range names two
     /// callers counted in frames up from its hook -- the return into this,
     /// and the return into whoever asked.
+    /// MEMORY A RELATIVE REFERENCE FROM THE IMAGE'S CODE REACHES (Meta): within
+    /// 2 GiB of it, as the revoked descriptor's slots must reach the runtime's
+    /// Revoked (Gc.RevokedVtable). The kernel's hook allocates in its module
+    /// window, which is within 2 GiB of its image by construction; without
+    /// one, Map's memory, which the caller checks is near enough -- always
+    /// on i386, whose references wrap.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    public static nuint MapNearCode(nuint bytes)
+    {
+        if (bytes == 0 || bytes > PageMask) return 0;
+        if (MapNearHook != 0) return Sys.Call(MapNearHook, bytes, 1, 0);
+        return Map(bytes);
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static nuint Map(nuint bytes)
     {

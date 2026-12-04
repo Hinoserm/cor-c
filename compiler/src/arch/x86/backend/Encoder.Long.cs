@@ -222,6 +222,8 @@ internal sealed partial class Encoder
             case MOp.JmpTable when i.RelativeTable:
                 // jmp reg: the selector read the relative entry and added the table (MInstr.RelativeTable).
                 OpD(4, 4, i.Operands[0], 0xFF);
+                // Named once, at selection: a pass that copied the jump would define it twice.
+                if (Tables.Any(t => t.Item1 == i.TableSymbol)) throw new InvalidOperationException($"the jump table {i.TableSymbol} is jumped through twice");
                 Tables.Add((i.TableSymbol!, i.Table!));
                 return true;
             case MOp.JmpTable:

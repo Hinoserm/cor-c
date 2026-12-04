@@ -1117,14 +1117,14 @@ public static partial class Runtime
         const int w = WordSize.Bytes;
         nuint vt = Sys.ReadAddress(payload);
         if (vt == 0 || CollectorLinked() && Gc.InQuarantine(vt)) return;
-        nuint desc = vt - Gc.DescWords * w;
-        if ((Sys.ReadAddress(desc + Gc.DescSelfWord * w)) != desc) return;
-        nuint flags = Sys.ReadAddress(desc + Gc.DescFlagsWord * w);
+        nuint desc = vt - Meta.HeadBytes;
+        if (!Meta.Marked(desc)) return;
+        nuint flags = Meta.Word(desc, Meta.FlagsWord);
         if ((flags & Gc.SequenceFlag) == 0 || (flags & Gc.StringFlag) != 0) return;
-        if ((Sys.ReadAddress(desc + Gc.DescGcFlagsWord * w) & Gc.ElementsAreReferences) == 0) return;
-        if (Sys.ReadAddress(desc + Gc.DescSizeWord * w) != w) return;
+        if ((Meta.Word(desc, Meta.GcFlagsWord) & Gc.ElementsAreReferences) == 0) return;
+        if (Meta.Word(desc, Meta.SizeWord) != w) return;
         nuint count = Sys.ReadAddress(payload + Gc.ArrayCountAt) & 0x7FFFFFFF;
-        nuint first = payload + Sys.ReadAddress(desc + Gc.DescPayloadWord * w);
+        nuint first = payload + Meta.Word(desc, Meta.PayloadWord);
         for (nuint i = 0; i < count; i++)
         {
             nuint cell = first + i * w;
@@ -1161,9 +1161,8 @@ public static partial class Runtime
     /// the same class -- which, for a method group, means the same method,
     /// because the compiler names those classes by the method -- and hold
     /// the same captured words, which for an instance method is the target.
-    /// The object's size is the second word of its descriptor, and the
-    /// descriptor sits DescriptorBytes before the vtable the object points
-    /// at: twelve words before it, the size in the second.
+    /// The object's size is header word 1 of its descriptor (Meta), whose
+    /// start is Meta.HeadBytes before the anchor the object points at.
     public static bool SameClosure(object? a, object? b)
     {
         nuint pa = Sys.ObjectAddress(a);
@@ -1172,7 +1171,7 @@ public static partial class Runtime
         if (pa == 0 || pb == 0) return false;
         nuint vt = Sys.ReadAddress(pa);
         if (vt != Sys.ReadAddress(pb)) return false;
-        nuint size = Sys.ReadAddress(vt - 12 * WordSize.Bytes + WordSize.Bytes);
+        nuint size = Meta.Word(vt - Meta.HeadBytes, Meta.SizeWord);
         for (nuint at = 2 * WordSize.Bytes; at + WordSize.Bytes <= size; at += WordSize.Bytes)
         {
             if (Sys.ReadAddress(pa + at) != Sys.ReadAddress(pb + at)) return false;
@@ -1254,20 +1253,20 @@ public static partial class Runtime
 
     static nuint DelegateTypeOf(nuint obj)
     {
-        return DelegateFace((Sys.ReadAddress(obj)) - 12 * WordSize.Bytes);
+        return DelegateFace((Sys.ReadAddress(obj)) - Meta.HeadBytes);
     }
 
     static nuint DelegateFace(nuint desc)
     {
-        const int w = WordSize.Bytes;
-        nuint faces = Sys.ReadAddress(desc + 4 * w);
+        // Its counted interface list (Meta), each entry a descriptor's start.
+        nuint faces = Meta.HeadRef(desc, Meta.InterfacesWord);
         if (faces != 0)
         {
-            for (nuint at = faces; ; at = at + w)
+            nuint count = Meta.Count(faces);
+            for (nuint k = 0; k < count; k++)
             {
-                nuint face = Sys.ReadAddress(at);
-                if (face == 0) break;
-                if ((Sys.ReadAddress(face + 6 * w) & DelegateFlag) != 0) return face;
+                nuint face = Meta.Entry(faces, k);
+                if ((Meta.Word(face, Meta.FlagsWord) & DelegateFlag) != 0) return face;
             }
         }
         return desc;
@@ -1275,6 +1274,23 @@ public static partial class Runtime
 
     /// The flag a delegate type's descriptor carries (Lowering.TypeFlagDelegate).
     const int DelegateFlag = 512;
+
+    /// A FUNCTION'S OWN ADDRESS, through an image's stub for it: an import
+    /// thunk or a PLT entry our linker writes is `jmp [slot]` (FF 25), the slot
+    /// an absolute address on i386 and RIP-relative in long mode -- what a
+    /// vtable slot naming another image's function names (Meta). An i386
+    /// shared object names such a function itself (its loader writes the
+    /// word), so has no stub to follow.
+    public static nuint CodeTarget(nuint code)
+    {
+        if (code == 0 || Sys.Read8(code) != 0xFF || Sys.Read8(code + 1) != 0x25) return code;
+#if TARGET_64BIT
+        nuint slot = code + 6 + (nuint)(nint)(int)Sys.Read32(code + 2);
+#else
+        nuint slot = (nuint)Sys.Read32(code + 2);
+#endif
+        return Sys.ReadAddress(slot);
+    }
 
     /// A METHOD GROUP'S DELEGATE, compared: equal to any other delegate made
     /// from the same method on the same target, whichever class made it. The
@@ -1293,10 +1309,12 @@ public static partial class Runtime
         nuint va = Sys.ReadAddress(Sys.ObjectAddress(a));
         nuint vb = Sys.ReadAddress(Sys.ObjectAddress(b));
         // A string or an array has no slots to read; its flags say so.
-        if ((Sys.ReadAddress(vb - 12 * WordSize.Bytes + 6 * WordSize.Bytes) & 1) != 0) return false;
-        if (Sys.ReadAddress(va + (nuint)slot) != Sys.ReadAddress(vb + (nuint)slot)) return false;
-        nuint size = Sys.ReadAddress(va - 12 * WordSize.Bytes + WordSize.Bytes);
-        if (size != Sys.ReadAddress(vb - 12 * WordSize.Bytes + WordSize.Bytes)) return false;
+        if ((Meta.Word(vb - Meta.HeadBytes, Meta.FlagsWord) & 1) != 0) return false;
+        // The routine each slot names (Meta.SlotAt), through any image's own
+        // stub for it (CodeTarget): one method made into closures in two images.
+        if (CodeTarget(Meta.SlotAt(va, (nuint)slot)) != CodeTarget(Meta.SlotAt(vb, (nuint)slot))) return false;
+        nuint size = Meta.Word(va - Meta.HeadBytes, Meta.SizeWord);
+        if (size != Meta.Word(vb - Meta.HeadBytes, Meta.SizeWord)) return false;
         nuint pa = Sys.ObjectAddress(a);
         nuint pb = Sys.ObjectAddress(b);
         for (nuint at = 2 * WordSize.Bytes; at + WordSize.Bytes <= size; at += WordSize.Bytes)
@@ -1438,6 +1456,9 @@ public static partial class Runtime
     //   long Platform.MapPieces(nuint bytes, nuint piece)
     //                                               the same, given back in
     //                                               pieces of `piece` bytes
+    //   nuint Platform.MapNearCode(nuint bytes)     the same, within 2 GiB of the
+    //                                               image's code (a relative slot's
+    //                                               reach; Gc.RevokedVtable), or Map
     //   void Platform.Exit(int code)                does not return
     //   long Platform.WriteBytes(int fd, nuint at, long count)
     //                                               bytes written, or -errno
@@ -2593,7 +2614,7 @@ public static partial class Runtime
         nuint vtable = Sys.ReadAddress(at);
         if (vtable == 0) return;
         // The descriptor is twelve words before the vtable; its GC flags the tenth.
-        if ((Sys.ReadAddress(vtable - 12 * WordSize.Bytes + 9 * WordSize.Bytes) & OwnsStorageFlag) == 0) return;
+        if ((Meta.Word(vtable - Meta.HeadBytes, Meta.GcFlagsWord) & OwnsStorageFlag) == 0) return;
         if (Sys.ObjectAt(at) is IOwnsStorage owner) owner.FreeStorage();
     }
 
@@ -2611,19 +2632,21 @@ public static partial class Runtime
         {
             return;
         }
-        nuint map = Sys.ReadAddress(vtable - WordSize.Bytes);
+        // Header word 11 (Escape.OwnedFields): 32-bit units, the count, the
+        // field bits, then the element bits when the count says so.
+        nuint map = Meta.HeadRef(Meta.StartOf(vtable), Meta.OwnedMapWord);
         if (map == 0)
         {
             return;
         }
-        nuint head = Sys.ReadAddress(map);
+        nuint head = (nuint)Sys.Read32(map);
         // The element bits follow the field bits when the count says so
         // (ElementMapFlag): a field whose array owns its collections.
         nuint words = head & (ElementMapFlag - 1);
-        nuint elementsAt = (head & ElementMapFlag) != 0 ? map + (1 + (words + 31) / 32) * WordSize.Bytes : 0;
+        nuint elementsAt = (head & ElementMapFlag) != 0 ? map + (1 + (words + 31) / 32) * 4 : 0;
         for (nuint word = 0; word < words; word++)
         {
-            uint bits = Sys.Read32(map + WordSize.Bytes + (word / 32) * WordSize.Bytes);
+            uint bits = Sys.Read32(map + 4 + (word / 32) * 4);
             if ((bits & (1u << (int)(word % 32))) == 0)
             {
                 continue;
@@ -2633,7 +2656,7 @@ public static partial class Runtime
             if (held != 0)
             {
                 Sys.WriteAddress(field, 0);
-                if (elementsAt != 0 && (Sys.Read32(elementsAt + (word / 32) * WordSize.Bytes) & (1u << (int)(word % 32))) != 0)
+                if (elementsAt != 0 && (Sys.Read32(elementsAt + (word / 32) * 4) & (1u << (int)(word % 32))) != 0)
                     FreeReferenceElements(held);
                 FreeHeld(held);
             }
@@ -2743,15 +2766,15 @@ public static partial class Runtime
     {
         nuint vtable = Sys.ReadAddress(at);
         if (vtable == 0 || offset % WordSize.Bytes != 0) return false;
-        nuint map = Sys.ReadAddress(vtable - WordSize.Bytes);
+        nuint map = Meta.HeadRef(Meta.StartOf(vtable), Meta.OwnedMapWord);
         if (map == 0) return false;
-        nuint head = Sys.ReadAddress(map);
+        nuint head = (nuint)Sys.Read32(map);
         if ((head & ElementMapFlag) == 0) return false;
         nuint words = head & (ElementMapFlag - 1);
         nuint word = offset / WordSize.Bytes;
         if (word >= words) return false;
         nuint chunks = (words + 31) / 32;
-        uint bits = Sys.Read32(map + (1 + chunks + word / 32) * WordSize.Bytes);
+        uint bits = Sys.Read32(map + (1 + chunks + word / 32) * 4);
         return (bits & (1u << (int)(word % 32))) != 0;
     }
 
@@ -4036,11 +4059,46 @@ public static partial class Runtime
 
     /// AN ENUM VALUE AS TEXT, in .NET's words: the member's name, the members
     /// a set of bits is made of, and otherwise the number.
-    public static string EnumName(string[] names, long[] values, bool flags, long value)
+    // THE TABLES (Lowering.Enum, Meta): an enum's names, a count and a
+    // reference to each member's string literal; its values, a count and from
+    // +8 the 8-byte values. Read in place -- an enum's ToString makes nothing
+    // and copied only where a program is handed an array (GetNames, GetValues).
+    static int EnumCount(nuint table) => (int)Sys.Read32(table);
+    static string EnumNameAt(nuint names, int i) => (string)Sys.ObjectAt(Meta.Ref(names, (nuint)(4 + 4 * i)))!;
+    const int EnumValuesAt = 8;   // Lowering.EnumValuesAt: past the count, eight-aligned
+    static long EnumValueAt(nuint values, int i) => (long)Sys.Read64(values + EnumValuesAt + (nuint)(8 * i));
+
+    /// Whether a member is called `name`, exactly (Enum.IsDefined of a string).
+    public static bool EnumHasName(nuint names, string name)
     {
-        for (int i = 0; i < values.Length; i++)
+        for (int i = 0; i < EnumCount(names); i++)
         {
-            if (values[i] == value) { return names[i]; }
+            if (EnumNameAt(names, i) == name) return true;
+        }
+        return false;
+    }
+
+    /// An enum's names as a fresh array (Enum.GetNames).
+    public static string[] EnumNamesArray(nuint names)
+    {
+        string[] made = new string[EnumCount(names)];
+        for (int i = 0; i < made.Length; i++) made[i] = EnumNameAt(names, i);
+        return made;
+    }
+
+    /// An enum's values as a fresh array.
+    public static long[] EnumValuesArray(nuint values)
+    {
+        long[] made = new long[EnumCount(values)];
+        for (int i = 0; i < made.Length; i++) made[i] = EnumValueAt(values, i);
+        return made;
+    }
+
+    public static string EnumName(nuint names, nuint values, bool flags, long value)
+    {
+        for (int i = 0; i < EnumCount(values); i++)
+        {
+            if (EnumValueAt(values, i) == value) { return EnumNameAt(names, i); }
         }
 
         if (!flags || value == 0) { return String.FromInt(value); }
@@ -4053,14 +4111,14 @@ public static partial class Runtime
         long left = value;
         string said = "";
 
-        for (int i = values.Length - 1; i >= 0; i--)
+        for (int i = EnumCount(values) - 1; i >= 0; i--)
         {
-            long bit = values[i];
+            long bit = EnumValueAt(values, i);
 
             if (bit == 0 || (left & bit) != bit) { continue; }
 
             left = left & ~bit;
-            said = said.Length == 0 ? names[i] : names[i] + ", " + said;
+            said = said.Length == 0 ? EnumNameAt(names, i) : EnumNameAt(names, i) + ", " + said;
         }
 
         // Bits no member accounts for: the whole value as a number, which is
@@ -4072,22 +4130,22 @@ public static partial class Runtime
     /// THE NAME OF A MEMBER WITH EXACTLY THIS VALUE, or null. .NET's
     /// Enum.GetName, which -- unlike ToString -- never takes a set of bits
     /// apart and never answers a number.
-    public static string? EnumLabel(string[] names, long[] values, long value)
+    public static string? EnumLabel(nuint names, nuint values, long value)
     {
-        for (int i = 0; i < values.Length; i++)
+        for (int i = 0; i < EnumCount(values); i++)
         {
-            if (values[i] == value) { return names[i]; }
+            if (EnumValueAt(values, i) == value) { return EnumNameAt(names, i); }
         }
         return null;
     }
 
     /// Whether a member has exactly this value: .NET's Enum.IsDefined, which
     /// says no to a combination of flags no single member spells.
-    public static bool EnumDefined(long[] values, long value)
+    public static bool EnumDefined(nuint values, long value)
     {
-        for (int i = 0; i < values.Length; i++)
+        for (int i = 0; i < EnumCount(values); i++)
         {
-            if (values[i] == value) { return true; }
+            if (EnumValueAt(values, i) == value) { return true; }
         }
         return false;
     }
@@ -4096,7 +4154,7 @@ public static partial class Runtime
     /// comma-separated list of them -- for any enum, not only a `[Flags]` one
     /// -- or a plain decimal number, which it accepts even when no member has
     /// it. Spaces around the commas are allowed and an empty string is not.
-    public static bool EnumTryParse(string[] names, long[] values, string text, bool ignoreCase, out long value)
+    public static bool EnumTryParse(nuint names, nuint values, string text, bool ignoreCase, out long value)
     {
         value = 0;
 
@@ -4135,15 +4193,15 @@ public static partial class Runtime
     }
 
     /// One name, or one number, out of the list.
-    static bool EnumOne(string[] names, long[] values, string part, bool ignoreCase, out long value)
+    static bool EnumOne(nuint names, nuint values, string part, bool ignoreCase, out long value)
     {
         value = 0;
 
-        for (int i = 0; i < names.Length; i++)
+        for (int i = 0; i < EnumCount(names); i++)
         {
-            if (ignoreCase ? String.Compare(names[i], part, true) == 0 : names[i] == part)
+            if (ignoreCase ? String.Compare(EnumNameAt(names, i), part, true) == 0 : EnumNameAt(names, i) == part)
             {
-                value = values[i];
+                value = EnumValueAt(values, i);
                 return true;
             }
         }
@@ -4164,7 +4222,7 @@ public static partial class Runtime
     }
 
     /// The same, throwing what .NET throws when the text names nothing.
-    public static long EnumParse(string[] names, long[] values, string text, bool ignoreCase)
+    public static long EnumParse(nuint names, nuint values, string text, bool ignoreCase)
     {
         long value = 0;
 
@@ -4193,15 +4251,18 @@ public static partial class Runtime
     /// nobody reads them; .NET truncates too.
     public const int TraceDepth = 32;
 
-    /// 'CFR5' as the code generator writes it, least significant byte first.
+    /// 'CFR7' as the code generator writes it, least significant byte first.
     /// Spelled as the four letters rather than the number they come to, so
     /// that it cannot drift from FrameTableFormat (the linker's object
     /// model, where the layout is written down in full) by a typing slip.
-    const int TableMagic = 67 + (70 << 8) + (82 << 16) + (53 << 24);
-    /// 'CFR6': the same table, its names and files in the image's one pool,
-    /// whose address the link wrote at +12 (Lto.FramePool), and its shared
-    /// line programs there too, from where +20 says.
-    const int PooledMagic = 67 + (70 << 8) + (82 << 16) + (54 << 24);
+    /// Its base at +8 is a metadata reference from the table's start
+    /// (DescriptorLayout), on both targets.
+    const int TableMagic = 67 + (70 << 8) + (82 << 16) + (55 << 24);
+    /// 'CFR8': the same table, its names and files in the image's one pool,
+    /// whose distance from the table's start the link wrote at +12
+    /// (Lto.FramePool), and its shared line programs there too, from where
+    /// +20 says.
+    const int PooledMagic = 67 + (70 << 8) + (82 << 16) + (56 << 24);
     /// 'CFP2': that pool. Its names are spelled in tokens: at +4 how many,
     /// at +8 where the names begin, at +12 a word for where each token
     /// starts and one more for where the last ends, then the tokens' bytes;
@@ -4209,6 +4270,9 @@ public static partial class Runtime
     /// image's shared line programs follow the names.
     const int NamePoolMagic = 67 + (70 << 8) + (80 << 16) + (50 << 24);
     const int DirectoryMagic = 67 + (77 << 8) + (68 << 16) + (82 << 24);
+    /// The directory's version (ManagedDirectory.Version): 1, each record's
+    /// tables a metadata reference from the directory's start.
+    public const int DirectoryVersion = 1;
 
     /// A ULEB128 at `at`, with `at` left just past it. The table is written
     /// this way because it is in every image and the deltas are small.
@@ -4321,32 +4385,25 @@ public static partial class Runtime
         if (Sys.Read32(metadata) == TableMagic || Sys.Read32(metadata) == PooledMagic) {
             return LookupIn(metadata, address, out name, out file, out pool, out line, out offset, lines);
         }
-        if (Sys.Read32(metadata) != DirectoryMagic || Sys.Read32(metadata + 4) != 0 || Sys.Read32(metadata + 12) != 16) { return false; }
+        if (Sys.Read32(metadata) != DirectoryMagic || Sys.Read32(metadata + 4) != DirectoryVersion || Sys.Read32(metadata + 12) != 16) { return false; }
         uint count = Sys.Read32(metadata + 8);
         if (count > 100000) { return false; }
         for (nuint i = 0; i < count; i++) {
             nuint record = metadata + 16 + i * 16;
-            nuint table = TableAddress(record);
+            nuint table = TableAddress(metadata, 16 + i * 16);
             if (table != 0 && Sys.Read32(record + 4) >= 24 && LookupIn(table, address, out name, out file, out pool, out line, out offset, lines)) { return true; }
         }
         return false;
     }
 
-    /// AN ADDRESS THE LINK WROTE INTO A TABLE: on i386 the address itself;
-    /// in long mode the distance from the word to it, signed, so a shared
-    /// object loaded anywhere in 64-bit space needs no loader relocation to
-    /// describe its own code. Zero is none either way.
-    public static nuint TableAddress(nuint at) {
-        uint held = Sys.Read32(at);
-#if TARGET_64BIT
-        if (held == 0) { return 0; }
-        return at + (nuint)(long)(int)held;
-#else
-        return held;
-#endif
-    }
+    /// AN ADDRESS THE LINK WROTE INTO A TABLE, `at` bytes past the table's
+    /// start `anchor`: a metadata reference (Meta.Ref, DescriptorLayout), the
+    /// signed distance from the start, on both targets -- so an image loaded
+    /// anywhere describes its own code with no loader's write, and the table
+    /// stays read-only. Zero is none.
+    public static nuint TableAddress(nuint anchor, nuint at) => Meta.Ref(anchor, at);
 
-    /// The same, in one table ('CFR5' or 'CFR6'; FrameTableFormat in the
+    /// The same, in one table ('CFR7' or 'CFR8'; FrameTableFormat in the
     /// linker's object model). Each entry is a lead byte -- its start's
     /// distance from the end of the one before when under 7, whether its file
     /// changed, which kind of line program it has, and its size's low two
@@ -4369,11 +4426,11 @@ public static partial class Runtime
         if (!pooled && Sys.Read32(table) != TableMagic) { return false; }
 
         uint count = Sys.Read32(table + 4);
-        nuint end = TableAddress(table + 8);
+        nuint end = TableAddress(table, 8);
         nuint strings;
         nuint shared;
         if (pooled) {
-            pool = TableAddress(table + 12);
+            pool = TableAddress(table, 12);
             if (pool == 0 || Sys.Read32(pool) != NamePoolMagic) { pool = 0; return false; }
             strings = pool + Sys.Read32(pool + 8);
             shared = pool + Sys.Read32(table + 20);
@@ -5156,10 +5213,10 @@ public static partial class Runtime
     /// which is when the stack still says, and is what .NET does too.
     ///
     /// The compiler emits the call, and passes the throwing function's own
-    /// frame pointer and source site, as bytes (Lowering.InternNameBytes).
-    /// The frame chain begins with its callers; the explicit site preserves
-    /// the leaf even when Capture is inlined.
-    public static void Capture(object thrown, nuint frame, byte[]? site) {
+    /// frame pointer and source site, a name blob's address
+    /// (Lowering.InternNameBytes). The frame chain begins with its callers;
+    /// the explicit site preserves the leaf even when Capture is inlined.
+    public static void Capture(object thrown, nuint frame, nuint site) {
         // The iterator stop signal has no reader to show a trace to.
         if (thrown is IteratorStopSignal) { return; }
         // Tested and bound at once: a cast after the test was a failure path
@@ -5172,6 +5229,22 @@ public static partial class Runtime
             if (e.Keeps$()) { return; }
             e.ThrownAt$(site, Frames(frame));
         }
+    }
+
+    /// EXCEPTION'S DESCRIPTOR AND WHERE ITS SITE FIELD LIES in an exception
+    /// (Exception.ThrownAt$, before it stores the first site): a name blob's
+    /// address in the throwing image, no reference, which the collector's cut
+    /// of a module's range clears as it clears references into the range
+    /// (Gc.BlockReferencesInto). 0 until then.
+    public static nuint ExceptionDescriptor;
+    public static nuint ExceptionSiteAt;
+
+    public static void ExceptionSite$(nuint desc, nuint at)
+    {
+        ExceptionDescriptor = desc;
+        // The offset last: the collector reads it first, and sees the descriptor with it.
+        Sys.Fence();
+        ExceptionSiteAt = at;
     }
 
     // ---- failure -------------------------------------------------------------
@@ -5397,16 +5470,9 @@ public static partial class Runtime
     //
     // A Dog[] may be held as an Animal[] -- C# allows it -- and then a Cat
     // stored into it is refused at run time. An array's descriptor names its
-    // element's (word DescElementWord); a store the compiler cannot prove
-    // safe, into an array whose type is not exactly the one written, comes
-    // here (Lowering, StoreCheck).
-
-    const int DescWordsHere = 12;
-    const int DescDepthWord = 2;
-    const int DescDisplayWord = 3;
-    const int DescInterfacesWord = 4;
-    const int DescFlagsWordHere = 6;
-    const int DescElementWord = 10;
+    // element's (header word 10, Meta.ElementWord); a store the compiler
+    // cannot prove safe, into an array whose type is not exactly the one
+    // written, comes here (Lowering, StoreCheck).
 
     // DescFlags of a type (Lowering): a string's, a box's, and an
     // interface's boxed face (Lowering.BoxedFaceFlags); an interface an array
@@ -5429,26 +5495,27 @@ public static partial class Runtime
     /// AN ENUM'S MEMBERS, BY ITS BOX'S DESCRIPTOR (Lowering.BoxTable, word
     /// 10): its names and values tables, in value order, and whether it is
     /// [Flags] -- false where the descriptor is no enum's box.
-    public static bool EnumRecord(nuint desc, out string[] names, out long[] values, out bool flags)
+    public static bool EnumRecord(nuint desc, out nuint names, out nuint values, out bool flags)
     {
         return EnumRecord(desc, out names, out values, out flags, out _);
     }
 
     /// The same and its array's descriptor: what Enum.GetValues(Type) makes.
-    public static bool EnumRecord(nuint desc, out string[] names, out long[] values, out bool flags, out nuint arrayDesc)
+    public static bool EnumRecord(nuint desc, out nuint names, out nuint values, out bool flags, out nuint arrayDesc)
     {
         arrayDesc = 0;
-        const int w = WordSize.Bytes;
-        names = null!;
-        values = null!;
+        names = 0;
+        values = 0;
         flags = false;
-        if (desc == 0 || (Sys.ReadAddress(desc + DescFlagsWordHere * w) & TypeEnumFlag) == 0) return false;
-        nuint record = Sys.ReadAddress(desc + DescElementWord * w);
+        if (desc == 0 || (Meta.Word(desc, Meta.FlagsWord) & TypeEnumFlag) == 0) return false;
+        // Its enum record (Meta): the names' and values' tables, [Flags], its
+        // array's descriptor (an identity field, null until one is asked).
+        nuint record = Meta.HeadRef(desc, Meta.ElementWord);
         if (record == 0) return false;
-        names = (string[])Sys.ObjectAt(Sys.ReadAddress(record))!;
-        values = (long[])Sys.ObjectAt(Sys.ReadAddress(record + w))!;
-        flags = Sys.ReadAddress(record + 2 * w) != 0;
-        arrayDesc = Sys.ReadAddress(record + 3 * w);
+        names = Meta.Ref(record, 0);
+        values = Meta.Ref(record, 4);
+        flags = Sys.Read32(record + 8) != 0;
+        arrayDesc = Meta.Identity(record, 12);
         return true;
     }
 
@@ -5458,11 +5525,10 @@ public static partial class Runtime
     /// its element's width keeps it.
     public static object NewIntegerArray(nuint arrayDesc, long[] values)
     {
-        const int w = WordSize.Bytes;
-        nuint stride = Sys.ReadAddress(arrayDesc + 1 * w);
-        nuint header = Sys.ReadAddress(arrayDesc + 7 * w);
+        nuint stride = Meta.Word(arrayDesc, Meta.SizeWord);
+        nuint header = Meta.Word(arrayDesc, Meta.PayloadWord);
         nuint at = AllocObject(header + (nuint)values.Length * stride);
-        Sys.WriteAddress(at, arrayDesc + DescWordsHere * w);
+        Sys.WriteAddress(at, arrayDesc + Meta.HeadBytes);
         Sys.Write32(at + Gc.ArrayCountAt, (uint)values.Length);
         for (int i = 0; i < values.Length; i++)
         {
@@ -5483,14 +5549,14 @@ public static partial class Runtime
     public static object NewIntegerBox(nuint desc, long bits)
     {
         const int w = WordSize.Bytes;
-        int kind = (int)((Sys.ReadAddress(desc + DescFlagsWordHere * w) >> 12) & 0xFF);
+        int kind = (int)((Meta.Word(desc, Meta.FlagsWord) >> 12) & 0xFF);
         // Only an enum's or an integer's of a fixed width (BoxKind 1-8),
         // refused before anything is made.
         if (kind < 1 || kind > 8) throw new ArgumentException("A box of an integer or an enum is wanted.");
-        nuint size = Sys.ReadAddress(desc + 1 * w);
-        nuint payload = Sys.ReadAddress(desc + 7 * w);
+        nuint size = Meta.Word(desc, Meta.SizeWord);
+        nuint payload = Meta.Word(desc, Meta.PayloadWord);
         nuint at = AllocObject(size);
-        Sys.WriteAddress(at, desc + DescWordsHere * w);
+        Sys.WriteAddress(at, desc + Meta.HeadBytes);
         switch (kind)
         {
             case 1: case 2: Sys.Write8(at + payload, unchecked((byte)bits)); break;
@@ -5505,7 +5571,7 @@ public static partial class Runtime
     public static int DescriptorBoxKind(nuint desc)
     {
         const int w = WordSize.Bytes;
-        return (int)((Sys.ReadAddress(desc + DescFlagsWordHere * w) >> 12) & 0xFF);
+        return (int)((Meta.Word(desc, Meta.FlagsWord) >> 12) & 0xFF);
     }
 
     /// THE INTEGER KIND A BOX HOLDS, from its descriptor's flags
@@ -5514,8 +5580,8 @@ public static partial class Runtime
     public static int BoxKind(object value)
     {
         const int w = WordSize.Bytes;
-        nuint desc = (Sys.ReadAddress(Sys.ObjectAddress(value))) - DescWordsHere * w;
-        return (int)((Sys.ReadAddress(desc + DescFlagsWordHere * w) >> 12) & 0xFF);
+        nuint desc = (Sys.ReadAddress(Sys.ObjectAddress(value))) - Meta.HeadBytes;
+        return (int)((Meta.Word(desc, Meta.FlagsWord) >> 12) & 0xFF);
     }
 
     /// The store of `value` into `array`: refused with ArrayTypeMismatchException
@@ -5527,8 +5593,8 @@ public static partial class Runtime
             return;
         }
         const int w = WordSize.Bytes;
-        nuint desc = (Sys.ReadAddress(array)) - DescWordsHere * w;
-        nuint element = Sys.ReadAddress(desc + DescElementWord * w);
+        nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
+        nuint element = Meta.HeadIdentity(desc, Meta.ElementWord);
         if (element == 0)
         {
             return;
@@ -5538,7 +5604,7 @@ public static partial class Runtime
         // of it (gc.freejournal), and refused as a mismatch rather than read
         // through a description at address 0.
         nuint vtable = Sys.ReadAddress(value);
-        if (vtable == 0 || !DescribedAs(vtable - DescWordsHere * w, element))
+        if (vtable == 0 || !DescribedAs(vtable - Meta.HeadBytes, element))
         {
             ArrayStoreRefused(array, value);
         }
@@ -5581,14 +5647,14 @@ public static partial class Runtime
             return;
         }
         const int w = WordSize.Bytes;
-        nuint desc = (Sys.ReadAddress(array)) - DescWordsHere * w;
-        nuint element = Sys.ReadAddress(desc + DescElementWord * w);
+        nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
+        nuint element = Meta.HeadIdentity(desc, Meta.ElementWord);
         if (element == 0)
         {
             return;
         }
         nuint vtable = Sys.ReadAddress(value);
-        if (vtable == 0 || !DescribedAs(vtable - DescWordsHere * w, element))
+        if (vtable == 0 || !DescribedAs(vtable - Meta.HeadBytes, element))
         {
             ArrayCopyRefused(value, element);
         }
@@ -5602,11 +5668,16 @@ public static partial class Runtime
     public static void ArrayCopyRefused(nuint value, nuint element)
     {
         object o = Sys.ObjectAt(value)!;
-        // The descriptor's name word, as the image keeps it (String.TypeFullName).
-        object? word = Sys.ObjectAt(Sys.ReadAddress(element));
-        string named = word == null ? "" : String.TypeFullName(word);
+        // The descriptor's name blob (String.TypeFullName).
+        string named = String.TypeFullName(Meta.HeadRef(element, Meta.NameWord));
         InvalidCastTo(o, String.TypeText(named));
     }
+
+    /// THE CLASS AT `depth` IN A DESCRIPTOR'S DISPLAY (Meta.DisplayAt): inline
+    /// below eight, in its deep display past them, another image's through
+    /// its slot; 0 past its depth. What Type.BaseType reads at a depth only
+    /// run time knows (Lowering's BaseDescriptor$).
+    public static nuint DisplayAt(nuint desc, int depth) => Meta.DisplayAt(desc, depth);
 
     /// Whether an object is an array whose elements are of `element` or
     /// derive from it: `animals is Animal[]` for a Dog[] (ArrayTest).
@@ -5617,12 +5688,12 @@ public static partial class Runtime
             return false;
         }
         const int w = WordSize.Bytes;
-        nuint desc = (Sys.ReadAddress(array)) - DescWordsHere * w;
-        if ((Sys.ReadAddress(desc + DescFlagsWordHere * w) & 3) != 1)
+        nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
+        if ((Meta.Word(desc, Meta.FlagsWord) & 3) != 1)
         {
             return false;
         }
-        nuint had = Sys.ReadAddress(desc + DescElementWord * w);
+        nuint had = Meta.HeadIdentity(desc, Meta.ElementWord);
         return had != 0 && DescribedAs(had, element);
     }
 
@@ -5643,33 +5714,30 @@ public static partial class Runtime
         // copy's T is object's own descriptor where T is object (typeof(T)
         // must read it so), and `o is T` and `(T)o` there were false of
         // everything else.
-        nuint wantFlags = Sys.ReadAddress(want + DescFlagsWordHere * w);
+        nuint wantFlags = Meta.Word(want, Meta.FlagsWord);
         if ((wantFlags & ObjectFlag) != 0)
         {
             return true;
         }
         // A class's depth in its chain; an interface's and an array's is
         // negative.
-        int wantDepth = (int)Sys.ReadAddress(want + DescDepthWord * w);
+        int wantDepth = Meta.Int(want, Meta.DepthWord);
         if (wantDepth >= 0)
         {
-            int depth = (int)Sys.ReadAddress(desc + DescDepthWord * w);
+            int depth = Meta.Int(desc, Meta.DepthWord);
             if (depth < wantDepth)
             {
                 return false;
             }
-            nuint display = Sys.ReadAddress(desc + DescDisplayWord * w);
-            return display != 0 && (Sys.ReadAddress(display + (nuint)wantDepth * w)) == want;
+            // Its display at the class's depth (Meta: inline, or deep).
+            return Meta.DisplayAt(desc, wantDepth) == want;
         }
-        nuint faces = Sys.ReadAddress(desc + DescInterfacesWord * w);
+        nuint faces = Meta.HeadRef(desc, Meta.InterfacesWord);
         if (faces != 0)
         {
-            for (nuint at = faces; ; at = at + w)
-            {
-                nuint face = Sys.ReadAddress(at);
-                if (face == 0) break;
-                if (face == want) return true;
-            }
+            nuint count = Meta.Count(faces);
+            for (nuint k = 0; k < count; k++)
+                if (Meta.Entry(faces, k) == want) return true;
         }
         // A BOX OR A STRING IS ITS SYSTEM INTERFACES (BoxedFaces), which its
         // table names none of, so that every unit's copy of it is one table:
@@ -5680,15 +5748,15 @@ public static partial class Runtime
         // array that is a U[], covariance included; IEnumerable of any array.
         if ((wantFlags & (ArrayFaceFlag | WalkerFaceFlag)) != 0)
         {
-            nuint descFlags = Sys.ReadAddress(desc + DescFlagsWordHere * w);
-            nuint elements = Sys.ReadAddress(want + DescElementWord * w);
+            nuint descFlags = Meta.Word(desc, Meta.FlagsWord);
+            nuint elements = Meta.HeadIdentity(want, Meta.ElementWord);
             if ((wantFlags & ArrayFaceFlag) != 0 && (descFlags & 3) == 1)
             {
                 return elements == 0 || DescribedAs(desc, elements);
             }
             if ((wantFlags & WalkerFaceFlag) != 0 && (descFlags & ArrayWalkerFlag) != 0)
             {
-                nuint walked = Sys.ReadAddress(desc + DescElementWord * w);
+                nuint walked = Meta.HeadIdentity(desc, Meta.ElementWord);
                 return elements == 0 || walked != 0 && DescribedAs(walked, elements);
             }
         }
@@ -5714,13 +5782,13 @@ public static partial class Runtime
         }
         // Two arrays of references: covariance, element by element. Every
         // array of references is an object[], whose element is named by none.
-        if ((Sys.ReadAddress(desc + DescFlagsWordHere * w) & 3) == 1 && (wantFlags & 3) == 1)
+        if ((Meta.Word(desc, Meta.FlagsWord) & 3) == 1 && (wantFlags & 3) == 1)
         {
-            nuint had = Sys.ReadAddress(desc + DescElementWord * w);
-            nuint wanted = Sys.ReadAddress(want + DescElementWord * w);
+            nuint had = Meta.HeadIdentity(desc, Meta.ElementWord);
+            nuint wanted = Meta.HeadIdentity(want, Meta.ElementWord);
             if (wanted == 0)
             {
-                return (wantFlags & ReferenceElementsFlag) != 0 && (Sys.ReadAddress(desc + DescFlagsWordHere * w) & ReferenceElementsFlag) != 0;
+                return (wantFlags & ReferenceElementsFlag) != 0 && (Meta.Word(desc, Meta.FlagsWord) & ReferenceElementsFlag) != 0;
             }
             return had != 0 && DescribedAs(had, wanted);
         }
@@ -5736,8 +5804,8 @@ public static partial class Runtime
     static bool BoxedFace(nuint desc, nuint want, nuint wantFlags)
     {
         const int w = WordSize.Bytes;
-        nuint flags = Sys.ReadAddress(desc + DescFlagsWordHere * w);
-        nuint named = Sys.ReadAddress(want + DescElementWord * w);
+        nuint flags = Meta.Word(desc, Meta.FlagsWord);
+        nuint named = Meta.HeadIdentity(want, Meta.ElementWord);
         if ((wantFlags & FaceOfFlag) != 0)
         {
             return named != 0 && named == desc && FaceOverItself(desc);
@@ -5769,14 +5837,13 @@ public static partial class Runtime
     /// (BoxedFaceTest).
     static bool FaceOverItself(nuint desc)
     {
-        nuint flags = Sys.ReadAddress(desc + DescFlagsWordHere * WordSize.Bytes);
+        nuint flags = Meta.Word(desc, Meta.FlagsWord);
         return (flags & 3) == (1 | TypeStringFlag) || (flags & TypePrimitiveFlag) != 0;
     }
 
     // An interface's identity record (Lowering.ShapeRecord), named by its
     // descriptor's word 8: its family, its argument count, its arguments'
     // descriptors.
-    const int DescShapeWord = 8;
     const int ShapeCountMask = 255;
     const int ShapeFaceOf = 256;
     // A class, not an interface (Lowering.ShapeTest), its depth above ShapeDepthShift.
@@ -5795,19 +5862,20 @@ public static partial class Runtime
     /// same, or a reference type converting the way the template declares.
     static bool ShapeVariantFits(nuint record, nuint variance, nuint count, nuint shape, nuint a0, nuint a1, nuint a2, nuint a3)
     {
-        const int w = WordSize.Bytes;
         for (nuint i = 0; i < count; i++)
         {
             nuint theirs = i == 0 ? a0 : i == 1 ? a1 : i == 2 ? a2 : a3;
-            nuint mine = Sys.ReadAddress(record + (2 + i) * w);
+            // The identity record's arguments from +8, the variance record's
+            // kind and argument pairs from +8 (VarianceArgument), 32-bit words.
+            nuint mine = Meta.Identity(record, 8 + 4 * i);
             if (mine == theirs) continue;
-            nuint kind = Sys.ReadAddress(variance + (2 + 2 * i) * w);
+            nuint kind = (nuint)Sys.Read32(variance + VarianceArgument(i));
             if ((kind & 4) == 0 || mine == 0 || theirs == 0) return false;
-            if ((Sys.ReadAddress(theirs + DescFlagsWordHere * w) & (TypeValueFlag | TypePrimitiveFlag | TypeEnumFlag)) != 0) return false;
+            if ((Meta.Word(theirs, Meta.FlagsWord) & (TypeValueFlag | TypePrimitiveFlag | TypeEnumFlag)) != 0) return false;
             // Object, either side: the caller says of its arguments (ShapeObjectShift),
-            // the variance record of the interface's (1).
+            // the variance record of the interface's (a null descriptor).
             bool theirsObject = ((shape >> (ShapeObjectShift + (int)i)) & 1) != 0;
-            bool mineObject = (Sys.ReadAddress(variance + (3 + 2 * i) * w)) == 1;
+            bool mineObject = Meta.Identity(variance, VarianceArgument(i) + 4) == 0;
             nuint how = kind & 3;
             if (how == 1)
             {
@@ -5829,13 +5897,14 @@ public static partial class Runtime
     /// `family` over these `count` arguments' descriptors.
     static bool ShapeRecordIs(nuint record, nuint family, nuint count, nuint a0, nuint a1, nuint a2, nuint a3)
     {
-        const int w = WordSize.Bytes;
-        return (Sys.ReadAddress(record)) == (family)
-            && (Sys.ReadAddress(record + w)) == count
-            && (Sys.ReadAddress(record + 2 * w)) == (a0)
-            && (count < 2 || (Sys.ReadAddress(record + 3 * w)) == (a1))
-            && (count < 3 || (Sys.ReadAddress(record + 4 * w)) == (a2))
-            && (count < 4 || (Sys.ReadAddress(record + 5 * w)) == (a3));
+        // Its 32-bit words (Meta): the family, the count, each argument's
+        // identity, a reference from the record's start.
+        return (nuint)Sys.Read32(record) == family
+            && (nuint)Sys.Read32(record + 4) == count
+            && Meta.Identity(record, 8) == a0
+            && (count < 2 || Meta.Identity(record, 12) == a1)
+            && (count < 3 || Meta.Identity(record, 16) == a2)
+            && (count < 4 || Meta.Identity(record, 20) == a3);
     }
 
     /// Whether an object implements the generic interface of `family`
@@ -5859,7 +5928,7 @@ public static partial class Runtime
             return false;
         }
         const int w = WordSize.Bytes;
-        nuint desc = (Sys.ReadAddress(obj)) - DescWordsHere * w;
+        nuint desc = (Sys.ReadAddress(obj)) - Meta.HeadBytes;
         // A GENERIC CLASS (ShapeClass), at its depth in every chain it is in
         // (shape's high bits): the ancestor at that depth is the class of that
         // family over these arguments, by the identity record its type
@@ -5867,40 +5936,41 @@ public static partial class Runtime
         if ((shape & ShapeClass) != 0)
         {
             nuint depth = shape >> ShapeDepthShift;
-            if ((Sys.ReadAddress(desc + DescFlagsWordHere * w) & (1 | TypeStringFlag | TypeValueFlag | InterfaceFlag)) != 0) return false;
-            int had = (int)Sys.ReadAddress(desc + DescDepthWord * w);
+            if ((Meta.Word(desc, Meta.FlagsWord) & (1 | TypeStringFlag | TypeValueFlag | InterfaceFlag)) != 0) return false;
+            int had = Meta.Int(desc, Meta.DepthWord);
             if (had < 0 || (nuint)had < depth) return false;
-            nuint context = Sys.ReadAddress(desc + DescElementWord * w);
+            // Its type context (Meta): a reference per depth to that depth's
+            // table, a count and its entries, the identity record after them.
+            nuint context = Meta.HeadRef(desc, Meta.TypeContextWord);
             if (context == 0) return false;
-            nuint table = Sys.ReadAddress(context + depth * w);
+            nuint table = Meta.Ref(context, depth * 4);
             if (table == 0) return false;
-            nuint entries = Sys.ReadAddress(table);
-            nuint identity = Sys.ReadAddress(table + (1 + entries) * w);
+            nuint entries = Meta.Count(table);
+            nuint identity = Meta.Identity(table, (1 + entries) * 4);
             return identity != 0 && ShapeRecordIs(identity, family, count, a0, a1, a2, a3);
         }
         // AN ARRAY, OR ITS WALKER, ASKED ONE OF ITS INTERFACES (ShapeArrayFace,
         // ShapeWalkerFace; Lowering.ArrayFaces): its elements are U's, or
         // derive from it, or U is object and they are references.
-        nuint descFlags = Sys.ReadAddress(desc + DescFlagsWordHere * w);
+        nuint descFlags = Meta.Word(desc, Meta.FlagsWord);
         nuint arrayAsked = (shape & ShapeArrayFace) != 0 && (descFlags & 3) == 1 ? desc
-            : (shape & ShapeWalkerFace) != 0 && (descFlags & ArrayWalkerFlag) != 0 ? Sys.ReadAddress(desc + DescElementWord * w) : 0;
+            : (shape & ShapeWalkerFace) != 0 && (descFlags & ArrayWalkerFlag) != 0 ? Meta.HeadIdentity(desc, Meta.ElementWord) : 0;
         if (arrayAsked != 0)
         {
             if (((shape >> ShapeObjectShift) & 1) != 0)
             {
-                return (Sys.ReadAddress(arrayAsked + DescFlagsWordHere * w) & ReferenceElementsFlag) != 0;
+                return (Meta.Word(arrayAsked, Meta.FlagsWord) & ReferenceElementsFlag) != 0;
             }
-            nuint element = Sys.ReadAddress(arrayAsked + DescElementWord * w);
+            nuint element = Meta.HeadIdentity(arrayAsked, Meta.ElementWord);
             return element != 0 && DescribedAs(element, a0);
         }
-        nuint faces = Sys.ReadAddress(desc + DescInterfacesWord * w);
-        if (faces != 0)
+        nuint faces = Meta.HeadRef(desc, Meta.InterfacesWord);
+        nuint listed = faces == 0 ? 0 : Meta.Count(faces);
+        for (nuint k = 0; k < listed; k++)
         {
-            for (nuint at = faces; ; at = at + w)
             {
-                nuint face = Sys.ReadAddress(at);
-                if (face == 0) break;
-                nuint record = Sys.ReadAddress(face + DescShapeWord * w);
+                nuint face = Meta.Entry(faces, k);
+                nuint record = Meta.HeadRef(face, Meta.ShapeWord);
                 if (record != 0 && ShapeRecordIs(record, family, count, a0, a1, a2, a3))
                 {
                     return true;
@@ -5908,7 +5978,7 @@ public static partial class Runtime
                 // AND BY VARIANCE, as DescribedAs answers a named interface
                 // (VariantFits): a List<string> is an IEnumerable<object>
                 // where the copy's U is object.
-                if (record != 0 && (Sys.ReadAddress(record)) == (family) && (Sys.ReadAddress(record + w)) == count)
+                if (record != 0 && (nuint)Sys.Read32(record) == family && (nuint)Sys.Read32(record + 4) == count)
                 {
                     nuint variance = VarianceOf(face);
                     if (variance != 0 && ShapeVariantFits(record, variance, count, shape, a0, a1, a2, a3)) return true;
@@ -5933,15 +6003,18 @@ public static partial class Runtime
     /// descriptor, nothing for any other kind. The record is the template's
     /// identity, the count of arguments, and for each argument its variance
     /// (1 out, 2 in) with 4 added for a reference type, and the argument's
-    /// descriptor -- 1 standing for object.
-    const int DescRecordWord = 11;
+    /// descriptor -- null standing for object. 32-bit words (Meta): the
+    /// template's identity a same field, the count, then the pairs, each
+    /// descriptor an identity field.
     const int InterfaceFlag = 16;
+
+    /// Where argument `i`'s kind is in a variance record; its descriptor is 4 past it.
+    static nuint VarianceArgument(nuint i) => (2 + 2 * i) * 4;
 
     static nuint VarianceOf(nuint desc)
     {
-        const int w = WordSize.Bytes;
-        if ((Sys.ReadAddress(desc + DescFlagsWordHere * w) & InterfaceFlag) == 0) return 0;
-        return Sys.ReadAddress(desc + DescRecordWord * w);
+        if ((Meta.Word(desc, Meta.FlagsWord) & InterfaceFlag) == 0) return 0;
+        return Meta.HeadRef(desc, Meta.VarianceWord);
     }
 
     /// Whether the interface `face` converts to `want` by variance, as C#
@@ -5956,26 +6029,28 @@ public static partial class Runtime
         nuint had = VarianceOf(face);
         nuint wanted = VarianceOf(want);
         if (had == 0 || wanted == 0) return false;
-        const int w = WordSize.Bytes;
-        if ((Sys.ReadAddress(had)) != (Sys.ReadAddress(wanted))) return false;
-        nuint count = Sys.ReadAddress(had + w);
-        if (count != Sys.ReadAddress(wanted + w)) return false;
+        // The same template: the one family record both name (vf_, one per
+        // template and arity, coalesced).
+        if (Meta.Ref(had, 0) != Meta.Ref(wanted, 0)) return false;
+        nuint count = (nuint)Sys.Read32(had + 4);
+        if (count != (nuint)Sys.Read32(wanted + 4)) return false;
         for (nuint i = 0; i < count; i++)
         {
-            nuint at = (2 + 2 * i) * w;
-            nuint kind = Sys.ReadAddress(wanted + at);
-            nuint mine = Sys.ReadAddress(had + at + w);
-            nuint theirs = Sys.ReadAddress(wanted + at + w);
+            nuint at = VarianceArgument(i);
+            nuint kind = (nuint)Sys.Read32(wanted + at);
+            // A null descriptor is object (VarianceRecord).
+            nuint mine = Meta.Identity(had, at + 4);
+            nuint theirs = Meta.Identity(wanted, at + 4);
             if (mine == theirs) continue;
-            if ((kind & 4) == 0 || (Sys.ReadAddress(had + at) & 4) == 0) return false;
+            if ((kind & 4) == 0 || ((nuint)Sys.Read32(had + at) & 4) == 0) return false;
             nuint how = kind & 3;
             if (how == 1)
             {
-                if (theirs != 1 && (mine == 1 || !DescribedAs(mine, theirs))) return false;
+                if (theirs != 0 && (mine == 0 || !DescribedAs(mine, theirs))) return false;
             }
             else if (how == 2)
             {
-                if (mine != 1 && (theirs == 1 || !DescribedAs(theirs, mine))) return false;
+                if (mine != 0 && (theirs == 0 || !DescribedAs(theirs, mine))) return false;
             }
             else
             {
@@ -6013,23 +6088,23 @@ public static partial class Runtime
     /// the copy takes its own as an assignment of the struct would. The list
     /// is after the reference map: how many, then each field's offset, the
     /// struct's size, and the function that copies one holding structs of its
-    /// own (0 where its bytes are all of it). The copy is the caller's to
+    /// own (0 where its bytes are all of it). 32-bit words (Meta), the copier
+    /// a code field from the map's start. The copy is the caller's to
     /// mark: the runtime's own stores mark no card.
     public static void CopyValueBlocks(object made)
     {
         nuint at = Sys.ObjectAddress(made);
-        const int w = WordSize.Bytes;
-        nuint desc = Sys.ReadAddress(at) - Gc.DescWords * w;
-        nuint map = Sys.ReadAddress(desc + Gc.DescRefMapWord * w);
-        nuint list = map + (1 + (Sys.ReadAddress(map) + 31) / 32) * w;
-        nuint count = Sys.ReadAddress(list);
+        nuint desc = Meta.StartOf(Sys.ReadAddress(at));
+        nuint map = Meta.HeadRef(desc, Meta.RefMapWord);
+        nuint list = (1 + ((nuint)Sys.Read32(map) + 31) / 32) * 4;
+        nuint count = (nuint)Sys.Read32(map + list);
         for (nuint k = 0; k < count; k++)
         {
-            nuint entry = list + (1 + 3 * k) * w;
-            nuint field = at + Sys.ReadAddress(entry);
+            nuint entry = list + (1 + 3 * k) * 4;
+            nuint field = at + (nuint)Sys.Read32(map + entry);
             nuint shared = Sys.ReadAddress(field);
             if (shared == 0) continue;
-            nuint copier = Sys.ReadAddress(entry + 2 * w);
+            nuint copier = Meta.Ref(map, entry + 8);
             nuint own;
             if (copier != 0)
             {
@@ -6037,7 +6112,7 @@ public static partial class Runtime
             }
             else
             {
-                nuint size = Sys.ReadAddress(entry + w);
+                nuint size = (nuint)Sys.Read32(map + entry + 4);
                 own = Alloc(size);
                 Sys.MemoryCopy(own, shared, size);
             }

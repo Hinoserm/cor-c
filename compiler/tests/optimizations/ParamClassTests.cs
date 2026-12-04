@@ -20,7 +20,7 @@ internal static class ParamClassTests
 
     static readonly int Word = IrTypes.Word.Bytes();
 
-    // The parameter's descriptor word, as the object's first word names it (DescriptorBytes in).
+    // The parameter's descriptor word, as the object's first word names it: its anchor (DescriptorLayout).
     static VReg Descriptor(Block at, Function f, VReg p)
     {
         VReg d = f.NewReg(IrTypes.Word);
@@ -38,9 +38,10 @@ internal static class ParamClassTests
         f.ParamInterfaces = new() { [p] = new HashSet<string>(StringComparer.Ordinal) { "i_ICollection" } };
         Block pre = f.NewBlock("pre"), loop = f.NewBlock("loop"), more = f.NewBlock("more"), advance = f.NewBlock("advance"),
             yes = f.NewBlock("yes"), no = f.NewBlock("no");
-        VReg descriptor = Descriptor(pre, f, p), list = f.NewReg(IrTypes.Word), cursor = f.NewReg(IrTypes.Word);
-        pre.Instrs.Add(new Instr { Op = Opcode.Load, Dest = list, Operands = { RegOperand.Of(descriptor) },
-            Offset = Lowering.DescriptorInterfacesWord * Word - Target.Current.DescriptorBytes, Size = Word });
+        VReg descriptor = Descriptor(pre, f, p), cursor = f.NewReg(IrTypes.Word);
+        // Its interface list: header word 4, a metadata reference from the anchor, null for none.
+        VReg list = new Builder(f, pre).LoadRef(RegOperand.Of(descriptor), DescriptorLayout.HeaderWordAt(Lowering.DescriptorInterfacesWord), 0,
+            DescriptorLayout.FieldKind.Same, nullable: true, tagged: false);
         pre.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = cursor, Operands = { RegOperand.Of(list) } });
         new Builder(f, pre).Jump(loop);
         VReg entry = f.NewReg(IrTypes.Word), hit = f.NewReg(IrType.I32);
@@ -93,7 +94,7 @@ internal static class ParamClassTests
         Block entry = f.NewBlock("entry");
         VReg descriptor = Descriptor(entry, f, p), depth = f.NewReg(IrType.I32), deepEnough = f.NewReg(IrType.I32), deeper = f.NewReg(IrType.I32);
         entry.Instrs.Add(new Instr { Op = Opcode.Load, Dest = depth, Operands = { RegOperand.Of(descriptor) },
-            Offset = Lowering.DescriptorDepthWord * Word - Target.Current.DescriptorBytes, Size = 4 });
+            Offset = DescriptorLayout.HeaderWordAt(Lowering.DescriptorDepthWord), Size = 4 });
         entry.Instrs.Add(new Instr { Op = Opcode.GeS, Dest = deepEnough, Operands = { RegOperand.Of(depth), new ImmOperand(1, IrType.I32) } });
         entry.Instrs.Add(new Instr { Op = Opcode.GeS, Dest = deeper, Operands = { RegOperand.Of(depth), new ImmOperand(2, IrType.I32) } });
         Builder b = new(f, entry);

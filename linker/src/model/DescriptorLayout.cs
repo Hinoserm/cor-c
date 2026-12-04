@@ -68,8 +68,8 @@ public static class DescriptorLayout
     /// <summary>
     /// WORD 5, THE MARK: a constant every descriptor holds, by which the
     /// collector, the census and the optimizers tell a descriptor from any
-    /// other memory, as the self word did when it held the descriptor's own
-    /// address (a relocation in every descriptor). "CDS1" read
+    /// other memory -- with no relocation, as a word holding the
+    /// descriptor's own address would need in every image that moves. "CDS1" read
     /// little-endian: odd, so never a direct reference, no small integer, and
     /// its version: a change of this layout makes it "CDS2".
     /// </summary>

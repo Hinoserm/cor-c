@@ -314,7 +314,6 @@ public sealed class Devirtualize : IModulePass
         }
     }
 
-    /// <summary>The first relocation of an item at this offset, or -1: a loop, where a closure over the offset was made for every load from a descriptor.</summary>
     /// <summary>
     /// A class of another unit as this one knows it (Lowering.ShadowDescriptor):
     /// no name, only some of its methods; a slot it leaves empty says nothing.
@@ -322,6 +321,7 @@ public sealed class Devirtualize : IModulePass
     private static bool Shadowed(string name, DataItem item)
         => name.StartsWith("t_", StringComparison.Ordinal) && !item.Relocs.Any(rel => rel.Offset == DescriptorLayout.HeaderWordOffset(DescriptorLayout.Name));
 
+    /// <summary>The first relocation of an item at this offset, or -1: a loop, where a closure over the offset was made for every load from a descriptor.</summary>
     private static int RelocIndex(DataItem item, long at)
     {
         for (int k = 0; k < item.Relocs.Count; k++)
@@ -822,8 +822,27 @@ public sealed class Devirtualize : IModulePass
             {
                 if (pre.Terminator is not { Op: Opcode.Branch, Operands: [RegOperand { Reg: var list }] } branch) continue;
                 if (Read(RegOperand.Of(list), 0) is not { Kind: Kind.Interfaces } of || !faces.TryGetValue(of.Param, out HashSet<string>? listed)) continue;
+                // THIS SCAN'S OWN VALUES: what is computed from its list --
+                // the cursor, each entry read and decoded (Lowering's counted
+                // scan, DecodeRef). The compare it ends in tests one of them
+                // against the interface wanted; any other compare is not its.
+                HashSet<VReg> fromList = new() { list };
+                for (bool grew = true; grew;)
+                {
+                    grew = false;
+                    foreach (Block b in f.Blocks)
+                        foreach (Instr i in b.Instrs)
+                            if (i.Dest is { } d && !fromList.Contains(d) && i.Op is Opcode.Copy or Opcode.Add or Opcode.Sub or Opcode.Load or Opcode.Phi or Opcode.SExt32 or Opcode.ZExt32 or Opcode.Trunc64
+                                && i.Operands.Any(o => o is RegOperand { Reg: var r } && fromList.Contains(r)))
+                            {
+                                fromList.Add(d);
+                                grew = true;
+                            }
+                }
                 // The compare with the interface wanted, a few blocks on: past
-                // the count, the loop's test, the entry's decode.
+                // the count, the loop's test, the entry's decode -- never past
+                // another scan's start (a block that branches on an interface
+                // list), whose compare is that scan's.
                 (Block Yes, SymOperand Wanted)? found = null;
                 HashSet<Block> seen = new(ReferenceEqualityComparer.Instance);
                 Queue<(Block Block, int Hops)> work = new();
@@ -832,10 +851,13 @@ public sealed class Devirtualize : IModulePass
                 {
                     (Block at, int hops) = work.Dequeue();
                     if (hops > 6 || !seen.Add(at)) continue;
+                    if (!ReferenceEquals(at, pre) && at.Terminator is { Op: Opcode.Branch, Operands: [RegOperand { Reg: var other }] }
+                        && Read(RegOperand.Of(other), 0) is { Kind: Kind.Interfaces }) continue;
                     for (int n = 0; n + 1 < at.Instrs.Count; n++)
                         if (at.Instrs[n] is { Op: Opcode.Eq, Operands: [var left, var right], Dest: { } hit }
                             && at.Instrs[n + 1] is { Op: Opcode.Branch, Targets: [Block yes, _], Operands: [RegOperand { Reg: var taken }] } && ReferenceEquals(taken, hit)
-                            && (Symbol(right, 0) ?? Symbol(left, 0)) is { Offset: 0 } wanted)
+                            && (Symbol(right, 0) is { Offset: 0 } r0 && left is RegOperand { Reg: var lv } && fromList.Contains(lv) ? r0
+                                : Symbol(left, 0) is { Offset: 0 } l0 && right is RegOperand { Reg: var rv } && fromList.Contains(rv) ? l0 : null) is { } wanted)
                         {
                             found = (yes, wanted);
                             break;

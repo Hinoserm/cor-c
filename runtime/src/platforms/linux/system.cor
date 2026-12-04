@@ -382,6 +382,11 @@ public static class Platform
     /// As Map: Linux unmaps any page range of a mapping, so how it comes back is no word of its.
     public static nuint MapPieces(nuint bytes, nuint piece) { return Map(bytes); }
 
+    /// Memory within reach of the image's code (Meta, Gc.RevokedVtable): Map's,
+    /// which the caller checks is near enough. (Nothing in user space revokes:
+    /// only a kernel unloads a module.)
+    public static nuint MapNearCode(nuint bytes) { return Map(bytes); }
+
     public static nuint Map(nuint bytes)
     {
         // PROT_READ | PROT_WRITE = 3; MAP_PRIVATE | MAP_ANONYMOUS = 0x22;

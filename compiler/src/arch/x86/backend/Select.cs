@@ -3984,8 +3984,12 @@ internal sealed partial class Selector
         MMem at = Address(i.Operands[0], i.Offset);
         if (X86Mode.Long) EmitW(MOp.Movsx, 4, r, at);
         else MovW(r, at, 4);
-        MBlock? indirect = i.RefTagged ? Aside() : null;
-        MBlock? done = i.RefNullable || i.RefTagged ? _m.NewBlock($"{_cur.Name}.{_splits++}", indirect ?? _cur) : null;
+        // THE HOT PATH FALLS THROUGH: `done` right after this block (the jump
+        // to it the encoder drops), the read through a slot out of line at
+        // the function's end -- a not-taken test and branch on the direct
+        // path, as the design counts it (4.2), no taken jump over a cold block.
+        MBlock? done = i.RefNullable || i.RefTagged ? _m.NewBlock($"{_cur.Name}.{_splits++}", _cur) : null;
+        MBlock? indirect = i.RefTagged ? _m.NewBlock($"{_cur.Name}.{_splits++}") : null;
         if (i.RefNullable)
         {
             EmitW(MOp.Test, word, r, r);
@@ -4888,7 +4892,9 @@ internal sealed partial class Selector
         {
             // A RELATIVE TABLE (MInstr.RelativeTable): its address, its
             // entry (a 32-bit distance, widened), the two added, a jump.
-            string named = $"{_f.Name}$table{_tables++}";
+            // Named as the object's own (X86Backend.RelativeTablePrefix): Pic
+            // reaches it from the GOT pointer (GOTOFF), never through a slot.
+            string named = $"{X86Backend.RelativeTablePrefix}{_f.Name}${_tables++}";
             MReg tableAt = Temp(), target = Temp();
             Emit(MOp.Lea, tableAt, X86Mode.Long ? MMem.Rip(named, 0) : SymbolMem(named, 0));
             MMem entry = new(tableAt, 0) { Index = idx, Scale = 4 };

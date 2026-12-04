@@ -23,10 +23,16 @@ also supported as a distinct metadata kind. Repeated registration is idempotent.
 still supplies the current compilation unit's table for low-level inspection.
 
 The tables' own layouts live in the linker's object model, shared by the code
-generator and the link: `FrameTableFormat` (`'CFR5'` per object, `'CFR6'` once
+generator and the link: `FrameTableFormat` (`'CFR7'` per object, `'CFR8'` once
 the link has moved its names and shared line programs into the image's
-`__corsac_frame_pool`, `'CFP2'`) and `StackMapTable` (`'CSM1'` version 0,
-varint call sites with checkpoints for a logarithmic lookup). The runtime's
+`__corsac_frame_pool`, `'CFP2'`) and `StackMapTable` (`'CSM2'` version 0 on
+i386, 1 elsewhere, varint call sites with checkpoints for a logarithmic
+lookup). Every address field among them -- a table's code base, its pool, the
+directory's records (`'CMDR'` version 1) -- is a metadata reference
+(`DescriptorLayout`): the signed distance from the table's start, the same on
+both targets, so the tables lie in read-only metadata sections
+(`.rodata.corsac.meta.frames`, `.stackmaps`, `.units`) and no loader writes
+them. The runtime's
 readers (`Runtime.LookupIn` and `Runtime.LineIn`, `Gc.MapSite`) are the third
 copy and change with them; they accept only these magics.
 
@@ -38,7 +44,7 @@ other step, an escape for the rest; pairs that do not change the line are
 dropped. A function's own program takes its first line from the entry as a
 delta from the previous one's. A program that several functions carry -- a
 generic body compiled into many units, a one-line accessor -- is stored once,
-most used first, and referred to by offset: within a table in `'CFR5'`, across
+most used first, and referred to by offset: within a table in `'CFR7'`, across
 the whole image in the pool after the link. Only the matched entry's program
 is decoded, only up to the address, and only when the caller wants a line;
 nothing is allocated. Modelled on the compiler's own native image, the line
@@ -46,13 +52,16 @@ programs shrink from about 506 KB to about 249 KB and the tables from about
 787 KB to about 425 KB, with about 18 KB of shared programs added to the pool.
 
 Stack lookup searches each unit and decodes the line from the matching table's
-own programs or its shared ones (the table's for `'CFR5'`, its pool's for
-`'CFR6'`). It must never interpret another unit's line offset relative to the
+own programs or its shared ones (the table's for `'CFR7'`, its pool's for
+`'CFR8'`). It must never interpret another unit's line offset relative to the
 runtime's own table. The directory makes stack maps discoverable
 but does not by itself implement a precise collector or reflection metadata.
 
 The compiler passes `Runtime.Capture` the throwing function's frame pointer and
-an immutable source-site string. Walking that frame alone would start at its
+the source site's name blob (`Lowering.InternNameBytes`: a byte count and
+UTF-8 with name tokens, read-only metadata of the throwing image), spelt out
+only when the trace is read; the collector's cut of a module's range clears an
+exception's site address into it, as it clears references. Walking that frame alone would start at its
 caller and omit the throw site. The explicit source site preserves the leaf
 through inlining without requiring an extra machine frame. Caller return
 addresses are looked up one byte before the return location, so a call at a

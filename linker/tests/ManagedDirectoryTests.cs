@@ -64,8 +64,9 @@ public static class ManagedDirectoryTests
         for (int i = 0; i < 2; i++)
         {
             int record = directory + 16 + i * 16;
-            uint address = Word(flat.Bytes, record);
-            Check(Word(flat.Bytes, checked((int)(address - flat.Base))) == 0x4d524643, "Directory points outside unit frame table");
+            // Version 1: the table's distance from the directory's start.
+            int table = directory + (int)Word(flat.Bytes, record);
+            Check(Word(flat.Bytes, table) == 0x4d524643, "Directory points outside unit frame table");
             Check(Word(flat.Bytes, record + 4) == 20 && Word(flat.Bytes, record + 8) == 0 && Word(flat.Bytes, record + 12) == 0, "Directory bounds/absent stack maps");
         }
         Check(flat.Bytes.SequenceEqual(Linker.LinkFlat(inputs, "_start", 0x10000).Bytes), "Repeated linking mutates inputs");

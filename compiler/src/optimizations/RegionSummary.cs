@@ -583,7 +583,8 @@ public static class RegionSummary
                     foreach (Operand o in w.Operands) if (o is RegOperand { Reg: var from } && MethodRead(from, depth + 1)) MethodSlots(from, depth + 1);
                     continue;
                 }
-                if (w.Op == Opcode.Load && w.Offset >= 0 && w.Operands[0] is RegOperand { Reg: var table } && Table(table, depth + 1))
+                // A slot's read (IrInfo.IsSlotRead: a relative slot's LoadRef, or an absolute slot's word).
+                if (IrInfo.IsSlotRead(w) && w.Offset >= 0 && w.Operands[0] is RegOperand { Reg: var table } && Table(table, depth + 1))
                     _blindSlots.Add(ExactTable(table, depth + 1) ? w.Offset : RegionConstraint.Any);
             }
         }
@@ -629,7 +630,7 @@ public static class RegionSummary
                     foreach (Operand o in w.Operands) if (o is RegOperand { Reg: var from } && MethodRead(from, depth + 1)) return true;
                     continue;
                 }
-                if (w.Op == Opcode.Load && w.Offset >= 0 && w.Operands[0] is RegOperand { Reg: var table } && Table(table, depth + 1)) return true;
+                if (IrInfo.IsSlotRead(w) && w.Offset >= 0 && w.Operands[0] is RegOperand { Reg: var table } && Table(table, depth + 1)) return true;
             }
             return false;
         }

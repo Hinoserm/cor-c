@@ -250,6 +250,8 @@ public sealed class X86Backend : IBackend
     /// name of it the code's relocations hold.
     /// </summary>
     public const string FloatPoolPrefix = "__corsac_fpool";
+    /// <summary>A relative jump table's name (MInstr.RelativeTable): the object's own, local, never interposed.</summary>
+    public const string RelativeTablePrefix = ".Lrt$";
 
     public static string FloatPoolName(long bits, int width)
         => width == 4 ? $"{FloatPoolPrefix}4_{(uint)bits:x8}" : $"{FloatPoolPrefix}8_{(ulong)bits:x16}";
@@ -334,7 +336,8 @@ public sealed class X86Backend : IBackend
                 }
             }
         }
-        bool IsPrivate(string name) => privateNames.Contains(name) || name.StartsWith(FloatPoolPrefix, StringComparison.Ordinal);
+        bool IsPrivate(string name) => privateNames.Contains(name) || name.StartsWith(FloatPoolPrefix, StringComparison.Ordinal)
+            || name.StartsWith(RelativeTablePrefix, StringComparison.Ordinal);
 
         // A name this object defines, exported or not. A call to one is a
         // direct relative call even in a shared object, because the linker

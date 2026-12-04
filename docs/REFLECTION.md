@@ -124,8 +124,11 @@ A program may also say `--reflection=public|all|none` to override `auto`.
 
 ### Descriptor
 
-Word 10 (`DescReflect`) of the 12-word descriptor (48 bytes on x86-32, 96 on x86-64 --
-words 10 and 11 are unused today) holds the address of the type's table, or zero. The
+A header word of the descriptor (`DescriptorLayout`: twelve 32-bit words after an
+eight-entry inline display, 80 bytes before the vtable on both targets) holds a relative
+reference to the type's table, or zero; words 10 and 11 are taken now (an element, a type
+context, an enum's record; the owned-field and variance maps), so the table's word is a
+thirteenth when this is built, a layout change ('CDS2'). The
 flags word (6) gains the type's kind and modifiers, which tier 0 needs and which cost
 nothing because the word exists:
 

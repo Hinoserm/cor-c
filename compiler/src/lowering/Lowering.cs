@@ -1147,6 +1147,30 @@ public sealed partial class Lowering
     private readonly Dictionary<string, string> _utf8Data = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// A <c>"text"u8</c> literal typed ReadOnlySpan&lt;byte&gt;: a HEADERLESS
+    /// BLOB, read-only, its byte count (32 bits) and then its bytes and a zero
+    /// byte past them (C#'s u8 literal is followed by one, for a pointer
+    /// handed to native code), once for each distinct literal. The span is
+    /// its pointer form over the bytes (EmitNew), so it is no object: nothing
+    /// a loader writes, in an image that moves.
+    /// </summary>
+    private string Utf8Blob(byte[] text)
+    {
+        string key = "b" + System.Convert.ToHexString(text);
+        if (_utf8Data.TryGetValue(key, out string? known)) return known;
+        byte[] block = new byte[(Utf8BlobBytesAt + text.Length + 1 + 3) / 4 * 4];
+        Put32(block, 0, text.Length);
+        Array.Copy(text, 0, block, Utf8BlobBytesAt, text.Length);
+        string sym = "u8b_" + System.Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(text))[..16] + "_" + _utf8Data.Count;
+        _m.Data.Add(new DataItem(sym, block) { Align = 4, Exported = false, NoReferences = true, ReadOnly = true });
+        _utf8Data[key] = sym;
+        return sym;
+    }
+
+    /// <summary>Where a u8 blob's bytes start, past its count.</summary>
+    private const int Utf8BlobBytesAt = 4;
+
+    /// <summary>
     /// A <c>"text"u8</c> literal's bytes as a byte array object in the data
     /// section, laid down as StaticArrayData lays one down, once for each
     /// distinct literal: the ReadOnlySpan the literal is reads it in place.
@@ -3660,7 +3684,8 @@ public sealed partial class Lowering
         WriteDisplay(item, chain.Select(ClassDescriptor).ToList(), TypeKey(t));
 
         // The interfaces: every one the class or an ancestor implements,
-        // sorted by symbol name so lookups are deterministic, zero-terminated.
+        // sorted by symbol name so lookups are deterministic, a counted list
+        // (WriteInterfaces).
         {
             List<TypeSymbol> faces = new();
             foreach (TypeSymbol s in chain)

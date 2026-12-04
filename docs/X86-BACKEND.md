@@ -157,28 +157,39 @@ Fields follow, each naturally aligned to its size (8-byte fields to 8). A
 it is heap-allocated like a class. That is how the binder already treats it,
 and the backend does not change it.
 
-**Type descriptor, 48 bytes, immediately before the vtable.** An object
-reaches its descriptor by subtracting 48 from its vtable pointer.
+**Type descriptor: an 80-byte head, then the vtable, on both targets**
+(`DescriptorLayout` in the linker's object model;
+`~/projects/corc-relative-references-design.md` is the design). An
+object's word 0 holds the descriptor's ANCHOR, its start plus 80, where
+the vtable begins; the descriptor's symbol and its identity (what a
+display, an interface list and `typeof` compare) are its start. Every word
+of the head is 32 bits, and every pointer among them is a RELATIVE
+REFERENCE: the signed distance from the record's anchor to its target (0
+null), or, for an identity field naming another image's descriptor, the
+distance to the loader's slot for it plus 1. No metadata word needs a
+loader's write, so the tables lie in `.rodata` in every image.
 
-| Offset | Field |
+| From the start | Field |
 |---|---|
-| 0 | address of the name string |
-| 4 | instance size in bytes |
-| 8 | depth in the class chain; -1 for an interface |
-| 12 | address of the ancestor display |
-| 16 | address of the sorted interface descriptor array |
-| 20 | this descriptor's own address |
-| 24 | flags: bit 0 array, bit 1 string |
-| 28 | payload offset, for arrays and strings |
-| 32 | address of the reference map, or zero: the collector's |
-| 36 | GC flags: bit 0, this sequence's elements are references |
-| 40, 44 | reserved, zero |
+| 0-31 | the inline display: entry *d* (an identity field) the class at depth *d*, the class itself among them, for depth below 8 |
+| 32 | word 0: the name blob (a 32-bit byte count, then UTF-8 with name tokens) |
+| 36 | word 1: instance size in bytes (an array's element stride) |
+| 40 | word 2: depth in the class chain; negative for an interface or an array |
+| 44 | word 3: the deep display (a count, then the entries from depth 8), or null |
+| 48 | word 4: the interface list (a count, then identity fields), or null |
+| 52 | word 5: the mark, `'CDS1'` (0x31534443), by which a descriptor is told from any other memory |
+| 56 | word 6: flags: bit 0 array, bit 1 string, and the rest Lowering's |
+| 60 | word 7: payload offset, for arrays and strings |
+| 64 | word 8: the reference map, or null (an interface's: its identity record) |
+| 68 | word 9: GC flags: bit 0 an array's elements are references, bit 2 structs held by pointer |
+| 72 | word 10: an array's element, a Nullable's T, an enum box's record, a class's type context |
+| 76 | word 11: the owned-field map (an interface's: its variance record) |
+| 80 | the anchor: slot 0 of the vtable |
 
-It was 32 bytes and the first eight fields are where they were: the two
-the collector needs were APPENDED, so an image built before them and one
-built after disagree about the size of the descriptor and about nothing
-else. The reserved pair is there so the next one costs no layout change
-either.
+A SLOT is a relative reference to its function, 4 bytes, decoded by an add
+(`mov t,[vt+4k]; add t,vt; call t`); with `--absolute-slots` it is the
+function's address, a machine word, as before. A whole world of images is
+one or the other (the `.corsac.abi` contract's flag), never mixed.
 
 **Reference map.** One per class, out of line, shared by nothing, and
 absent -- the slot is null -- when the type holds no references at all,
@@ -186,10 +197,10 @@ which is the common case for a struct of numbers:
 
 | Offset | Field |
 |---|---|
-| 0 | how many words of the instance the map covers |
-| 4.. | the bits, 32 per word, least significant first |
+| 0 | how many words of the instance the map covers (32 bits) |
+| 4.. | the bits, 32 per 32-bit unit, least significant first |
 
-Bit *i* stands for the word at byte offset 4*i* FROM THE START OF THE
+Bit *i* stands for the machine word at byte offset *w·i* FROM THE START OF THE
 OBJECT, header included; the header bits are always clear. A map covers
 the whole instance, base classes' fields and all, because the collector
 holds an object and must not walk a class chain to find the pointers in
@@ -396,7 +407,7 @@ buckets, the chains, with the ELF hash function. A library has a GNU hash
 beside it (`DT_GNU_HASH`), which a loader may use instead.
 
 **Relocations.** `REL` only -- eight bytes, `r_offset` and `r_info`, the
-addend implicit in the word being relocated. Exactly four types appear:
+addend implicit in the word being relocated. These types appear:
 
 | Type | Number | Where | What the loader does |
 |---|---|---|---|
@@ -404,12 +415,23 @@ addend implicit in the word being relocated. Exactly four types appear:
 | `R_386_32` | 1 | an executable's `.data` | add the symbol's address to the word |
 | `R_386_GLOB_DAT` | 6 | `.got` | write the symbol's address into the slot |
 | `R_386_JMP_SLOT` | 7 | `.got`, behind `DT_JMPREL` | the same, for a PLT entry |
+| `R_386_PC32` | 2 | a library's metadata | add the symbol's address less the word's own: a metadata code field (a vtable slot) naming a function another image defines |
 
-**`R_386_COPY` never appears, and neither does `R_386_PC32`.** No copy
+**No metadata word is relocated otherwise** (`DescriptorLayout`): a
+descriptor, a table and a slot hold relative references, written at the
+link; an identity field another image defines names the GOT slot of its
+descriptor, plus 1, and the reader goes through it. Only a code field
+naming an imported function in a library is the loader's, as an
+`R_386_PC32` -- an i386 PLT entry in a library wants the caller's EBX,
+which a dispatch never sets -- while an executable points it at its own PLT
+entry, and the module binder (`Bind`) writes it in a kernel module.
+
+**`R_386_COPY` never appears, nor `R_386_PC32` outside metadata.** No copy
 relocation, because a type descriptor's identity IS its address and a
 duplicate in the executable's `.bss` would make `x is Stream` compare two
-addresses of one type. Nothing PC-relative survives to a program or a
-library: every relative call is resolved when the image is linked. (A kernel
+addresses of one type. No PC-relative CODE relocation survives to a
+program or a library: every relative call is resolved when the image is
+linked. (A kernel
 module linked `--relocated-text` is the exception: its kernel's binder fixes
 an `R_386_PC32` -- `R_X86_64_PC32` on x86-64 -- in its text for each kernel
 name it reaches, `Linker.LinkModule`.)
@@ -1264,7 +1286,7 @@ mangled name and arity; the library provides them.
 
 
 **The stack map table, as emitted today.** Its own section,
-`.corsac.stackmaps`, read-only data bracketed by the object-local symbols
+`.rodata.corsac.meta.stackmaps` (a metadata section, `DescriptorLayout`), read-only data bracketed by the object-local symbols
 `__corsac_stackmaps` and `__corsac_stackmaps_end`. Each object owns one complete
 table, including its own relative bitmap offsets; call sites whose frames hold
 the same slots share one bitmap, so an offset may be named by many entries (a
@@ -1282,10 +1304,11 @@ the code generator and by the link when it cuts duplicate bodies, and read
 by the collector (`Gc.MapSite`). All little-endian, offsets from the table:
 
     header, 36 bytes
-      +0   magic 'CSM1' (0x314d5343)        +4   version, 0
+      +0   magic 'CSM2' (0x324d5343)        +4   version, 0
       +8   function count                   +12  call-site count
-      +16  the BASE: the address of the first function in this object
-           that has a call site -- the table's one relocation
+      +16  the BASE: the first function in this object that has a call
+           site, as its distance from the table's start -- the table's one
+           relocation, a metadata reference (no loader's write)
       +20  checkpoint count                 +24  the span: code bytes from
                                                  the base the table covers
       +28  the stream's offset              +32  the bitmap pool's offset
@@ -1532,7 +1555,7 @@ All little-endian, all offsets from the symbol:
 
 | part | contents |
 | --- | --- |
-| header | `u32` magic `'CFR5'`, `u32` count, `u32` base (relocated), `u32` strings, `u32` own line programs, `u32` shared line programs |
+| header | `u32` magic `'CFR7'`, `u32` count, `i32` base (the first function's distance from the table's start, a metadata reference), `u32` strings, `u32` own line programs, `u32` shared line programs |
 | an entry | a lead byte (bits 0-2 start less the previous entry's end, 7 meaning an sleb of it follows; bit 3 the file changed; bits 4-5 line program none/own/shared; bits 6-7 the size's low bits), then uleb size >> 2, sleb name less the previous name, uleb file if it changed, and for an own program uleb its length and sleb its first line less the previous own program's, for a shared one uleb where it lies among the shared programs |
 | own line programs | in entry order: uleb first offset, then ops |
 | shared line programs | most used first: uleb length, sleb first line, uleb first offset, then ops |
@@ -1545,8 +1568,8 @@ cover A up to 506 and L from -24 to 24; 255 is a uleb A and an sleb L.
 Nearly four ops in ten take one byte and all but a few of the rest two. A pair that does not change the line is
 dropped, and a program more than one function carries is stored once.
 
-At the link every table becomes `'CFR6'`: the word at +12 is the address
-of the image's one name pool, `__corsac_frame_pool`, and a name or file is
+At the link every table becomes `'CFR8'`: the word at +12 is the
+distance from the table's start to the image's one name pool, `__corsac_frame_pool`, and a name or file is
 the offset of a name there. The pool (`'CFP2'`, its token count, the
 names' offset, a word per token for where it starts and one for where the
 last ends, the tokens' bytes, then the names) spells each name as a
@@ -1555,7 +1578,7 @@ ULEB128 count of tokens and their indices: a token is a run of separators
 generic names repeat in tokens far more than whole, so most of a name is
 one-byte indices of words stored once. After the names the pool holds
 the line programs the image's tables share -- the same generic body in
-forty units is one program -- and each `'CFR6'` table's +20 is where they
+forty units is one program -- and each `'CFR8'` table's +20 is where they
 start in the pool.
 
 `Sys.FrameTable()` is the address of the table and `Sys.FramePointer()`

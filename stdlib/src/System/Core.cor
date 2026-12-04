@@ -274,12 +274,13 @@ public static partial class String {
     }
 
     // A DESCRIPTOR'S NAME SPELT OUT (Lowering.InternNameBytes). The image keeps
-    // a name as bytes, UTF-8, with bytes no name holds standing for what
-    // names say most (NameToken) -- a GUI module's names were 400 KB of
+    // a name as a NAME BLOB, read-only metadata at `name`: its byte count
+    // (32 bits), then the bytes, UTF-8, with bytes no name holds standing for
+    // what names say most (NameToken) -- a GUI module's names were 400 KB of
     // UTF-16 -- and the full name .NET gives is made the first time it is
     // asked for and kept, one string a name, so that asking again is the
-    // same object. A name that is a string (the runtime's own descriptors,
-    // Gc.RevokedVtable) is its own full name.
+    // same object. The runtime's own descriptors (Gc.RevokedVtable) name
+    // themselves by a blob too.
     //
     // KEPT BY WHAT IT SAYS, NOT WHERE IT IS: a hash of its bytes, and a hit
     // checked against them (NameSpells). Kept as the object, every name read
@@ -291,9 +292,8 @@ public static partial class String {
     // went to the collector: across units, every LINQ walk's iterator (1211
     // with List<T> the non-generic IList). Nothing of a module's is kept, so
     // a module gone leaves nothing behind.
-    public static string TypeFullName(object compact) {
-        if (compact is string text) { return text; }
-        byte[] name = (byte[])compact;
+    public static string TypeFullName(nuint name) {
+        if (name == 0) { return ""; }
         long at = NameHash(name);
         nuint gate = EnterFullNames();
         try {
@@ -329,21 +329,27 @@ public static partial class String {
         return gate;
     }
 
+    // A name blob's byte count, and its byte `i` (Lowering.InternNameBytes).
+    static int NameLength(nuint name) { return (int)Sys.Read32(name); }
+    static int NameByte(nuint name, int i) { return (int)Sys.Read8(name + 4 + (nuint)i); }
+
     // A name's bytes, hashed (FNV-1a, 64 bits); never 0, which marks a free slot.
-    static long NameHash(byte[] name) {
+    static long NameHash(nuint name) {
         ulong h = 14695981039346656037;
-        for (int i = 0; i < name.Length; i++) { h = (h ^ name[i]) * 1099511628211; }
+        int length = NameLength(name);
+        for (int i = 0; i < length; i++) { h = (h ^ (ulong)NameByte(name, i)) * 1099511628211; }
         return h == 0 ? 1 : unchecked((long)h);
     }
 
     static int NameSlot(long hash, int mask) { return (int)(hash ^ (hash >> 29)) & mask; }
 
     // Whether `full` is what `name` spells (NameText$), read without making it.
-    static bool NameSpells(byte[] name, string full) {
+    static bool NameSpells(nuint name, string full) {
         int put = 0;
         int i = 0;
-        while (i < name.Length) {
-            int b = name[i];
+        int length = NameLength(name);
+        while (i < length) {
+            int b = NameByte(name, i);
             if (b >= 1 && b <= 8) {
                 string token = NameToken(b);
                 if (put + token.Length > full.Length) { return false; }
@@ -358,7 +364,7 @@ public static partial class String {
             }
             int more = (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : 3;
             int code = b & (more == 1 ? 0x1F : more == 2 ? 0x0F : 0x07);
-            for (int k = 1; k <= more; k++) { code = (code << 6) | (name[i + k] & 0x3F); }
+            for (int k = 1; k <= more; k++) { code = (code << 6) | (NameByte(name, i + k) & 0x3F); }
             i += more + 1;
             if (code >= 0x10000) {
                 code -= 0x10000;
@@ -399,20 +405,21 @@ public static partial class String {
         return ":line ";
     }
 
-    /// A name's bytes as text -- a descriptor's (TypeFullName) or a throw's
+    /// A name blob as text -- a descriptor's (TypeFullName) or a throw's
     /// site (Exception.Named): its tokens spelt out, the rest UTF-8.
-    public static string NameText$(byte[] name) {
+    public static string NameText$(nuint name) {
+        int bytes = NameLength(name);
         int length = 0;
-        for (int i = 0; i < name.Length; i++) {
-            int b = name[i];
+        for (int i = 0; i < bytes; i++) {
+            int b = NameByte(name, i);
             if (b >= 1 && b <= 8) { length += NameToken(b).Length; }
             else if (b < 0x80 || (b & 0xC0) == 0xC0) { length += (b & 0xF8) == 0xF0 ? 2 : 1; }
         }
         char[] chars = new char[length];
         int put = 0;
         int i2 = 0;
-        while (i2 < name.Length) {
-            int b = name[i2];
+        while (i2 < bytes) {
+            int b = NameByte(name, i2);
             if (b >= 1 && b <= 8) {
                 string token = NameToken(b);
                 for (int k = 0; k < token.Length; k++) { chars[put++] = token[k]; }
@@ -422,7 +429,7 @@ public static partial class String {
             if (b < 0x80) { chars[put++] = (char)b; i2++; continue; }
             int more = (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : 3;
             int code = b & (more == 1 ? 0x1F : more == 2 ? 0x0F : 0x07);
-            for (int k = 1; k <= more; k++) { code = (code << 6) | (name[i2 + k] & 0x3F); }
+            for (int k = 1; k <= more; k++) { code = (code << 6) | (NameByte(name, i2 + k) & 0x3F); }
             i2 += more + 1;
             if (code >= 0x10000) {
                 code -= 0x10000;
@@ -23430,7 +23437,7 @@ public class Exception
         {
             _trace = value;
             _site = null;
-            _siteBytes = null;
+            _siteName = 0;
             _frames = null;
         }
     }
@@ -23440,12 +23447,15 @@ public class Exception
     // trace, and naming it at every throw was a search of the image's
     // function table for each of up to 32 frames.
     string? _site;
-    // A throw's own site, as the image keeps it (Lowering.InternNameBytes):
-    // a field of its own, typed, as the site the runtime makes is a string
-    // (NullFault's) -- one field of both was an object's, which the
-    // lifetime rules could not say owns what it holds, and a program that
-    // throws needed a collector for it (1513).
-    byte[]? _siteBytes;
+    // A throw's own site, as the image keeps it: the address of its name
+    // blob (Lowering.InternNameBytes), read-only metadata of the throwing
+    // image -- a field of its own, as the site the runtime makes is a string
+    // (NullFault's). NO REFERENCE, so nothing the lifetime rules weigh (1513)
+    // and nothing the collector marks; but a module's metadata does not
+    // outlive the module, and the collector's cut of a module's range clears
+    // it as it clears references into the range (Gc.BlockReferencesInto, by
+    // the field Runtime.ExceptionSite$ was told of). Read once (Named).
+    nuint _siteName;
     nuint[]? _frames;
 
     bool _placed;
@@ -23470,14 +23480,14 @@ public class Exception
         if (_reserved) return;
         _trace = "";
         _site = site;
-        _siteBytes = null;
+        _siteName = 0;
         _frames = frames;
     }
 
     /// The same, the site as the image keeps it (Runtime.Capture). No site:
     /// a throw moved out of its function (Opt.ThrowOutline), whose callers'
     /// return addresses name its row -- the callers alone.
-    public void ThrownAt$(byte[]? site, nuint[] frames)
+    public void ThrownAt$(nuint site, nuint[] frames)
     {
         if (_placed)
         {
@@ -23485,10 +23495,20 @@ public class Exception
             return;
         }
         if (_reserved) return;
+        // THE FIELD THE COLLECTOR CUTS, told it once, before the first site
+        // is stored (Runtime.ExceptionSite$).
+        if (site != 0 && Runtime.ExceptionSiteAt == 0) NoteSiteField(this);
         _trace = "";
-        _site = site == null ? "" : null;
-        _siteBytes = site;
+        _site = site == 0 ? "" : null;
+        _siteName = site;
         _frames = frames;
+    }
+
+    /// Where an exception's site field lies, and Exception's descriptor, for
+    /// the collector's cut of a module's range (Gc.BlockReferencesInto).
+    static void NoteSiteField(Exception e)
+    {
+        Runtime.ExceptionSite$(typeof(Exception).Descriptor$, Sys.AddressOf(ref e._siteName) - Sys.ObjectAddress(e));
     }
 
     /// A trace given before the throw, which the throw then keeps: a null
@@ -23572,11 +23592,15 @@ public class Exception
     // and every exception thrown and caught was the collector's.
     string? Named()
     {
-        if ((_site != null || _siteBytes != null) && _frames != null)
+        // THE SITE READ ONCE: the collector's cut of a module going clears
+        // it (Gc.BlockReferencesInto), and a test and a spelling read apart
+        // could see the address and then 0.
+        nuint named = _siteName;
+        if ((_site != null || named != 0) && _frames != null)
         {
             string callers = Runtime.TraceOf(_frames);
-            // A throw's site is bytes, spelt out now (Lowering.InternNameBytes).
-            string site = _siteBytes != null ? String.NameText$(_siteBytes) : _site ?? "";
+            // A throw's site is a name blob, spelt out now (Lowering.InternNameBytes).
+            string site = named != 0 ? String.NameText$(named) : _site ?? "";
             // No site line (Reserve$, a fault with no function to name): the callers alone.
             if (site.Length == 0) return callers;
             return callers.Length == 0 ? String.Concat(site, "") : String.Concat(site, String.Concat("\n", callers));
@@ -23898,7 +23922,8 @@ public abstract class Enum : ValueType, IComparable, IFormattable, IConvertible
         return enumType.Descriptor$;
     }
 
-    private static void Members(Type enumType, out nuint desc, out string[] names, out long[] values, out bool flags, out nuint arrayDesc) {
+    // Its tables (Runtime.EnumRecord): read in place, copied where handed out.
+    private static void Members(Type enumType, out nuint desc, out nuint names, out nuint values, out bool flags, out nuint arrayDesc) {
         desc = EnumDescriptor(enumType);
         if (!Runtime.EnumRecord(desc, out names, out values, out flags, out arrayDesc)) {
             throw new ArgumentException("Type provided must be an Enum.", "enumType");
@@ -23942,17 +23967,16 @@ public abstract class Enum : ValueType, IComparable, IFormattable, IConvertible
 
     /// The enum's names, in the order of their values.
     public static string[] GetNames(Type enumType) {
-        Members(enumType, out _, out string[] names, out _, out _, out _);
-        string[] copy = new string[names.Length];
-        for (int i = 0; i < names.Length; i++) { copy[i] = names[i]; }
-        return copy;
+        Members(enumType, out _, out nuint table, out _, out _, out _);
+        return Runtime.EnumNamesArray(table);
     }
 
     /// Its values, as an array of the enum: Color[] for Color. (Its array's
     /// descriptor is in the record wherever this method is compiled:
     /// Lowering's SettleEnumArrays.)
     public static Array GetValues(Type enumType) {
-        Members(enumType, out _, out _, out long[] values, out _, out nuint arrayDesc);
+        Members(enumType, out _, out _, out nuint table, out _, out nuint arrayDesc);
+        long[] values = Runtime.EnumValuesArray(table);
         if (arrayDesc == 0) { throw new InvalidOperationException("Enum.GetValues: this image has no array of '" + String.TypeText(enumType.FullName) + "'."); }
         return (Array)Runtime.NewIntegerArray(arrayDesc, values);
     }
@@ -23973,16 +23997,15 @@ public abstract class Enum : ValueType, IComparable, IFormattable, IConvertible
 
     /// The member named by a value, or null for none.
     public static string? GetName(Type enumType, object value) {
-        Members(enumType, out _, out string[] names, out long[] values, out _, out _);
+        Members(enumType, out _, out nuint names, out nuint values, out _, out _);
         return Runtime.EnumLabel(names, values, Bits(enumType, value, "value"));
     }
 
     /// Whether a name, or a value, is one of the enum's members.
     public static bool IsDefined(Type enumType, object value) {
-        Members(enumType, out _, out string[] names, out long[] values, out _, out _);
+        Members(enumType, out _, out nuint names, out nuint values, out _, out _);
         if (value is string name) {
-            for (int i = 0; i < names.Length; i++) { if (names[i] == name) { return true; } }
-            return false;
+            return Runtime.EnumHasName(names, name);
         }
         return Runtime.EnumLabel(names, values, Exact(enumType, value, true)) != null;
     }
@@ -24008,14 +24031,14 @@ public abstract class Enum : ValueType, IComparable, IFormattable, IConvertible
     /// The value a name, names joined by commas, or a number is.
     public static object Parse(Type enumType, string value) { return Parse(enumType, value, false); }
     public static object Parse(Type enumType, string value, bool ignoreCase) {
-        Members(enumType, out nuint desc, out string[] names, out long[] values, out _, out _);
+        Members(enumType, out nuint desc, out nuint names, out nuint values, out _, out _);
         if (value == null) { throw new ArgumentNullException("value"); }
         return Runtime.NewIntegerBox(desc, Runtime.EnumParse(names, values, value, ignoreCase));
     }
 
     public static bool TryParse(Type enumType, string? value, out object? result) { return TryParse(enumType, value, false, out result); }
     public static bool TryParse(Type enumType, string? value, bool ignoreCase, out object? result) {
-        Members(enumType, out nuint desc, out string[] names, out long[] values, out _, out _);
+        Members(enumType, out nuint desc, out nuint names, out nuint values, out _, out _);
         result = null;
         if (value == null || !Runtime.EnumTryParse(names, values, value, ignoreCase, out long bits)) { return false; }
         result = Runtime.NewIntegerBox(desc, bits);

@@ -85,8 +85,8 @@ public sealed partial class Lowering
     private VReg ReadHeadRef(Builder e, VReg vt, int word, DataField field, bool nullable = true)
         => ReadRef(e, vt, AtAnchor(word), field, nullable);
 
-    /// <summary>The 32-bit integer header word `word` of the descriptor whose anchor is `vt` holds, as a 32-bit value.</summary>
-    private VReg ReadHeadInt(Builder e, VReg vt, int word) => e.Load(IrType.I32, vt, AtAnchor(word));
+    /// <summary>The 32-bit integer header word `word` of the descriptor whose anchor is `vt` holds, as a 32-bit value: read-only metadata, an immutable load.</summary>
+    private VReg ReadHeadInt(Builder e, VReg vt, int word) => e.Load(IrType.I32, vt, AtAnchor(word), 4, immutable: true);
 
     /// <summary>The same, widened to the machine's word (sign-extended).</summary>
     private VReg ReadHeadWord(Builder e, VReg vt, int word)
@@ -118,10 +118,10 @@ public sealed partial class Lowering
         return result;
     }
 
-    /// <summary>A table's leading count (an int32, DescriptorLayout), as the machine's word.</summary>
+    /// <summary>A table's leading count (an int32, DescriptorLayout), as the machine's word: read-only metadata, an immutable load.</summary>
     private VReg ReadTableCount(Builder e, VReg table)
     {
-        VReg v = e.Load(IrType.I32, table, 0);
+        VReg v = e.Load(IrType.I32, table, 0, 4, immutable: true);
         return _t.WordSize == 8 ? e.Unary(Opcode.SExt32, RegOperand.Of(v), IrType.I64) : v;
     }
 
@@ -132,9 +132,6 @@ public sealed partial class Lowering
         Put32(block, Head(DescriptorLayout.Mark), DescriptorLayout.MarkValue);
         return block;
     }
-
-    /// <summary>A descriptor item: metadata, with the descriptors, 8-aligned (so its anchor is).</summary>
-    private static DataItem DescriptorItem(string sym, byte[] block) => new(sym, block) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8 };
 
     /// <summary>A metadata table item (anchor its start), 4-aligned.</summary>
     private static DataItem TableItem(string sym, byte[] block) => new(sym, block) { ReadOnly = true, Metadata = true, Align = 4, Exported = false };
@@ -192,8 +189,4 @@ public sealed partial class Lowering
     private VReg ReadSlot(Builder e, VReg vt, long slot)
         => AbsoluteSlots ? e.Load(IrTypes.Word, vt, slot * _t.WordSize)
             : e.LoadRef(RegOperand.Of(vt), slot * DescriptorLayout.WordBytes, 0, DescriptorLayout.FieldKind.Code, nullable: false, tagged: false);
-
-    /// <summary>A descriptor's anchor from its start (a symbol's address), and back.</summary>
-    private VReg AnchorOf(Builder e, VReg start) => e.Binary(Opcode.Add, start, _t.DescriptorBytes);
-    private VReg StartOf(Builder e, VReg anchor) => e.Binary(Opcode.Sub, anchor, _t.DescriptorBytes);
 }

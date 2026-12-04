@@ -1870,19 +1870,19 @@ public sealed partial class Lowering
             // The display at a depth only run time knows: inline or deep, and
             // maybe another image's (DescriptorLayout), asked of the runtime
             // (Runtime.DisplayAt), which decodes it.
-            VReg depth = Numbered(_e, _e.Load(IrType.I32, obj, Head(DescDepth), 4, true));
+            VReg depth = Numbered(_e, _e.Load(IrType.I32, obj, Head(DescDepth), 4, immutable: true));
             VReg below = _f.NewReg(IrTypes.Word, "basedesc");
             Block read = _f.NewBlock("basedescread");
             Block done = _f.NewBlock("basedescend");
             _e.CopyTo(below, Imm(0, IrTypes.Word));
             _e.Branch(_e.Binary(Opcode.GtS, depth, 0), read, done);
             _e.SetBlock(read);
-            if (RuntimeMethod("DisplayAt", 2) is MethodSymbol displayAt)
-            {
-                Require(displayAt);
-                VReg index = _e.Binary(Opcode.Sub, depth, 1);
-                _e.CopyTo(below, R(_e.Call(CallLabel(displayAt), IrTypes.Word, R(AsParam(obj, displayAt.Params[0].Type)), R(AsParam(index, displayAt.Params[1].Type)))!));
-            }
+            // Never a silent null: Type.BaseType with no runtime to read the
+            // display is a compile that cannot be made, as DescribedAs is.
+            MethodSymbol displayAt = RuntimeMethod("DisplayAt", 2) ?? throw new InvalidOperationException("the runtime has no DisplayAt");
+            Require(displayAt);
+            VReg index = _e.Binary(Opcode.Sub, depth, 1);
+            _e.CopyTo(below, R(_e.Call(CallLabel(displayAt), IrTypes.Word, R(AsParam(obj, displayAt.Params[0].Type)), R(AsParam(index, displayAt.Params[1].Type)))!));
             _e.Jump(done);
             _e.SetBlock(done);
             return below;
@@ -2257,6 +2257,22 @@ public sealed partial class Lowering
         if (ctor is null && nw.Args.Count == 0)
         {
             ctor = ImplicitConstructor(sym);
+        }
+
+        // A "text"u8 LITERAL AS THE SPAN IT IS TYPED (Parser's Tok.Utf8Str:
+        // `new ReadOnlySpan<byte>(the bytes)`): the span's pointer form over a
+        // headerless blob (Utf8Blob), owner null, as .NET's own u8 literal is
+        // a span over the image's data -- no array object, so nothing a
+        // loader writes in an image that moves. A u8 array typed byte[] stays
+        // an object (Utf8Data): the program holds it as one.
+        if (ctor is not null && nw.Args is [NewExpr { Utf8Bytes: { } spanBytes }] && sym.Decl is { Template: "ReadOnlySpan" }
+            && sym.Methods.FirstOrDefault(c => c.IsCtor && !c.Static && c.Params.Count == 2 && c.Params[0].Type.IsPointer && c.Params[1].Type.Prim == Prim.I32) is MethodSymbol pointerForm)
+        {
+            VReg bytes = _e.Binary(Opcode.Add, _e.Address(Utf8Blob(spanBytes)), Utf8BlobBytesAt);
+            HintStruct(pointerForm, _b.TypeOf(nw));
+            CallDirect(pointerForm, IrType.Void, new List<Operand> { R(obj), R(bytes), Imm(spanBytes.Length, IrType.I32) });
+            EmitInitialiser(nw, obj);
+            return obj;
         }
 
         if (ctor is not null)
