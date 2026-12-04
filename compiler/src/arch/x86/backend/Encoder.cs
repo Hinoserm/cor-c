@@ -43,6 +43,8 @@ internal sealed partial class Encoder
 
     /// <summary>Jump tables this function needs in .rodata: the symbol to place them at, and their entries.</summary>
     public List<(string Symbol, List<MBlock> Targets)> Tables { get; } = new();
+    /// <summary>The relative tables' names encoded so far: each jumped through once (Select names it).</summary>
+    private readonly HashSet<string> _relativeTables = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Every call in the function just encoded, as the offset of the byte
@@ -955,7 +957,7 @@ internal sealed partial class Encoder
             case MOp.JmpTable when i.RelativeTable:
                 // jmp reg: the selector read the relative entry and added the table (MInstr.RelativeTable).
                 // Named once, at selection: a pass that copied the jump would define it twice.
-                if (Tables.Any(t => t.Item1 == i.TableSymbol)) throw new InvalidOperationException($"the jump table {i.TableSymbol} is jumped through twice");
+                if (!_relativeTables.Add(i.TableSymbol!)) throw new InvalidOperationException($"the jump table {i.TableSymbol} is jumped through twice");
                 Tables.Add((i.TableSymbol!, i.Table!));
                 B(0xFF);
                 ModRM(4, i.Operands[0]);

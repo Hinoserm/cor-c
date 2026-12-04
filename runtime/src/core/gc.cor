@@ -115,6 +115,10 @@ public static class Meta
     /// Where the header starts, past the start; header word k is 4k past it.
     public const int HeaderStart = 32;
     public const int InlineDisplay = 8;
+    /// Every metadata word's bytes, both targets; a counted table's (an
+    /// interface list, a deep display) entries start one word in.
+    public const int WordBytes = 4;
+    public const int EntriesAt = 4;
     /// Word 5: "CDS1", by which an anchor is told from any other word.
     public const uint MarkValue = 0x31534443;
 
@@ -124,7 +128,7 @@ public static class Meta
     public const int ShapeWord = 8, TypeContextWord = 10, VarianceWord = 11;
 
     /// Where header word `word` is past a descriptor's start.
-    public static nuint Head(int word) => (nuint)(HeaderStart + 4 * word);
+    public static nuint Head(int word) => (nuint)(HeaderStart + WordBytes * word);
 
     /// A descriptor's start from its anchor (an object's word 0).
     public static nuint StartOf(nuint anchor) => anchor - HeadBytes;
@@ -165,7 +169,7 @@ public static class Meta
     public static nuint Count(nuint table) => (nuint)Sys.Read32(table);
 
     /// Entry `index` of a counted table of identity fields (an interface list, a deep display).
-    public static nuint Entry(nuint table, nuint index) => Identity(table, 4 + 4 * index);
+    public static nuint Entry(nuint table, nuint index) => Identity(table, EntriesAt + WordBytes * index);
 
     /// The class at `depth` in the display of the descriptor starting at
     /// `start`: inline below eight, in the deep display past them; 0 past its depth.

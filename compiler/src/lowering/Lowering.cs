@@ -752,6 +752,7 @@ public sealed partial class Lowering
         {
             ("HeadBytes", DescriptorLayout.HeadBytes), ("HeaderStart", DescriptorLayout.HeaderStart),
             ("InlineDisplay", DescriptorLayout.InlineDisplay), ("MarkValue", DescriptorLayout.MarkValue),
+            ("WordBytes", DescriptorLayout.WordBytes), ("EntriesAt", DescriptorLayout.DeepEntriesAt),
             ("NameWord", DescriptorLayout.Name), ("SizeWord", DescriptorLayout.Size), ("DepthWord", DescriptorLayout.Depth),
             ("DeepDisplayWord", DescriptorLayout.DeepDisplay), ("InterfacesWord", DescriptorLayout.Interfaces), ("MarkWord", DescriptorLayout.Mark),
             ("FlagsWord", DescriptorLayout.Flags), ("PayloadWord", DescriptorLayout.Payload), ("RefMapWord", DescriptorLayout.RefMap),
