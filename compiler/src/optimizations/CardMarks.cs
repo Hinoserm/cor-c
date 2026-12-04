@@ -85,9 +85,9 @@ public sealed class CardMarks : IModulePass
     /// marks go. Nothing moves: what came before the store in `stored` still
     /// runs before it. A store with a card mark and no barrier -- a new
     /// block's (Lowering.StoreNew) -- becomes `call cardstore(slot, value)`,
-    /// the store and the card. A store the shapes above cannot be found in is
-    /// left as it was and said: its barrier's test and its store are two
-    /// places a thread can be stopped between.
+    /// the store and the card. A barrier call any of this leaves is an error
+    /// (step 3): its test and its store are two places a thread can be
+    /// stopped between.
     /// </summary>
     public static void FuseStores(Function f)
     {
@@ -217,13 +217,13 @@ public sealed class CardMarks : IModulePass
             {
                 Instr next = block.Instrs[k];
                 if (IsCardMark(next) && SameSlot(next.Operands[0], slot)) { block.Instrs.RemoveAt(k); break; }
-                if (next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy && !IsKeepAlive(next)) break;
+                if ((next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy) && !IsKeepAlive(next)) break;
             }
             for (int k = at - 1; k >= 0; k--)
             {
                 Instr before = block.Instrs[k];
                 if (IsCardMark(before) && SameSlot(before.Operands[0], slot)) { block.Instrs.RemoveAt(k); at--; break; }
-                if (before.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy && !IsKeepAlive(before)) break;
+                if ((before.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy) && !IsKeepAlive(before)) break;
             }
             Operand address = store.Operands[0];
             if (store.Offset != 0)
@@ -279,14 +279,21 @@ public sealed class CardMarks : IModulePass
                 // OVERWRITTEN and stores, all in one; reporting at the store
                 // rather than before the work in between is the snapshot
                 // barrier's own rule, so the work stays where it is and the
-                // store becomes the sequence. Only a store not found in the
-                // join is left as it was.
+                // store becomes the sequence. A store not found in the join
+                // leaves its barrier call, which step 3 refuses.
                 if (at < 0) break;
-                // The report block's keepalives go with it, and come back
-                // before the store, on every path: the owner they hold is
-                // then alive to the sequence, as it was to the report.
-                foreach (Instr keep in report.Instrs.Where(IsKeepAlive).ToList())
-                    stored.Instrs.Insert(at++, new Instr { Op = Opcode.Call, Callee = keep.Callee, Operands = { keep.Operands[0] }, Line = keep.Line });
+                // The report block's keepalives go with it, and one of each
+                // owner comes back before the store, on every path: the owner
+                // is then alive to the sequence, as it was to the report. Its
+                // register is OwnedElements' holder, defined once, so it is
+                // the same value there as here.
+                List<Operand> kept = new();
+                foreach (Instr keep in report.Instrs)
+                    if (IsKeepAlive(keep) && !kept.Any(k => Same(k, keep.Operands[0])))
+                    {
+                        kept.Add(keep.Operands[0]);
+                        stored.Instrs.Insert(at++, new Instr { Op = Opcode.Call, Callee = keep.Callee, Operands = { keep.Operands[0] }, Line = keep.Line });
+                    }
                 Fuse(stored, at, RefStore);
                 // The test goes: the branch is a jump to the store, the
                 // report block nobody's.
@@ -308,7 +315,7 @@ public sealed class CardMarks : IModulePass
                 {
                     Instr next = block.Instrs[n];
                     if (IsCardMark(next) && SameSlot(next.Operands[0], slot)) { carded = true; break; }
-                    if (next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy && !IsKeepAlive(next)) break;
+                    if ((next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy) && !IsKeepAlive(next)) break;
                 }
                 if (carded) Fuse(block, k, CardStore);
             }

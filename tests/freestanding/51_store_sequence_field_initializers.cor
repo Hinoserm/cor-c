@@ -1,5 +1,7 @@
 // test: a new object's field initializers and an object initializer's stores, in a loop with a list, are each one sequence
 // flags: --store-sequences
+// expect-asm-x86: Routes: __corsac_refstore
+// expect-asm-x86-64: Routes: __corsac_refstore
 // expect-no-asm-x86: Routes: __corsac_barrier
 // expect-no-asm-x86-64: Routes: __corsac_barrier
 // expect-exit: 0
@@ -9,8 +11,11 @@
 // The NT module's route table (NtTcpip.Routes): `new NtRoute()` runs the
 // field initializers `Destination = new byte[4], ...` inlined where it is
 // made, the loop stores more into it, and an object initializer adds one
-// more. Each reference store there kept its barrier's test apart from the
-// store, outside the kernel's store sequences, and no error said so.
+// more. The owner's keepalives (OwnedElements) sat in each barrier's report
+// block, which FuseStores read as a call: each reference store there kept its
+// test apart from the store, outside the kernel's store sequences, and no
+// error said so. Routes is checked whole: Route's constructor is inlined into
+// it (the --dump-opt IR of 12-04 shows its field stores there).
 
 using System;
 using System.Collections.Generic;
