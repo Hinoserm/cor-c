@@ -181,8 +181,14 @@ public static partial class Linker
         HashSet<string> outOfReach = new(StringComparer.Ordinal);
         foreach (DynReloc r in dyn.Relocations)
         {
+            // A PC32 THE BINDER WRITES: in relocated text (--relocated-text),
+            // or, in any module, a metadata word naming a kernel function --
+            // an i386 vtable slot, which no PLT entry can serve (its `jmp
+            // [ebx + slot]` wants the caller's EBX; Dynamic.LoaderWritesMeta):
+            // in the module's RELRO data, written by Bind before the seal.
+            // The binder applies R_386_PC32 / R_X86_64_PC32 at any place.
             if (r.Kind is not (RelocKind.Relative or RelocKind.Abs32 or RelocKind.Abs64 or RelocKind.GlobData or RelocKind.JumpSlot)
-                && !(relocatedText && r.Kind == RelocKind.Rel32))
+                && !(r.Kind == RelocKind.Rel32 && (relocatedText || r.Section.Kind != SectionKind.Code)))
                 errors.Add($"'{r.Symbol}' needs a {r.Kind} relocation, which the kernel's binder does not apply");
             // NOTHING IS WRITTEN IN THE READ-ONLY CLASS: its pages are mapped
             // read-only once bound (W^X), relocated text's .text alone being
