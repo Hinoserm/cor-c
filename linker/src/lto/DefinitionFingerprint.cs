@@ -86,12 +86,19 @@ public static class DefinitionFingerprint
                 {
                     long offset = relocation.Offset - symbol.Offset;
                     if (offset > bytes.Length - 4) throw new ElfFormatException("Coalesced definition has a truncated relocation");
+                    // A METADATA REFERENCE'S WORD is its anchor distance and
+                    // field kind until the link (DescriptorLayout): what it
+                    // says is the definition's, hashed with its relocation
+                    // below; cleared here like any relocated word.
                     Array.Clear(bytes, (int)offset, 4);
                 }
                 writer.Write(bytes); writer.Write(relocations.Count);
+                byte[] whole = section.Read(symbol.Offset, checked((int)symbol.Size));
                 foreach (Relocation relocation in relocations)
                 {
                     writer.Write(relocation.Offset - symbol.Offset); writer.Write((int)relocation.Kind); writer.Write(relocation.Addend);
+                    if (relocation.Kind == RelocKind.MetaRef)
+                        writer.Write(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(whole.AsSpan((int)(relocation.Offset - symbol.Offset))));
                     Symbol? local = index.Local(relocation.Symbol);
                     writer.Write(local is not null);
                     if (local is not null) Definition(local);

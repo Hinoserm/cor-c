@@ -244,7 +244,7 @@ public sealed partial class Lowering
             Block kinship = _f.NewBlock("unbkin");
             _e.Branch(_e.Binary(Opcode.Eq, vt, wanted), ok, kinship);
             _e.SetBlock(kinship);
-            VReg flags = _e.Load(IrTypes.Word, vt, DescFlags * _t.WordSize - _t.DescriptorBytes);
+            VReg flags = ReadHeadWord(_e, vt, DescFlags);
             VReg theirs = _e.Binary(Opcode.And, _e.Binary(Opcode.ShrU, flags, BoxKindShift), 0xFF);
             Block same = _f.NewBlock("unbsame");
             _e.Branch(_e.Binary(Opcode.Eq, theirs, kind), same, bad);
@@ -319,32 +319,23 @@ public sealed partial class Lowering
         const string sym = "t_System_Object";
         _objectDescriptor = sym;
 
-        int w = _t.WordSize;
         int slots = Math.Max(Math.Max(_b.ToStringSlot, _b.CompareSlot), Math.Max(_b.EqualsSlot, _b.HashSlot)) + 1;
-        byte[] block = new byte[_t.DescriptorBytes + slots * w];
-        WriteWord(block, DescSize * w, _t.ObjectHeaderBytes);
-        WriteWord(block, DescDepth * w, 0);
-        WriteWord(block, DescPayload * w, _t.ObjectHeaderBytes);
-        WriteWord(block, DescFlags * w, TypeFlagObject);
+        byte[] block = DescriptorBlock(slots);
+        HeadInt(block, DescSize, _t.ObjectHeaderBytes);
+        HeadInt(block, DescDepth, 0);
+        HeadInt(block, DescPayload, _t.ObjectHeaderBytes);
+        HeadInt(block, DescFlags, TypeFlagObject);
 
-        DataItem item = new(sym, block) { ReadOnly = true, Align = _t.Align64, FromLibrary = true, Coalescible = true };
+        DataItem item = new(sym, block) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = true, Coalescible = true };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes("System.Object"), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
+        HeadRef(item, DescName, InternNameBytes("System.Object"));
+        // Its display, itself alone; no interfaces (word 4 null).
+        WriteDisplay(item, new[] { sym }, "System_Object");
 
-        DataItem display = new("td_System_Object", new byte[w]) { ReadOnly = true, Exported = false };
-        display.Relocs.Add(new DataReloc(0, sym, 0));
-        _m.Data.Add(display);
-        item.Relocs.Add(new DataReloc(DescDisplay * w, display.Name, 0));
-
-        DataItem faces = new("tf_System_Object", new byte[w]) { ReadOnly = true, Exported = false };
-        _m.Data.Add(faces);
-        item.Relocs.Add(new DataReloc(DescInterfaces * w, faces.Name, 0));
-
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.ToStringSlot * w, ObjectToStringStub(), 0));
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.EqualsSlot * w, ObjectEqualsStub(), 0));
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.HashSlot * w, ObjectHashStub(), 0));
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.CompareSlot * w, ObjectCompareStub(), 0));
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.ToStringSlot), ObjectToStringStub()));
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.EqualsSlot), ObjectEqualsStub()));
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.HashSlot), ObjectHashStub()));
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.CompareSlot), ObjectCompareStub()));
         return sym;
     }
 
@@ -395,17 +386,17 @@ public sealed partial class Lowering
         {
             foreach (int interfaceSlot in shape.InterfaceImplementations.Keys) slots = Math.Max(slots, interfaceSlot + 1);
         }
-        byte[] block = new byte[_t.DescriptorBytes + slots * w];
-        WriteWord(block, DescSize * w, _t.ObjectHeaderBytes + Math.Max(w, BoxPayload(of)));
+        byte[] block = DescriptorBlock(slots);
+        HeadInt(block, DescSize, _t.ObjectHeaderBytes + Math.Max(w, BoxPayload(of)));
         // ITS BASES, root first (BoxBases): ValueType, and Enum for an enum's
         // box, as .NET's boxes derive -- `o is ValueType` and `o is Enum` are
         // the class test of any other class, read from the display.
         List<string> bases = BoxBases(of);
-        WriteWord(block, DescDepth * w, bases.Count);
-        WriteWord(block, DescPayload * w, _t.ObjectHeaderBytes);
+        HeadInt(block, DescDepth, bases.Count);
+        HeadInt(block, DescPayload, _t.ObjectHeaderBytes);
         // What Type asks of it (IsValueType, IsEnum, IsPrimitive): a box is
         // always of a value type.
-        WriteWord(block, DescFlags * w, TypeFlagValue
+        HeadInt(block, DescFlags, TypeFlagValue
             | (BoxKind(of) << BoxKindShift)
             | (of.Symbol is { Kind: TypeKind.Enum } ? TypeFlagEnum : 0)
             | (of.Symbol is null && of.Prim is Prim.Bool or Prim.Char or Prim.I8 or Prim.U8 or Prim.I16 or Prim.U16 or Prim.I32 or Prim.U32
@@ -416,10 +407,9 @@ public sealed partial class Lowering
         // there is one -- and, between units linked statically, one copy is
         // kept of the several they each made (Coalescible: certified by its
         // contents, as the object descriptor is).
-        DataItem item = new(sym, block) { ReadOnly = true, Align = _t.Align64, FromLibrary = true, Coalescible = true };
+        DataItem item = new(sym, block) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = true, Coalescible = true };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes(DescriptorName(name)), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
+        HeadRef(item, DescName, InternNameBytes(DescriptorName(name)));
 
         // The display and the interface list a class descriptor has: a box's
         // display is its bases (ValueType, and Enum for an enum's: BoxBases)
@@ -427,11 +417,7 @@ public sealed partial class Lowering
         // implements -- a number's system interfaces are answered by flags
         // instead (BoxedFaces). They exist because `is` and `as` read them
         // without knowing what they are looking at.
-        DataItem display = new("bd_" + Safe(key), new byte[(bases.Count + 1) * w]) { ReadOnly = true, Exported = false };
-        for (int b = 0; b < bases.Count; b++) display.Relocs.Add(new DataReloc(b * w, bases[b], 0));
-        display.Relocs.Add(new DataReloc(bases.Count * w, sym, 0));
-        _m.Data.Add(display);
-        item.Relocs.Add(new DataReloc(DescDisplay * w, display.Name, 0));
+        WriteDisplay(item, bases.Append(sym).ToList(), "box_" + Safe(key));
 
         // A boxed struct lists every interface it implements, so `is` and
         // `as` find them; anything else implements none.
@@ -448,7 +434,7 @@ public sealed partial class Lowering
         // token whose first word is the box's.
         if (shape is not null && SharedStruct(shape) && TypeContext(shape, new List<TypeSymbol> { shape }) is string boxContext)
         {
-            item.Relocs.Add(new DataReloc(DescTypeContext * w, boxContext, 0));
+            HeadRef(item, DescTypeContext, boxContext);
         }
 
         // AN ENUM'S BOX NAMES ITS MEMBERS (word 10, a box's that holds no
@@ -458,35 +444,34 @@ public sealed partial class Lowering
         // Format, Parse; Runtime.EnumRecord, NewIntegerArray).
         if (of.Symbol is { Kind: TypeKind.Enum } enumType)
         {
-            byte[] words = new byte[4 * w];
-            WriteWord(words, 2 * w, enumType.IsFlags ? 1 : 0);
-            DataItem record = new("be_" + Safe(key), words) { ReadOnly = true, Exported = false };
-            record.Relocs.Add(new DataReloc(0, EnumNamesTable(enumType), 0));
-            record.Relocs.Add(new DataReloc(w, EnumValuesTable(enumType), 0));
-            if (EnumArraysAsked()) record.Relocs.Add(new DataReloc(3 * w, SequenceDescriptor(ElementKey(of), ElementStride(of), isString: false, elementType: of), 0));
+            // 32-bit words (DescriptorLayout): names, values (same fields),
+            // [Flags], the array's descriptor (an identity field, 0 until asked).
+            const int u = DescriptorLayout.WordBytes;
+            byte[] words = new byte[4 * u];
+            Put32(words, 2 * u, enumType.IsFlags ? 1 : 0);
+            DataItem record = TableItem("be_" + Safe(key), words);
+            record.Relocs.Add(new DataReloc(0, EnumNamesTable(enumType), 0, DataField.Same));
+            record.Relocs.Add(new DataReloc(u, EnumValuesTable(enumType), 0, DataField.Same));
+            if (EnumArraysAsked()) record.Relocs.Add(new DataReloc(3 * u, SequenceDescriptor(ElementKey(of), ElementStride(of), isString: false, elementType: of), 0, DataField.Identity));
             else _enumRecordsWaiting.Add((record, of));
             _m.Data.Add(record);
-            item.Relocs.Add(new DataReloc(DescElement * w, record.Name, 0));
+            HeadRef(item, DescElement, record.Name);
         }
 
-        DataItem faces = new("bf_" + Safe(key), new byte[(implemented.Count + 1) * w]) { ReadOnly = true, Exported = false };
-        for (int i = 0; i < implemented.Count; i++) faces.Relocs.Add(new DataReloc(i * w, InterfaceDescriptor(implemented[i]), 0));
-        _m.Data.Add(faces);
-        item.Relocs.Add(new DataReloc(DescInterfaces * w, faces.Name, 0));
+        WriteInterfaces(item, "bf_" + Safe(key), implemented.Select(InterfaceDescriptor).ToList());
 
         if (shape is not null)
         {
             foreach (var implementation in shape.InterfaceImplementations)
             {
                 if (implementation.Value.Abstract) continue;
-                item.Relocs.Add(new DataReloc(_t.DescriptorBytes + implementation.Key * w,
-                    BoxInterfaceStub(implementation.Value, key), 0));
+                item.Relocs.Add(SlotReloc(SlotOffset(implementation.Key), BoxInterfaceStub(implementation.Value, key)));
             }
         }
 
         foreach (var (faceSlot, target) in systemFaces)
         {
-            item.Relocs.Add(new DataReloc(_t.DescriptorBytes + faceSlot * w, target, 0));
+            item.Relocs.Add(SlotReloc(SlotOffset(faceSlot), target));
         }
 
         // A BOXED STRUCT'S OWN POINTERS. The collector holds the box, not the
@@ -500,11 +485,11 @@ public sealed partial class Lowering
                                        _t.ObjectHeaderBytes + BoxPayload(of), of.Symbol!.Decl, values);
             if (map is not null)
             {
-                item.Relocs.Add(new DataReloc(DescRefMap * w, map, 0));
+                HeadRef(item, DescRefMap, map);
             }
             if (map is not null && values.Count > 0)
             {
-                WriteWord(block, DescGcFlags * w, GcValueBlocks);
+                HeadInt(block, DescGcFlags, GcValueBlocks);
             }
         }
 
@@ -513,14 +498,14 @@ public sealed partial class Lowering
         // never written (EmitTupleMethod), and naming them was a symbol nothing
         // defined.
         bool unmade = shape is not null && IsTupleShape(shape) && !ConcreteShape(shape);
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.ToStringSlot * w, unmade ? ObjectToStringStub() : BoxToString(of, name, key), 0));
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.EqualsSlot * w, unmade ? ObjectEqualsStub() : BoxEquals(of, key), 0));
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.HashSlot * w, unmade ? ObjectHashStub() : BoxHash(of, key), 0));
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.ToStringSlot), unmade ? ObjectToStringStub() : BoxToString(of, name, key)));
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.EqualsSlot), unmade ? ObjectEqualsStub() : BoxEquals(of, key)));
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.HashSlot), unmade ? ObjectHashStub() : BoxHash(of, key)));
         // A NUMBER'S ORDER is its value's, at the shared slot the default
         // comparer asks through as much as at IComparable's.
-        item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.CompareSlot * w,
+        item.Relocs.Add(SlotReloc(SlotOffset(_b.CompareSlot),
             BoxedBlock(of) && IsTupleShape(of.Symbol!) && !unmade ? BoxTupleCompare(of.Symbol!, key)
-            : systemFaces.Count > 0 ? BoxCompare(of, key) : ObjectCompareStub(), 0));
+            : systemFaces.Count > 0 ? BoxCompare(of, key) : ObjectCompareStub()));
         return sym;
     }
 
@@ -552,9 +537,8 @@ public sealed partial class Lowering
     private bool SettleEnumArrays()
     {
         if (_enumRecordsWaiting.Count == 0 || !EnumArraysAsked()) return false;
-        int w = _t.WordSize;
         foreach ((DataItem record, Type of) in _enumRecordsWaiting)
-            record.Relocs.Add(new DataReloc(3 * w, SequenceDescriptor(ElementKey(of), ElementStride(of), isString: false, elementType: of), 0));
+            record.Relocs.Add(new DataReloc(3 * DescriptorLayout.WordBytes, SequenceDescriptor(ElementKey(of), ElementStride(of), isString: false, elementType: of), 0, DataField.Identity));
         _enumRecordsWaiting.Clear();
         return true;
     }
@@ -777,7 +761,7 @@ public sealed partial class Lowering
         {
             VReg vt = e.Load(IrTypes.Word, self, 0);
             SlotCalled(_b.ToStringSlot);
-            VReg fn = e.Load(IrTypes.Word, vt, (long)_b.ToStringSlot * _t.WordSize);
+            VReg fn = ReadSlot(e, vt, _b.ToStringSlot);
             VReg name = e.CallIndirect(R(fn), IrTypes.Word, new Operand[] { R(self) })!;
             e.Block.Instrs[^1].DispatchType = ObjectDispatch;
             VReg raw = BoxedValue(e, self, of);
@@ -795,7 +779,7 @@ public sealed partial class Lowering
         {
             VReg vt = e.Load(IrTypes.Word, self, 0);
             SlotCalled(_b.ToStringSlot);
-            VReg fn = e.Load(IrTypes.Word, vt, (long)_b.ToStringSlot * _t.WordSize);
+            VReg fn = ReadSlot(e, vt, _b.ToStringSlot);
             VReg said = e.CallIndirect(R(fn), IrTypes.Word, new Operand[] { R(self) })!;
             e.Block.Instrs[^1].DispatchType = ObjectDispatch;
             e.Ret(RegOperand.Of(said));
@@ -963,7 +947,7 @@ public sealed partial class Lowering
         {
             Block wrong = f.NewBlock("scwrong");
             VReg vt = e.Load(IrTypes.Word, other, 0);
-            VReg flags = Numbered(e, e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+            VReg flags = Numbered(e, e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
             e.Branch(e.Binary(Opcode.Eq, e.Binary(Opcode.And, flags, 3), 3), text, wrong);
             e.SetBlock(wrong);
             Refuse(e, "Object must be of type String.");
@@ -1105,7 +1089,7 @@ public sealed partial class Lowering
         f.Params.Add(self);
         Builder e = new(f, f.NewBlock("entry"));
         VReg desc = e.Binary(Opcode.Sub, e.Load(IrTypes.Word, self, 0), _t.DescriptorBytes);
-        VReg name = FullNameOf(e, e.Load(IrTypes.Word, desc, DescName * _t.WordSize));
+        VReg name = FullNameOf(e, ReadHeadRefFromStart(e, desc, DescName, DataField.Same, nullable: false));
         // AS Type.ToString WRITES IT, which is what ValueType.ToString is in
         // .NET: Pair`2[System.Int32,Mine], a generic's arguments without the
         // assemblies its FullName qualifies them with (ObjectToStringStub).

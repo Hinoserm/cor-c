@@ -100,7 +100,13 @@ namespace Corsac.Lang.Ir;
 /// </summary>
 public static class StackMapTable
 {
-    public const uint Magic = 0x314d5343;           // 'CSM1'
+    /// <summary>
+    /// 'CSM2': the base at +16 is the code's distance from the table's start,
+    /// a metadata reference (DescriptorLayout), on every target ('CSM1' held
+    /// an address on i386 and a distance from the field in long mode). The
+    /// table lies in DescriptorLayout.StackMapsSection.
+    /// </summary>
+    public const uint Magic = 0x324d5343;           // 'CSM2'
     public const uint Version = 0;
     /// <summary>Version 0's header (i386); a layout says its own (StackMapLayout.HeaderBytes).</summary>
     public const int HeaderBytes = 36;
@@ -297,8 +303,11 @@ public static class StackMapTable
         Put(table, layout.Version);
         Put(table, (uint)functions.Count);
         Put(table, (uint)sites);
-        Put(table, 0);                      // the base, relocated
-        if (layout.Version != Version) Put(table, 0);   // its upper half, where an address is eight bytes
+        // The base: a metadata reference from the table's start, pending
+        // until the link (DescriptorLayout); 32 bits on every target, the
+        // general header keeping a second word, 0.
+        Put(table, (uint)DescriptorLayout.Pending(BaseOffset, DescriptorLayout.FieldKind.Same));
+        if (layout.Version != Version) Put(table, 0);
         Put(table, (uint)checkpoints.Count);
         Put(table, (uint)span);
         Put(table, (uint)streamAt);

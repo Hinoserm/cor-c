@@ -145,6 +145,12 @@ public sealed partial class Lowering
     /// <summary>The words every statics table begins with (StaticHeader): the ready word's address, then the touch.</summary>
     private const int StaticHeaderWords = 2;
 
+    // A STATICS TABLE IS METADATA (DescriptorLayout): 32-bit words, every one
+    // a reference from the table's start, an identity field -- a static's
+    // address, a function, another table: whatever it names may be another
+    // image's, read through its slot then -- and 0 where it names nothing.
+    private const int StaticWord32 = DescriptorLayout.WordBytes;
+
     /// <summary>
     /// A type's ready word and its touch (StaticTouch) for a table's head:
     /// both 0 for a type with no initialiser, or one the kernel's link made
@@ -167,8 +173,8 @@ public sealed partial class Lowering
             return;
         }
         _statics.Add(ready);
-        table.Relocs.Add(new DataReloc(0, StaticSymbol(ready), 0));
-        table.Relocs.Add(new DataReloc(_t.WordSize, StaticTouch(holder), 0));
+        table.Relocs.Add(new DataReloc(0, StaticSymbol(ready), 0, DataField.Identity));
+        table.Relocs.Add(new DataReloc(StaticWord32, StaticTouch(holder), 0, DataField.Identity));
     }
 
     /// <summary>
@@ -230,8 +236,8 @@ public sealed partial class Lowering
         {
             return label;
         }
-        int w = _t.WordSize;
-        DataItem table = new(label, new byte[(StaticHeaderWords + 2) * w]) { ReadOnly = true, Exported = false, Align = w };
+        const int w = StaticWord32;
+        DataItem table = TableItem(label, new byte[(StaticHeaderWords + 2) * w]);
         StaticHeader(table, f.Owner);
         _statics.Add(store);
         if (store.ThreadStatic)
@@ -242,11 +248,11 @@ public sealed partial class Lowering
                 Function made = new(cell, IrTypes.Word) { Coalescible = true, FromLibrary = IsLibrary(f.Owner), SystemCode = SystemCode(f.Owner) };
                 InFunction(made, () => _e.Ret(R(ThreadStaticCell(store, f.Owner.Decl ?? (Node)new MethodDecl { Name = "", Line = 0, Col = 0 }))));
             }
-            table.Relocs.Add(new DataReloc((StaticHeaderWords + 1) * w, cell, 0));
+            table.Relocs.Add(new DataReloc((StaticHeaderWords + 1) * w, cell, 0, DataField.Identity));
         }
         else
         {
-            table.Relocs.Add(new DataReloc(StaticHeaderWords * w, StaticSymbol(store), 0));
+            table.Relocs.Add(new DataReloc(StaticHeaderWords * w, StaticSymbol(store), 0, DataField.Identity));
         }
         _m.Data.Add(table);
         return label;
@@ -273,12 +279,12 @@ public sealed partial class Lowering
         {
             return label;
         }
-        int w = _t.WordSize;
-        DataItem table = new(label, new byte[(StaticHeaderWords + 3) * w]) { ReadOnly = true, Exported = false, Align = w };
+        const int w = StaticWord32;
+        DataItem table = TableItem(label, new byte[(StaticHeaderWords + 3) * w]);
         StaticHeader(table, holder);
-        if (getter is not null) table.Relocs.Add(new DataReloc(StaticHeaderWords * w, getter, 0));
-        if (setter is not null) table.Relocs.Add(new DataReloc((StaticHeaderWords + 1) * w, setter, 0));
-        if (backing is not null) table.Relocs.Add(new DataReloc((StaticHeaderWords + 2) * w, StaticFieldTable(backing), 0));
+        if (getter is not null) table.Relocs.Add(new DataReloc(StaticHeaderWords * w, getter, 0, DataField.Identity));
+        if (setter is not null) table.Relocs.Add(new DataReloc((StaticHeaderWords + 1) * w, setter, 0, DataField.Identity));
+        if (backing is not null) table.Relocs.Add(new DataReloc((StaticHeaderWords + 2) * w, StaticFieldTable(backing), 0, DataField.Identity));
         _m.Data.Add(table);
         return label;
     }
@@ -378,13 +384,13 @@ public sealed partial class Lowering
         {
             return label;
         }
-        int w = _t.WordSize;
-        DataItem table = new(label, new byte[(StaticHeaderWords + all.Count) * w]) { ReadOnly = true, Exported = false, Align = w };
+        const int w = StaticWord32;
+        DataItem table = TableItem(label, new byte[(StaticHeaderWords + all.Count) * w]);
         StaticHeader(table, holder);
         for (int i = 0; i < all.Count; i++)
         {
             if (words[i] is not string word) continue;
-            table.Relocs.Add(new DataReloc((StaticHeaderWords + i) * w, word, 0));
+            table.Relocs.Add(new DataReloc((StaticHeaderWords + i) * w, word, 0, DataField.Identity));
         }
         _m.Data.Add(table);
         return label;
@@ -415,14 +421,13 @@ public sealed partial class Lowering
     /// </summary>
     private void StaticTableTouch(VReg table)
     {
-        int w = _t.WordSize;
         Block has = _f.NewBlock("statichas"), check = _f.NewBlock("staticcheck"), run = _f.NewBlock("staticrun"), done = _f.NewBlock("statictouched");
         _e.Branch(table, has, done);
         _e.SetBlock(has);
-        VReg touch = _e.Load(IrTypes.Word, table, w);
+        VReg touch = ReadRef(_e, table, StaticWord32, DataField.Identity, nullable: true);
         _e.Branch(touch, check, done);
         _e.SetBlock(check);
-        VReg ready = _e.Load(IrTypes.Word, table, 0);
+        VReg ready = ReadRef(_e, table, 0, DataField.Identity, nullable: true);
         VReg state = _e.Load(IrTypes.Word, ready, 0, _t.WordSize, false);
         _e.Emit(Opcode.CompilerFence, null);
         _e.Branch(_e.Binary(Opcode.Eq, state, 1), done, run);
@@ -444,7 +449,7 @@ public sealed partial class Lowering
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(table, read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(_e.Load(IrTypes.Word, table, (long)(StaticHeaderWords + place) * _t.WordSize)));
+        _e.CopyTo(result, R(ReadRef(_e, table, (long)(StaticHeaderWords + place) * StaticWord32, DataField.Identity, nullable: true)));
         _e.Jump(end);
         _e.SetBlock(end);
         return result;
@@ -458,7 +463,7 @@ public sealed partial class Lowering
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(table, read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(_e.Load(IrTypes.Word, table, (long)(StaticHeaderWords + place) * _t.WordSize)));
+        _e.CopyTo(result, R(ReadRef(_e, table, (long)(StaticHeaderWords + place) * StaticWord32, DataField.Identity, nullable: true)));
         _e.Jump(end);
         _e.SetBlock(end);
         return result;

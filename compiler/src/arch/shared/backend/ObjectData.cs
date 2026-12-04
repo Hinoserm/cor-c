@@ -33,19 +33,43 @@ internal static class ObjectData
     /// writes them, the relocated constants.
     /// </summary>
     public static void JumpTables<TTarget>(ObjectFile obj, Section tables, HashSet<string> defined, string function,
-        IEnumerable<(string Symbol, List<TTarget> Targets)> list, Func<TTarget, int> at, int word, RelocKind absolute)
+        IEnumerable<(string Symbol, List<TTarget> Targets)> list, Func<TTarget, int> at, int word, RelocKind absolute, bool relative = false)
     {
+        // RELATIVE (an image that moves): each entry its block's distance from
+        // the table's start, a 4-byte metadata reference (DescriptorLayout)
+        // pending until the link, the addend the block's offset in its
+        // function as ever.
+        int entry = relative ? DescriptorLayout.WordBytes : word;
         foreach ((string symbol, List<TTarget> targets) in list)
         {
-            Pad(tables, word, 0);
-            obj.Symbols.Add(new Symbol { Name = symbol, Section = tables, Offset = tables.Bytes.Count, Size = targets.Count * word, Global = false });
+            Pad(tables, entry, 0);
+            int start = tables.Bytes.Count;
+            obj.Symbols.Add(new Symbol { Name = symbol, Section = tables, Offset = start, Size = targets.Count * entry, Global = false });
             defined.Add(symbol);
             foreach (TTarget target in targets)
             {
-                tables.Relocs.Add(new Relocation(tables.Bytes.Count, function, at(target), absolute));
+                int place = tables.Bytes.Count;
+                if (relative)
+                {
+                    int pending = DescriptorLayout.Pending(place - start, DescriptorLayout.FieldKind.Same);
+                    for (int z = 0; z < 4; z++) tables.Bytes.Add((byte)(pending >> (8 * z)));
+                    tables.Relocs.Add(new Relocation(place, function, at(target), RelocKind.MetaRef));
+                    continue;
+                }
+                tables.Relocs.Add(new Relocation(place, function, at(target), absolute));
                 for (int z = 0; z < word; z++) tables.Bytes.Add(0);
             }
         }
+    }
+
+    /// <summary>The object's metadata section of this name (DescriptorLayout), made where it has none.</summary>
+    public static Section MetaSection(ObjectFile obj, string name)
+    {
+        foreach (Section s in obj.Sections)
+            if (s.Name == name) return s;
+        Section made = new(name, SectionKind.ReadOnlyData) { Align = 4 };
+        obj.Sections.Add(made);
+        return made;
     }
 
     public static void Pad(Section s, int align, byte fill)
@@ -108,7 +132,7 @@ internal static class ObjectData
         HashSet<string> moduleDefines = new(StringComparer.Ordinal);
         foreach (Function f in module.Functions) moduleDefines.Add(f.Name);
         foreach (DataItem d in module.Data) moduleDefines.Add(d.Name);
-        Section? imports = null, plain = null, objects = null;
+        Section? imports = null, plain = null, objects = null, types = null, tables = null;
         Section Made(ref Section? made, string name)
         {
             if (made is null) obj.Sections.Add(made = new Section(name, SectionKind.Data) { Align = word });
@@ -117,6 +141,9 @@ internal static class ObjectData
         Section importConstants() => Made(ref imports, ImportConstantsSection);
         Section numbers() => Made(ref plain, NumbersSection);
         Section imageObjects() => Made(ref objects, Section.ObjectsName);
+        Section Meta(ref Section? made, string name) => made ??= MetaSection(obj, name);
+        Section typesSection() => Meta(ref types, DescriptorLayout.TypesSection);
+        Section tablesSection() => Meta(ref tables, DescriptorLayout.TablesSection);
         foreach (DataItem d in module.Data)
         {
             bool loaderWrites = d.Relocs.Count > 0 && (positionIndependent || d.Relocs.Any(r => suppliedByAnother(r.Symbol)));
@@ -124,7 +151,12 @@ internal static class ObjectData
             // AN OBJECT OF THE IMAGE'S, read-only or not in its contents, has
             // a header a lock writes (DataItem.HasHeader): with the image's
             // objects, writable, whatever its relocations.
+            // METADATA (DataItem.Metadata) in the metadata sections whatever
+            // it names: its references are relative, no loader's to write --
+            // but absolute slots (--absolute-slots), which the link moves to
+            // where the loader writes them when the image moves.
             Section s = d.Zero ? bss
+                : d.Metadata ? (d.Descriptor ? typesSection() : tablesSection())
                 : d.ReadOnly && d.HasHeader ? imageObjects()
                 : d.ReadOnly ? (loaderWrites ? (namesImport && positionIndependent ? importConstants() : relocatedConstants) : rodata)
                 : d.NoReferences ? numbers() : data;
@@ -142,7 +174,31 @@ internal static class ObjectData
                 Pad(s, align, 0);
                 offset = s.Bytes.Count;
                 s.Bytes.AddRange(d.Bytes);
-                foreach (DataReloc r in d.Relocs) s.Relocs.Add(new Relocation((int)offset + r.Offset, r.Symbol, r.Addend, address));
+                foreach (DataReloc r in d.Relocs)
+                {
+                    if (r.Field == DataField.None)
+                    {
+                        s.Relocs.Add(new Relocation((int)offset + r.Offset, r.Symbol, r.Addend, address));
+                        continue;
+                    }
+                    if (!d.Metadata)
+                    {
+                        errors.Add($"{d.Name}: a relative reference at {r.Offset} in an item that is not metadata");
+                        continue;
+                    }
+                    // THE WORD PENDING until the link (DescriptorLayout): its
+                    // distance past the item's anchor, its field's kind.
+                    DescriptorLayout.FieldKind kind = r.Field switch
+                    {
+                        DataField.Identity => DescriptorLayout.FieldKind.Identity,
+                        DataField.Code => DescriptorLayout.FieldKind.Code,
+                        _ => DescriptorLayout.FieldKind.Same,
+                    };
+                    int pending = DescriptorLayout.Pending(r.Offset - d.AnchorOffset, kind);
+                    int at = (int)offset + r.Offset;
+                    for (int i = 0; i < 4; i++) s.Bytes[at + i] = (byte)(pending >> (8 * i));
+                    s.Relocs.Add(new Relocation(at, r.Symbol, r.Addend, RelocKind.MetaRef));
+                }
             }
             s.Align = Math.Max(s.Align, align);
             obj.Symbols.Add(new Symbol { Name = d.Name, Section = s, Offset = offset, Size = d.Bytes.Length, Global = d.Exported });

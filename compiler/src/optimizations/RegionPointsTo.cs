@@ -2107,11 +2107,9 @@ public sealed class RegionPointsTo : IModulePass
     private bool IsArrayObject(int o)
     {
         if (Stamp(o) is not var (table, at)) return false;
-        int w = Target.Current.WordSize;
-        if (at != Target.Current.DescriptorBytes || !_data.TryGetValue(table, out DataItem? d) || d.Bytes.Length < at
-            || !d.Relocs.Any(r => r.Offset == DescSelf * w && r.Symbol == table && r.Addend == 0))
+        if (at != Target.Current.DescriptorBytes || !_data.TryGetValue(table, out DataItem? d) || !Whole(d))
             return false;
-        return (Word(d, DescFlags * w) & 1) != 0;
+        return (Word32(d, FlagsAt) & 1) != 0;
     }
 
     private bool HoldsNoReference(int o, long offset)
@@ -2120,23 +2118,35 @@ public sealed class RegionPointsTo : IModulePass
         if (site?.Callee == Opt.Escape.LeafAllocator) return true;
         if (site?.Callee != Opt.Escape.ObjectAllocator || Stamp(o) is not var (table, at)) return false;
         int w = Target.Current.WordSize;
-        if (at != Target.Current.DescriptorBytes || !_data.TryGetValue(table, out DataItem? d) || d.Bytes.Length < at
-            || !d.Relocs.Any(r => r.Offset == DescSelf * w && r.Symbol == table && r.Addend == 0))
+        if (at != Target.Current.DescriptorBytes || !_data.TryGetValue(table, out DataItem? d) || !Whole(d))
             return false;
-        long flags = Word(d, DescFlags * w);
+        long flags = Word32(d, FlagsAt);
         if ((flags & 1) != 0)
-            return (flags & 2) != 0 || (Word(d, DescGcFlags * w) & 1) == 0;
-        int mapIndex = d.Relocs.FindIndex(r => r.Offset == DescRefMap * w);
+            return (flags & 2) != 0 || (Word32(d, GcFlagsAt) & 1) == 0;
+        int mapIndex = d.Relocs.FindIndex(r => r.Offset == RefMapAt);
         if (mapIndex < 0) return true;
         DataReloc mapAt = d.Relocs[mapIndex];
         if (offset == Any || mapAt.Addend != 0 || !_data.TryGetValue(mapAt.Symbol, out DataItem? map)) return false;
         if (offset % w != 0) return true;
+        // The map's 32-bit units (DescriptorLayout): its count, then the bits.
+        const int u = Corsac.Lang.Ir.DescriptorLayout.WordBytes;
         long word = offset / w;
-        if (word >= Word(map, 0) || (1 + word / 32 + 1) * w > map.Bytes.Length) return false;
-        return ((Word(map, (int)(1 + word / 32) * w) >> (int)(word % 32)) & 1) == 0;
+        if (word >= Word32(map, 0) || (1 + word / 32 + 1) * u > map.Bytes.Length) return false;
+        return ((Word32(map, (int)(1 + word / 32) * u) >> (int)(word % 32)) & 1) == 0;
     }
 
-    private const int DescSelf = 5, DescFlags = 6, DescRefMap = 8, DescGcFlags = 9;
+    // A descriptor's words the collector reads (DescriptorLayout), past its
+    // start: whole -- this unit's, its mark there -- its flags, gc flags and
+    // reference map's reference.
+    private static readonly int FlagsAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Flags);
+    private static readonly int GcFlagsAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.GcFlags);
+    private static readonly int RefMapAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.RefMap);
+    private static readonly int MarkAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Mark);
+    private static bool Whole(DataItem d) => d.Descriptor && d.Bytes.Length >= Corsac.Lang.Ir.DescriptorLayout.HeadBytes
+        && (uint)Word32(d, MarkAt) == Corsac.Lang.Ir.DescriptorLayout.MarkValue
+        && d.Relocs.Any(r => r.Offset == Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Name));
+
+    private static long Word32(DataItem d, int at) => at + 4 <= d.Bytes.Length ? BitConverter.ToUInt32(d.Bytes, at) : 0;
 
     private static long Word(DataItem d, int at)
     {

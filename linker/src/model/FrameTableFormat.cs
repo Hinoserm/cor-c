@@ -93,7 +93,7 @@ public static class FrameTableFormat
     public const uint Local = 0x37524643;           // 'CFR7'
     public const uint Pooled = 0x38524643;          // 'CFR8'
     /// <summary>The frame table's section: a metadata section (DescriptorLayout).</summary>
-    public const string SectionName = DescriptorLayout.SectionPrefix + ".frames";
+    public const string SectionName = DescriptorLayout.FramesSection;
     public const uint PoolMagic = 0x32504643;       // 'CFP2'
     public const int HeaderBytes = 24;
     public const int BaseOffset = 8;
@@ -309,8 +309,12 @@ public static class FrameTableFormat
         ChunkedBytes all = into;
         Put(all, magic);
         Put(all, (uint)entries.Count);
-        Put(all, 0);                                    // the base, relocated
-        Put(all, strings is null ? 0u : (uint)stringsAt);
+        // THE BASE, and a pooled table's pool, metadata references from the
+        // table's start, pending until the link (DescriptorLayout): every
+        // table this builds -- the compiler's, the cutter's, the pool's -- has
+        // them right, and no re-encoder can lose them.
+        Put(all, (uint)DescriptorLayout.Pending(BaseOffset, DescriptorLayout.FieldKind.Same));
+        Put(all, strings is null ? (uint)DescriptorLayout.Pending(PoolOffset, DescriptorLayout.FieldKind.Same) : (uint)stringsAt);
         Put(all, (uint)ownAt);
         Put(all, strings is null ? (uint)sharedAt : (uint)sharedHere);
         all.AddRange(coded);

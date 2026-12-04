@@ -90,7 +90,7 @@ public static class DefinitionCoalescer
                 for (int i = 0; i < section.Relocs.Count; i++)
                 {
                     Relocation relocation = section.Relocs[i];
-                    bool metadata = section.Name.EndsWith(".corsac.stackmaps", StringComparison.Ordinal)
+                    bool metadata = section.Name == DescriptorLayout.StackMapsSection
                         || (frames?.Section == section && relocation.Offset >= frames.Offset && relocation.Offset < frames.Offset + frames.Size);
                     if (metadata && relocation.Symbol == symbol.Name)
                         section.Relocs[i] = new Relocation(relocation.Offset, retained, relocation.Addend, relocation.Kind);

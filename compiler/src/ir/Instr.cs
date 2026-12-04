@@ -74,6 +74,23 @@ public sealed class Instr : OperandList
     }
     public bool Signed { get => (_flags & SignedFlag) != 0; init => SetFlag(SignedFlag, value); }
 
+    /// <summary>
+    /// A LoadRef's anchor, field and handling, packed in its Size: the
+    /// anchor's distance past the operand's address (RefAnchor, 0..2^20),
+    /// whether the reference may be null (RefNullable), whether it may be
+    /// indirect (RefTagged: an identity field read by a compile that is not
+    /// the whole program), and its field's kind (RefField).
+    /// </summary>
+    public static int RefPacked(int anchor, Corsac.Lang.Ir.DescriptorLayout.FieldKind field, bool nullable, bool tagged)
+    {
+        if (anchor < 0 || anchor >= 1 << 20) throw new InvalidOperationException($"a metadata reference's anchor {anchor} bytes past its address");
+        return anchor << 8 | (nullable ? 8 : 0) | (tagged ? 4 : 0) | (int)field;
+    }
+    public int RefAnchor => Size >> 8;
+    public bool RefNullable => (Size & 8) != 0;
+    public bool RefTagged => (Size & 4) != 0;
+    public Corsac.Lang.Ir.DescriptorLayout.FieldKind RefField => (Corsac.Lang.Ir.DescriptorLayout.FieldKind)(Size & 3);
+
     /// <summary>Load and Store: a constant displacement from the address operand.</summary>
     public long Offset
     {

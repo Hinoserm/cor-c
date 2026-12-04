@@ -70,7 +70,7 @@ internal sealed partial class Selector
     /// reached through its GOT slot rather than at its own address.
     /// </summary>
     public static MFunction RunLong(Function f, List<string> errors, Func<string, bool>? isExternal = null, string? streamCopy = null, string? streamFill = null,
-        bool positionIndependent = false)
+        bool positionIndependent = false, bool relativeTables = false)
     {
         if (!X86Mode.Long) throw new InvalidOperationException("long mode's selector was asked for a function outside long mode");
         // (Not in the stream routines themselves, as i386's: Selector.Run.)
@@ -80,7 +80,7 @@ internal sealed partial class Selector
         // image's, called through their GOT slots: _sequencesThroughGot. Not
         // _positionIndependent, which is i386's GOT register's question: long
         // mode reaches its pool RIP-relative.)
-        Selector s = new(f, errors, isExternal) { _streamCopy = stream ? streamCopy : null, _streamFill = stream ? streamFill : null, _barrierCallsRuntime = positionIndependent, _sequencesThroughGot = positionIndependent };
+        Selector s = new(f, errors, isExternal) { _streamCopy = stream ? streamCopy : null, _streamFill = stream ? streamFill : null, _barrierCallsRuntime = positionIndependent, _sequencesThroughGot = positionIndependent, _relativeTables = relativeTables };
         s.Select();
         return s._m;
     }

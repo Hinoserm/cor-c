@@ -372,6 +372,9 @@ public sealed class Gvn : IPass
         if (i.Op == Opcode.Call) sb.Append(i.Callee).Append(':');
         // An immutable read's word: its offset, width and sign.
         if (i.Op == Opcode.Load) sb.Append(i.Offset).Append('/').Append(i.Size).Append(i.Signed ? 's' : 'u').Append(':');
+        // A metadata reference read's word, anchor, field and handling (Instr.RefPacked):
+        // two slots of one vtable are two values.
+        if (i.Op == Opcode.LoadRef) sb.Append('r').Append(i.Offset).Append('/').Append(i.Size).Append(':');
         List<string> keys = i.Operands.Select(OperandKey).ToList();
         if (Commutative(i.Op) && keys.Count == 2 && string.CompareOrdinal(keys[0], keys[1]) > 0)
         {

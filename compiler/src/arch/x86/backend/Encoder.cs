@@ -952,6 +952,12 @@ internal sealed partial class Encoder
                 B(0x0F, (byte)(0x40 + (int)i.Cond));
                 ModRM(RegR(i.Operands[0]), i.Operands[1]);
                 break;
+            case MOp.JmpTable when i.RelativeTable:
+                // jmp reg: the selector read the relative entry and added the table (MInstr.RelativeTable).
+                Tables.Add((i.TableSymbol!, i.Table!));
+                B(0xFF);
+                ModRM(4, i.Operands[0]);
+                break;
             case MOp.JmpTable:
             {
                 // jmp dword [index*4 + table]: SIB with no base, disp32 relocated to the table.

@@ -33,7 +33,7 @@ internal static class FrameVtable
     public static (string Table, long At)? Of(Function f, Instr call, Func<VReg, Instr?> single)
     {
         if (call.Operands.Count < 1 || call.Operands[0] is not RegOperand { Reg: var target }) return null;
-        if (single(target) is not { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] } method || method.Offset < 0) return null;
+        if (single(target) is not { Operands: [RegOperand { Reg: var table }] } method || !IrInfo.IsSlotRead(method) || method.Offset < 0) return null;
         if (single(table) is not { Op: Opcode.Load, Offset: 0 } header || SlotOf(header.Operands[0], single) is not { } slot) return null;
         return Stored(f, slot, single) is var (name, at) ? (name, at + method.Offset) : null;
     }
@@ -48,7 +48,7 @@ internal static class FrameVtable
     public static bool OnNull(Instr call, Func<VReg, Instr?> single)
     {
         if (call.Operands.Count < 1 || call.Operands[0] is not RegOperand { Reg: var target }) return false;
-        if (single(target) is not { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] }) return false;
+        if (single(target) is not { Operands: [RegOperand { Reg: var table }] } slotRead || !IrInfo.IsSlotRead(slotRead)) return false;
         Operand from = RegOperand.Of(table);
         for (int hops = 0; hops < 8; hops++)
         {

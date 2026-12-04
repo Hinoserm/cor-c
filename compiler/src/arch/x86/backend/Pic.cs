@@ -104,7 +104,9 @@ internal static class Pic
         Func<string, bool> isPrivate, Func<string, bool> isDefined,
         List<MInstr> outList, List<string> errors)
     {
-        if (i.Op == MOp.JmpTable)
+        // A RELATIVE TABLE'S JUMP (MInstr.RelativeTable) is `jmp reg`: its
+        // table's address was taken by a LEA, rewritten as any other.
+        if (i.Op == MOp.JmpTable && !i.RelativeTable)
         {
             // `jmp [table + index*4]`, where the table is one this object
             // wrote and nobody can interpose on. Reached from the GOT

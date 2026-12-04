@@ -44,6 +44,15 @@ public sealed class MInstr : MOperandList
     /// <summary>Long mode: a jump table's symbol (JmpTable).</summary>
     public string? TableSymbol { get; init; }
 
+    /// <summary>
+    /// A RELATIVE jump table's jump (JmpTable): its operand is the target
+    /// already in a register (the selector read the entry -- its block's
+    /// distance from the table's start, DescriptorLayout -- and added the
+    /// table's address), so this is `jmp reg`; an image that moves has no
+    /// load-time write in its tables.
+    /// </summary>
+    public bool RelativeTable { get; init; }
+
     /// <summary>Long mode: how many of a call's arguments are in XMM registers and how many in general ones (System V).</summary>
     public int FloatArgs { get; init; }
     public int IntArgs { get; init; }
@@ -200,7 +209,7 @@ public sealed class MInstr : MOperandList
     /// <summary>The same, marked as selected inside a packed block or outside one (OwnsState): THE ONE LIST of what an instruction carries besides its operands, for every copy made of one (the allocator's rebuild, LoopRotate.Clone, Select.Owning).</summary>
     public MInstr Rebuilt(List<MBlock>? table, byte ownsState) => new(Op)
     {
-        Width = Width, SourceWidth = SourceWidth, To32 = To32, TableSymbol = TableSymbol, FloatArgs = FloatArgs, FloatMask = FloatMask, IntArgs = IntArgs, NativeAl = NativeAl, Win64 = Win64,
+        Width = Width, SourceWidth = SourceWidth, To32 = To32, TableSymbol = TableSymbol, RelativeTable = RelativeTable, FloatArgs = FloatArgs, FloatMask = FloatMask, IntArgs = IntArgs, NativeAl = NativeAl, Win64 = Win64,
         Line = Line, Cond = Cond, ZeroFirst = ZeroFirst, Native = Native, Lock = Lock, Probed = Probed, OwnsState = ownsState, Asm = Asm,
         Table = table, CallReloc = CallReloc,
     };

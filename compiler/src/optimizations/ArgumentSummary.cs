@@ -266,8 +266,8 @@ public static class ArgumentSummary
     internal static string? RawSlot(Function f, Instr call, Dictionary<int, List<Instr>> defs)
     {
         if (call.Op != Opcode.CallIndirect || Devirtualize.Dispatched(call.DispatchType) is not string declaring
-            || call.Operands.Count < 1 || Through(call.Operands[0]) is not { Op: Opcode.Load } method
-            || method.Operands.Count != 1) return null;
+            || call.Operands.Count < 1 || Through(call.Operands[0]) is not { } method
+            || !IrInfo.IsSlotRead(method)) return null;
         // The object's descriptor, read from it; or a descriptor named (a
         // boxed struct's, which only it holds).
         Instr? table = Through(method.Operands[0]);

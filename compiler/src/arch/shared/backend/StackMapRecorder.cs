@@ -95,26 +95,24 @@ internal sealed class StackMapRecorder(StackMapLayout layout)
     ///
     /// Into a section of its own named `section`, between the
     /// symbols `start` and `end` (each object owns a complete table: the
-    /// image's directory of them finds it, ManagedDirectory). Its base
-    /// either the distance from the header's word to the first function
-    /// with a call (`pcRelative`: an image loaded anywhere describes
-    /// itself without the loader, so the section is read-only in a shared
-    /// object too), or that function's address (`absolute`, the word's
-    /// relocation), which in a shared object the loader writes: the
-    /// section is then writable data, as a frame table and jump tables
-    /// are there.
+    /// image's directory of them finds it, ManagedDirectory). Its base is
+    /// the first function with a call's distance from the table's start, a
+    /// metadata reference (DescriptorLayout) on every target: an image loaded
+    /// anywhere describes itself without the loader, and the section is
+    /// read-only in every image.
     /// </summary>
-    public void Emit(ObjectFile obj, HashSet<string> defined, string section, string start, string end,
-        bool pcRelative, RelocKind absolute, bool positionIndependent)
+    public void Emit(ObjectFile obj, HashSet<string> defined, string section, string start, string end)
     {
-        bool written = !pcRelative && positionIndependent;
-        Section s = new(written ? ".data.rel.ro" + section : section, written ? SectionKind.Data : SectionKind.ReadOnlyData)
+        // A METADATA SECTION (DescriptorLayout.StackMapsSection), read-only in
+        // every image: the base is the code's distance from the table's
+        // start, pending until the link (StackMapTable.Encode wrote it).
+        Section s = new(section, SectionKind.ReadOnlyData)
         {
             Align = layout.WordBytes,
         };
         obj.Sections.Add(s);
         StackMapTable.Encode(_functions, s.Bytes, layout);
-        if (_base is not null) s.Relocs.Add(new Relocation(StackMapTable.BaseOffset, _base, 0, pcRelative ? RelocKind.Rel32 : absolute));
+        if (_base is not null) s.Relocs.Add(new Relocation(StackMapTable.BaseOffset, _base, 0, RelocKind.MetaRef));
         obj.Symbols.Add(new Symbol { Name = start, Section = s, Offset = 0, Size = s.Bytes.Count, Global = false });
         obj.Symbols.Add(new Symbol { Name = end, Section = s, Offset = s.Bytes.Count, Size = 0, Global = false });
         defined.Add(start);

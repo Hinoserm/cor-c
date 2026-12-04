@@ -627,7 +627,7 @@ public sealed partial class Lowering
         }
         int w = _t.WordSize, header = _t.ObjectHeaderBytes;
         VReg vtable = Numbered(_e, _e.Load(IrTypes.Word, from, 0));
-        VReg size = Numbered(_e, _e.Load(IrTypes.Word, vtable, DescSize * w - _t.DescriptorBytes));
+        VReg size = Numbered(_e, ReadHeadWord(_e, vtable, DescSize));
         VReg made = AllocateDynamic(call, size, described: true);
         _e.Store(R(made), R(vtable), 0, w);
         _e.Emit(Opcode.MemCopy, null, R(_e.Binary(Opcode.Add, made, header)), R(_e.Binary(Opcode.Add, from, header)),
@@ -677,7 +677,7 @@ public sealed partial class Lowering
             Require(values);
             Block copy = _f.NewBlock("valueblocks");
             Block copied = _f.NewBlock("cloned");
-            VReg flags = _e.Load(IrTypes.Word, vtable, DescGcFlags * w - _t.DescriptorBytes);
+            VReg flags = ReadHeadWord(_e, vtable, DescGcFlags);
             _e.Branch(_e.Binary(Opcode.Ne, _e.Binary(Opcode.And, flags, GcValueBlocks), 0), copy, copied);
             _e.SetBlock(copy);
             _e.Call(CallLabel(values), IrType.Void, R(made));
@@ -719,16 +719,18 @@ public sealed partial class Lowering
     /// </summary>
     private (byte[] Words, List<DataReloc> Relocs) ValueBlockList(Node at, IReadOnlyList<(int Offset, TypeSymbol Struct)> blocks, int start)
     {
-        int w = _t.WordSize;
-        byte[] words = new byte[(1 + 3 * blocks.Count) * w];
+        // 32-bit words on both targets (DescriptorLayout): a count, then per
+        // block its offset, its size and its copier, a code field (or 0).
+        const int u = DescriptorLayout.WordBytes;
+        byte[] words = new byte[(1 + 3 * blocks.Count) * u];
         List<DataReloc> relocs = new();
-        WriteWord(words, 0, blocks.Count);
+        Put32(words, 0, blocks.Count);
         for (int i = 0; i < blocks.Count; i++)
         {
             (int offset, TypeSymbol held) = blocks[i];
-            WriteWord(words, (1 + 3 * i) * w, offset);
-            WriteWord(words, (2 + 3 * i) * w, Math.Max(1, held.InstanceSize));
-            if (HasStructFields(held)) relocs.Add(new DataReloc(start + (3 + 3 * i) * w, StructCopier(at, held), 0));
+            Put32(words, (1 + 3 * i) * u, offset);
+            Put32(words, (2 + 3 * i) * u, Math.Max(1, held.InstanceSize));
+            if (HasStructFields(held)) relocs.Add(new DataReloc(start + (3 + 3 * i) * u, StructCopier(at, held), 0, DataField.Code));
         }
         return (words, relocs);
     }
@@ -1265,7 +1267,7 @@ public sealed partial class Lowering
                 VReg typeOf = _f.NewReg(IrTypes.Word, "gettype");
                 Block asDelegate = _f.NewBlock("gettypedelegate"), typed = _f.NewBlock("gettypeend");
                 _e.CopyTo(typeOf, R(own));
-                VReg flags = _e.Load(IrType.I32, own, DescFlags * _t.WordSize, 4);
+                VReg flags = _e.Load(IrType.I32, own, Head(DescFlags), 4);
                 _e.Branch(_e.Binary(Opcode.And, flags, TypeFlagDelegateObject), asDelegate, typed);
                 _e.SetBlock(asDelegate);
                 Require(delegateType);
@@ -1387,7 +1389,7 @@ public sealed partial class Lowering
                     _e.Branch(v, strCheck, strOk);
                     _e.SetBlock(strCheck);
                     VReg strVt = _e.Load(IrTypes.Word, v, 0);
-                    VReg strFlags = Numbered(_e, _e.Load(IrType.I32, strVt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+                    VReg strFlags = Numbered(_e, _e.Load(IrType.I32, strVt, AtAnchor(DescFlags)));
                     _e.Branch(_e.Binary(Opcode.And, strFlags, 2), strOk, strBad);
                     _e.SetBlock(strBad);
                     CastFailed(v, to);
@@ -1842,7 +1844,7 @@ public sealed partial class Lowering
         // a box's descriptor a value type's, an interface's its own.
         if (target.Prim == Prim.Type && m.Name is "IsValueType" or "IsEnum" or "IsInterface" or "IsPrimitive" or "IsArray" or "IsClass" or "IsAbstract")
         {
-            VReg flags = Numbered(_e, _e.Load(IrType.I32, obj, DescFlags * _t.WordSize, 4, false));
+            VReg flags = Numbered(_e, _e.Load(IrType.I32, obj, Head(DescFlags), 4, false));
             int bits = m.Name switch
             {
                 "IsValueType" => TypeFlagValue, "IsEnum" => TypeFlagEnum, "IsInterface" => TypeFlagInterface,
@@ -1865,19 +1867,22 @@ public sealed partial class Lowering
         // an array, a sequence).
         if (target.Prim == Prim.Type && m.Name == "BaseDescriptor$")
         {
-            int w = _t.WordSize;
-            VReg depth = Numbered(_e, _e.Load(IrType.I32, obj, DescDepth * w, 4, true));
+            // The display at a depth only run time knows: inline or deep, and
+            // maybe another image's (DescriptorLayout), asked of the runtime
+            // (Runtime.DisplayAt), which decodes it.
+            VReg depth = Numbered(_e, _e.Load(IrType.I32, obj, Head(DescDepth), 4, true));
             VReg below = _f.NewReg(IrTypes.Word, "basedesc");
             Block read = _f.NewBlock("basedescread");
             Block done = _f.NewBlock("basedescend");
             _e.CopyTo(below, Imm(0, IrTypes.Word));
             _e.Branch(_e.Binary(Opcode.GtS, depth, 0), read, done);
             _e.SetBlock(read);
-            VReg display = _e.Load(IrTypes.Word, obj, DescDisplay * w);
-            VReg index = _e.Binary(Opcode.Sub, depth, 1);
-            VReg wide = IrTypes.Word == IrType.I32 ? index : _e.Unary(Opcode.SExt32, index);
-            VReg at = _e.Binary(Opcode.Add, R(display), R(_e.Binary(Opcode.Mul, wide, w)), IrTypes.Word);
-            _e.CopyTo(below, R(_e.Load(IrTypes.Word, at, 0)));
+            if (RuntimeMethod("DisplayAt", 2) is MethodSymbol displayAt)
+            {
+                Require(displayAt);
+                VReg index = _e.Binary(Opcode.Sub, depth, 1);
+                _e.CopyTo(below, R(_e.Call(CallLabel(displayAt), IrTypes.Word, R(AsParam(obj, displayAt.Params[0].Type)), R(AsParam(index, displayAt.Params[1].Type)))!));
+            }
             _e.Jump(done);
             _e.SetBlock(done);
             return below;
@@ -1887,14 +1892,14 @@ public sealed partial class Lowering
         // there is its type context.
         if (target.Prim == Prim.Type && m.Name == "NullableUnderlying$")
         {
-            VReg nullableFlags = Numbered(_e, _e.Load(IrType.I32, obj, DescFlags * _t.WordSize, 4, false));
+            VReg nullableFlags = Numbered(_e, _e.Load(IrType.I32, obj, Head(DescFlags), 4, false));
             VReg underlying = _f.NewReg(IrTypes.Word, "underlying");
             Block readUnderlying = _f.NewBlock("nullableof");
             Block underlyingEnd = _f.NewBlock("nullableofend");
             _e.CopyTo(underlying, Imm(0, IrTypes.Word));
             _e.Branch(_e.Binary(Opcode.And, nullableFlags, TypeFlagNullable), readUnderlying, underlyingEnd);
             _e.SetBlock(readUnderlying);
-            _e.CopyTo(underlying, R(_e.Load(IrTypes.Word, obj, DescElement * _t.WordSize)));
+            _e.CopyTo(underlying, R(ReadHeadRefFromStart(_e, obj, DescElement, DataField.Identity)));
             _e.Jump(underlyingEnd);
             _e.SetBlock(underlyingEnd);
             return underlying;
@@ -1907,7 +1912,7 @@ public sealed partial class Lowering
                 : target.IsArray ? _e.Unary(Opcode.ArrayLength, R(obj), IrType.I32) : CountOf(_e, obj);
         if (m.Name == "LongLength")
             return _e.Unary(Opcode.SExt32, R(_e.Unary(Opcode.ArrayLength, R(obj), IrType.I32)), IrType.I64);
-        VReg full = FullNameOf(_e, _e.Load(IrTypes.Word, obj, DescName * _t.WordSize));
+        VReg full = FullNameOf(_e, ReadHeadRefFromStart(_e, obj, DescName, DataField.Same, nullable: false));
         if (m.Name == "Namespace")
         {
             MethodSymbol? space = StringMethod(m, Prelude.TypeNamespaceMethod, 1, "a type's namespace");
@@ -2732,7 +2737,7 @@ public sealed partial class Lowering
         _e.Branch(obj, some, end);
         _e.SetBlock(some);
         VReg vt = _e.Load(IrTypes.Word, obj, 0);
-        VReg flags = Numbered(_e, _e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+        VReg flags = Numbered(_e, _e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
         VReg bit = _e.Binary(Opcode.And, flags, 2);
         _e.CopyTo(result, R(_e.Binary(Opcode.Ne, R(bit), Imm(0, IrType.I32), IrType.I32)));
         _e.Jump(end);
@@ -2811,10 +2816,16 @@ public sealed partial class Lowering
                 _e.Branch(boxedFace, yes, scan);
                 _e.SetBlock(scan);
             }
-            // Scan the zero-terminated interface array.
+            // Scan the counted interface list (DescriptorLayout): word 4
+            // names it, null for a type that implements none; its entries
+            // are identity fields from its start.
             VReg wanted = _e.Address(InterfaceDescriptor(want));
+            VReg list = ReadHeadRef(_e, vt, DescInterfaces, DataField.Same, nullable: true);
+            VReg left = _f.NewReg(IrTypes.Word, "ifcleft");
             VReg cursor = _f.NewReg(IrTypes.Word, "ifc");
-            _e.CopyTo(cursor, R(_e.Load(IrTypes.Word, desc, DescInterfaces * w)));
+            _e.CopyTo(left, Imm(0, IrTypes.Word));
+            _e.CopyTo(cursor, R(list));
+            Block counted = _f.NewBlock("tlist");
             Block loop = _f.NewBlock("tscan");
             Block more = _f.NewBlock("tmore");
             // A VARIANT INTERFACE OR DELEGATE the object's class does not
@@ -2843,7 +2854,7 @@ public sealed partial class Lowering
                 exhausted = _f.NewBlock("tarrface");
                 Block savedBlock = _e.Block;
                 _e.SetBlock(exhausted);
-                VReg flags = Numbered(_e, _e.Load(IrType.I32, desc, DescFlags * w));
+                VReg flags = Numbered(_e, _e.Load(IrType.I32, desc, Head(DescFlags)));
                 VReg array = _e.Binary(Opcode.Eq, R(_e.Binary(Opcode.And, flags, 3)), Imm(1, IrType.I32), IrType.I32);
                 if (ArrayFaceElement(want) is null || RuntimeMethod("DescribedAs", 2) is not MethodSymbol askArray)
                 {
@@ -2861,15 +2872,19 @@ public sealed partial class Lowering
                 }
                 _e.SetBlock(savedBlock);
             }
+            _e.Branch(list, counted, loop);
+            _e.SetBlock(counted);
+            _e.CopyTo(left, R(ReadTableCount(_e, list)));
             _e.Jump(loop);
             _e.SetBlock(loop);
-            VReg entry = _e.Load(IrTypes.Word, cursor, 0);
-            _e.Branch(entry, more, exhausted);
+            _e.Branch(left, more, exhausted);
             _e.SetBlock(more);
+            _e.CopyTo(cursor, R(_e.Binary(Opcode.Add, cursor, DescriptorLayout.WordBytes)));
+            _e.CopyTo(left, R(_e.Binary(Opcode.Sub, left, 1)));
+            VReg entry = DecodeRef(list, _e.Load(IrType.I32, cursor, 0), MayBeIndirect);
             Block advance = _f.NewBlock("tnext");
             _e.Branch(_e.Binary(Opcode.Eq, entry, wanted), yes, advance);
             _e.SetBlock(advance);
-            _e.CopyTo(cursor, R(_e.Binary(Opcode.Add, cursor, w)));
             _e.Jump(loop);
         }
         else
@@ -2882,17 +2897,29 @@ public sealed partial class Lowering
                 // Not an array, it is a class like any other -- a rectangular
                 // array's (__RectangularArray) derives from Array -- and the
                 // test below asks its bases.
-                VReg kind = _e.Binary(Opcode.And, _e.Load(IrTypes.Word, desc, DescFlags * w), 3);
+                VReg kind = _e.Binary(Opcode.And, _e.Load(IrType.I32, desc, Head(DescFlags)), 3);
                 Block asClass = _f.NewBlock("tarrayclass");
                 _e.Branch(_e.Binary(Opcode.Eq, kind, 1), yes, asClass);
                 _e.SetBlock(asClass);
             }
-            VReg depth = Numbered(_e, _e.Load(IrType.I32, desc, DescDepth * w));
+            VReg depth = Numbered(_e, _e.Load(IrType.I32, desc, Head(DescDepth)));
             Block deep = _f.NewBlock("tdeep");
             _e.Branch(_e.Binary(Opcode.GeS, depth, want.Depth), deep, no);
             _e.SetBlock(deep);
-            VReg display = _e.Load(IrTypes.Word, desc, DescDisplay * w);
-            VReg entry = _e.Load(IrTypes.Word, display, (long)want.Depth * w);
+            // THE DISPLAY'S ENTRY AT ITS DEPTH (DescriptorLayout): inline for
+            // a class shallower than eight, in the deep display past them --
+            // which a class this deep always has (its depth said so above).
+            VReg entry;
+            if (want.Depth < DescriptorLayout.InlineDisplay)
+            {
+                entry = ReadRef(_e, vt, DescriptorLayout.DisplayEntryAt(want.Depth), DataField.Identity, nullable: false);
+            }
+            else
+            {
+                VReg deepTable = ReadHeadRef(_e, vt, DescDeepDisplay, DataField.Same, nullable: false);
+                entry = ReadRef(_e, deepTable, DescriptorLayout.DeepEntriesAt + (long)(want.Depth - DescriptorLayout.InlineDisplay) * DescriptorLayout.WordBytes,
+                    DataField.Identity, nullable: false);
+            }
             VReg wanted = _e.Address(ClassDescriptor(want));
             _e.Branch(_e.Binary(Opcode.Eq, entry, wanted), yes, no);
         }
@@ -2918,9 +2945,8 @@ public sealed partial class Lowering
         Type? argument = want.TemplateArgTypes.Count == 1 ? want.TemplateArgTypes[0] : null;
         BoxedFaces.Face face = BoxedFaces.Of(want, argument);
         if (face == BoxedFaces.Face.None) return null;
-        int w = _t.WordSize;
         VReg Is(string descriptor) => _e.Binary(Opcode.Eq, R(desc), R(_e.Address(descriptor)), IrType.I32);
-        VReg flags = Numbered(_e, _e.Load(IrType.I32, desc, DescFlags * w));
+        VReg flags = Numbered(_e, _e.Load(IrType.I32, desc, Head(DescFlags)));
         VReg Flagged(int flag) => _e.Binary(Opcode.Ne, R(_e.Binary(Opcode.And, flags, flag)), new ImmOperand(0, IrType.I32), IrType.I32);
         switch (face)
         {
@@ -3055,7 +3081,7 @@ public sealed partial class Lowering
             _e.SetBlock(other);
             // An array, not a string, of references (TypeFlagReferenceElements):
             // not one of structs holding references, nor of Nullable cells.
-            VReg flags = Numbered(_e, _e.Load(IrTypes.Word, vt, DescFlags * w - _t.DescriptorBytes));
+            VReg flags = Numbered(_e, ReadHeadWord(_e, vt, DescFlags));
             VReg kind = _e.Binary(Opcode.And, flags, 3 | TypeFlagReferenceElements);
             _e.CopyTo(result, R(_e.Binary(Opcode.Eq, R(kind), Imm(1 | TypeFlagReferenceElements, IrTypes.Word), IrType.I32)));
         }
@@ -3237,9 +3263,9 @@ public sealed partial class Lowering
         TypeSymbol shared = _b.TypeOf(at.CanonSelf!).Symbol ?? throw new InvalidOperationException("a shared copy's `this` has no class");
         VReg self = Eval(at.CanonSelf!);
         VReg vt = _e.Load(IrTypes.Word, self, 0);
-        VReg context = _e.Load(IrTypes.Word, vt, (long)DescTypeContext * w - _t.DescriptorBytes, immutable: true);
-        VReg table = _e.Load(IrTypes.Word, context, (long)ContextDepth(shared) * w, immutable: true);
-        return _e.Load(IrTypes.Word, table, (long)(at.CanonSlot + 1) * w, immutable: true);
+        VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
+        VReg table = ReadRef(_e, context, (long)ContextDepth(shared) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
+        return ReadRef(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true);
     }
 
     /// <summary>
@@ -3253,16 +3279,16 @@ public sealed partial class Lowering
         TypeSymbol self = _b.TypeOf(at.CanonSelf!).Symbol ?? throw new InvalidOperationException("a shared copy's `this` has no class");
         VReg obj = Eval(at.CanonSelf!);
         VReg vt = _e.Load(IrTypes.Word, obj, 0);
-        VReg context = _e.Load(IrTypes.Word, vt, (long)DescTypeContext * w - _t.DescriptorBytes, immutable: true);
-        VReg table = _e.Load(IrTypes.Word, context, (long)ContextDepth(self) * w, immutable: true);
-        VReg count = Numbered(_e, _e.Load(IrTypes.Word, table, 0, immutable: true));
+        VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
+        VReg table = ReadRef(_e, context, (long)ContextDepth(self) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
+        VReg count = Numbered(_e, ReadTableCount(_e, table));
         VReg result = _f.NewReg(IrTypes.Word, "madevt");
         Block read = _f.NewBlock("maderead");
         Block own = _f.NewBlock("madeown");
         Block done = _f.NewBlock("madedone");
         _e.Branch(_e.Binary(Opcode.LtU, Imm(at.CanonSlot, IrTypes.Word), R(count), IrType.I32), read, own);
         _e.SetBlock(read);
-        VReg entry = _e.Load(IrTypes.Word, table, (long)(at.CanonSlot + 1) * w);
+        VReg entry = ReadRef(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true);
         Block present = _f.NewBlock("madehave");
         _e.Branch(entry, present, own);
         _e.SetBlock(present);
@@ -3331,16 +3357,16 @@ public sealed partial class Lowering
         TypeSymbol self = _b.TypeOf(at.CanonSelf!).Symbol ?? throw new InvalidOperationException("a shared copy's `this` has no class");
         VReg obj = Eval(at.CanonSelf!);
         VReg vt = _e.Load(IrTypes.Word, obj, 0);
-        VReg context = _e.Load(IrTypes.Word, vt, (long)DescTypeContext * w - _t.DescriptorBytes, immutable: true);
-        VReg table = _e.Load(IrTypes.Word, context, (long)ContextDepth(self) * w, immutable: true);
-        VReg count = Numbered(_e, _e.Load(IrTypes.Word, table, 0, immutable: true));
+        VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
+        VReg table = ReadRef(_e, context, (long)ContextDepth(self) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
+        VReg count = Numbered(_e, ReadTableCount(_e, table));
         VReg result = _f.NewReg(IrTypes.Word, "canonty");
         Block read = _f.NewBlock("canontyread");
         Block end = _f.NewBlock("canontyend");
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(_e.Binary(Opcode.LtU, Imm(at.CanonSlot, IrTypes.Word), R(count), IrType.I32), read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(_e.Load(IrTypes.Word, table, (long)(at.CanonSlot + 1) * w)));
+        _e.CopyTo(result, R(ReadRef(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true)));
         _e.Jump(end);
         _e.SetBlock(end);
         return result;
@@ -3415,9 +3441,9 @@ public sealed partial class Lowering
     {
         int w = _t.WordSize;
         VReg vt = _e.Load(IrTypes.Word, self, 0);
-        VReg context = _e.Load(IrTypes.Word, vt, (long)DescTypeContext * w - _t.DescriptorBytes, immutable: true);
-        VReg table = _e.Load(IrTypes.Word, context, (long)ContextDepth(owner) * w, immutable: true);
-        return _e.Load(IrTypes.Word, table, (long)(entry + 1) * w, immutable: true);
+        VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
+        VReg table = ReadRef(_e, context, (long)ContextDepth(owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
+        return ReadRef(_e, table, (long)(entry + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true);
     }
 
     /// <summary>
@@ -3472,9 +3498,9 @@ public sealed partial class Lowering
         int w = _t.WordSize;
         int start = 2 * parameters + call.HiddenNeedBase;
         VReg vt = _e.Load(IrTypes.Word, from, 0);
-        VReg context = _e.Load(IrTypes.Word, vt, (long)DescTypeContext * w - _t.DescriptorBytes, immutable: true);
-        VReg table = _e.Load(IrTypes.Word, context, (long)ContextDepth(owner) * w, immutable: true);
-        VReg count = Numbered(_e, _e.Load(IrTypes.Word, table, 0, immutable: true));
+        VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
+        VReg table = ReadRef(_e, context, (long)ContextDepth(owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
+        VReg count = Numbered(_e, ReadTableCount(_e, table));
         VReg result = _f.NewReg(IrTypes.Word, "tdictarg");
         result.Number = true;
         Block holds = _f.NewBlock("tdicthas");
@@ -3570,9 +3596,9 @@ public sealed partial class Lowering
             }
             int w = _t.WordSize;
             VReg vt = _e.Load(IrTypes.Word, contextSelf, 0);
-            VReg context = _e.Load(IrTypes.Word, vt, (long)DescTypeContext * w - _t.DescriptorBytes, immutable: true);
-            VReg table = _e.Load(IrTypes.Word, context, (long)ContextDepth(running.Owner) * w, immutable: true);
-            return R(_e.Load(IrTypes.Word, table, (long)(2 * t.CanonParam + 1) * w, immutable: true));
+            VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
+            VReg table = ReadRef(_e, context, (long)ContextDepth(running.Owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
+            return R(ReadRef(_e, table, (long)(2 * t.CanonParam + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true));
         }
         return statics && ShapeDescriptor(t) is string named ? R(_e.Address(named)) : Imm(0, IrTypes.Word);
     }
@@ -6684,7 +6710,7 @@ public sealed partial class Lowering
     /// <summary>A type's descriptor rendered as Type.ToString renders it (Prelude.TypeTextMethod).</summary>
     private VReg TypeText(Expr at, VReg type)
     {
-        VReg full = FullNameOf(_e, _e.Load(IrTypes.Word, type, DescName * _t.WordSize));
+        VReg full = FullNameOf(_e, ReadHeadRefFromStart(_e, type, DescName, DataField.Same, nullable: false));
         MethodSymbol? text = HasStringMethod(Prelude.TypeTextMethod)
             ? StringMethod(at, Prelude.TypeTextMethod, 1, "a type's text") : null;
         return text is null ? full : _e.Call(CallLabel(text), IrTypes.Word, R(full))!;
@@ -6912,7 +6938,7 @@ public sealed partial class Lowering
             // the slot behind that is somebody else's data. Reading it and calling
             // through it is how `object b = "hi"; "b " + b` crashed.
             Block text = _f.NewBlock("tstext");
-            VReg flags = Numbered(_e, _e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+            VReg flags = Numbered(_e, _e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
             _e.Branch(_e.Binary(Opcode.And, flags, 2), text, call);
             _e.SetBlock(text);
             _e.CopyTo(result, R(obj));

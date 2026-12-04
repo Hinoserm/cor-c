@@ -81,7 +81,7 @@ public sealed class X64Backend : IBackend
     public bool SafepointPolls { get; set; }
 
     /// <summary>
-    /// Whether the object carries its stack maps (`.corsac.stackmaps`): at
+    /// Whether the object carries its stack maps (DescriptorLayout.StackMapsSection): at
     /// each call, the spill slots, the IR frame slot words and the
     /// callee-saved registers holding live references -- the table i386
     /// writes (StackMapTable), in x86-64's layout (StackMapLayout.X64).
@@ -291,11 +291,12 @@ public sealed class X64Backend : IBackend
                 maps.Function<MInstr>(name, start, m.Frame.Size, FamilyObject.SavedMask(m), m.FramePointerFree, encoder.CallSites, m.Safepoints,
                     m.Frame.SlotRanges(), m.SlotLiveness);
 
-            // Jump tables: eight-byte absolute addresses of the blocks, which
-            // the loader relocates in a shared object.
+            // Jump tables: eight-byte absolute addresses of the blocks where the
+            // image stays where it was linked; a moving one's, the blocks'
+            // distances from the table's start (DescriptorLayout).
             // (Against the body's name: a way in from Windows' stub is under the function's, X86Backend's bodyName.)
-            Corsac.Lang.Backends.ObjectData.JumpTables<MBlock>(obj, PositionIndependent ? relocatedConstants : rodata, defined, name,
-                encoder.Tables, block => block.Offset, 8, RelocKind.Abs64);
+            Corsac.Lang.Backends.ObjectData.JumpTables<MBlock>(obj, PositionIndependent ? Corsac.Lang.Backends.ObjectData.MetaSection(obj, DescriptorLayout.TablesSection) : rodata, defined, name,
+                encoder.Tables, block => block.Offset, 8, RelocKind.Abs64, relative: PositionIndependent);
             encoder.ReleaseFunction();
             // (Only where nothing reads a body after Generate: Driver sets
             // ReleaseBodies off where the object is to carry the module's IR.)
@@ -312,13 +313,13 @@ public sealed class X64Backend : IBackend
         // the section is read-only in a shared object too.
         if (StackMaps)
             maps.Emit(obj, defined, Corsac.Lang.X86.X86Backend.StackMapSection, Corsac.Lang.X86.X86Backend.StackMapStart,
-                Corsac.Lang.X86.X86Backend.StackMapEnd, pcRelative: true, RelocKind.Abs64, PositionIndependent);
+                Corsac.Lang.X86.X86Backend.StackMapEnd);
 
-        // The frame table: the x86 format, whose one address is 32 bits. In
-        // long mode it is the distance from the word to the first function
-        // (PC32), which a shared object loaded anywhere can hold without the
-        // loader's help; the runtime's TableAddress reads it back.
-        FamilyObject.PlaceFrameTable(obj, rodata, frames, defined, pcRelative: true);
+        // The frame table: the x86 format, its one address the first
+        // function's distance from the table's start, a metadata reference
+        // (DescriptorLayout) on both targets; the runtime's TableAddress
+        // reads it back.
+        FamilyObject.PlaceFrameTable(obj, frames, defined);
 
         spills?.Table(module, pointerBytes: 8, errors);
 
@@ -400,7 +401,7 @@ public sealed class X64Backend : IBackend
         Corsac.Lang.Opt.SharedTrapFrees.Run(f);
         // Frame slots whose lives do not meet share their bytes (SlotShare).
         Corsac.Lang.Opt.SlotShare.Run(f);
-        MFunction m = Selector.RunLong(f, errors, isExternal, _streamCopy, _streamFill, PositionIndependent && !RelocatedText);
+        MFunction m = Selector.RunLong(f, errors, isExternal, _streamCopy, _streamFill, PositionIndependent && !RelocatedText, relativeTables: PositionIndependent);
         m.RealignsStack = entry;
         m.StackAtSixteen = Hosted;
         if (errors.Count > before)

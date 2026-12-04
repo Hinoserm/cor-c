@@ -522,13 +522,19 @@ public sealed partial class Escape
             if (!elements.Contains(offset)) elements.Add(offset);
         }
         int w = Target.Current.WordSize;
+        // THE MAP IS METADATA (DescriptorLayout): 32-bit units on both targets
+        // -- its count (with ElementMapFlag), the field bits, the element bits,
+        // one bit a machine word of the object -- named by header word 11, a
+        // same field.
+        const int u = DescriptorLayout.WordBytes;
+        int ownedAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.OwnedMap);
         Dictionary<string, DataItem> items = new(StringComparer.Ordinal);
         foreach (DataItem d in m.Data) items[d.Name] = d;
         foreach (DataItem d in m.Data.Where(d => d.Name.StartsWith("t_", StringComparison.Ordinal)).ToList())
         {
             HashSet<string> owners = FieldOwners(items, d.Name);
             List<long> mine = owners.Where(offsets.ContainsKey).SelectMany(a => offsets[a]).Distinct().Order().ToList();
-            if (mine.Count == 0 || d.Bytes.Length < 12 * w || mine.Any(o => o % w != 0) || d.Relocs.Any(r => r.Offset == 11 * w)) continue;
+            if (mine.Count == 0 || !d.Descriptor || d.Bytes.Length < DescriptorLayout.LeastBytes || mine.Any(o => o % w != 0) || d.Relocs.Any(r => r.Offset == ownedAt)) continue;
             int words = (int)(mine.Max() / w) + 1;
             uint[] bits = new uint[(words + 31) / 32];
             foreach (long o in mine) bits[(int)(o / w) / 32] |= 1u << (int)(o / w % 32);
@@ -537,14 +543,14 @@ public sealed partial class Escape
             List<long> elementsMine = owners.Where(elementOffsets.ContainsKey).SelectMany(a => elementOffsets[a]).Distinct().Where(mine.Contains).ToList();
             uint[] elementBits = new uint[elementsMine.Count > 0 ? bits.Length : 0];
             foreach (long o in elementsMine) elementBits[(int)(o / w) / 32] |= 1u << (int)(o / w % 32);
-            byte[] block = new byte[(1 + bits.Length + elementBits.Length) * w];
+            byte[] block = new byte[(1 + bits.Length + elementBits.Length) * u];
             long countWord = words | (elementBits.Length > 0 ? ElementMapFlag : 0);
-            for (int k = 0; k < w; k++) block[k] = (byte)(countWord >> (8 * k));
-            for (int i = 0; i < bits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + i) * w + k] = (byte)(bits[i] >> (8 * k));
-            for (int i = 0; i < elementBits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + bits.Length + i) * w + k] = (byte)(elementBits[i] >> (8 * k));
+            for (int k = 0; k < u; k++) block[k] = (byte)(countWord >> (8 * k));
+            for (int i = 0; i < bits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + i) * u + k] = (byte)(bits[i] >> (8 * k));
+            for (int i = 0; i < elementBits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + bits.Length + i) * u + k] = (byte)(elementBits[i] >> (8 * k));
             string sym = "om_" + d.Name[2..];
-            m.Data.Add(new DataItem(sym, block) { ReadOnly = true, Exported = false, Align = w });
-            d.Relocs.Add(new DataReloc(11 * w, sym, 0));
+            m.Data.Add(new DataItem(sym, block) { ReadOnly = true, Metadata = true, Exported = false, Align = u });
+            d.Relocs.Add(new DataReloc(ownedAt, sym, 0, DataField.Same));
         }
         // A FRAME OBJECT'S OWNED FIELDS GO WITH IT, as OwnedFields has them
         // (FreeFramedOwnedFields): an object this run promoted to its frame

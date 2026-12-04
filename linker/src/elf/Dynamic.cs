@@ -380,7 +380,9 @@ public static partial class Linker
         /// PC-relative word the loader fixes (R_386_PC32 in the text; on
         /// x86-64 R_X86_64_PC32, for a datum `[rip + name]` too), not
         /// through a PLT entry or a GOT slot: a module linked
-        /// --relocated-text, whose binder writes its text (Linker.LinkModule).
+        /// --relocated-text, whose binder writes its text (Linker.LinkModule),
+        /// and its metadata's references to the kernel in .data.rel.ro
+        /// (ScanMetaRef).
         /// </summary>
         public bool DirectCalls { get; set; }
 
@@ -607,7 +609,7 @@ public static partial class Linker
             errors.Add($"a metadata word of no field kind at {where}");
             return;
         }
-        if (dyn.DirectCalls)
+        if (LoaderWritesMeta(dyn, pending))
         {
             // RELA: the entry's addend is the target's offset plus the word's
             // distance; REL keeps the same sum in the word (DynamicValue).
@@ -632,6 +634,20 @@ public static partial class Linker
                 break;
         }
     }
+
+    /// <summary>
+    /// WHETHER THE LOADER WRITES A METADATA WORD NAMING ANOTHER IMAGE: every
+    /// kind in an image whose binder writes its words where they lie
+    /// (DirectCalls: a module, its kernel in reach); and a function named
+    /// from an i386 shared object's metadata, whose PLT entry jumps through
+    /// EBX (`jmp [ebx + slot]`) and so serves only a caller whose EBX is this
+    /// object's GOT -- a vtable slot is called from any image -- while a
+    /// PC-relative word, which i386 wraps, always reaches: R_386_PC32, the
+    /// loader's (glibc's elf_machine_rel, the kernel's binder). Long mode's
+    /// PLT entries are RIP-relative and serve every caller.
+    /// </summary>
+    private static bool LoaderWritesMeta(Dyn dyn, int pending)
+        => dyn.DirectCalls || !dyn.LongMode && dyn.Shared && (pending & 3) == (int)DescriptorLayout.FieldKind.Code;
 
     /// <summary>
     /// The x86-64 cases. Code reaches everything RIP-relative, so a place in
@@ -874,7 +890,8 @@ public static partial class Linker
                 }
                 foreach (Relocation r in s.Relocs)
                 {
-                    if (NeedsLoaderWrite(dyn, r.Kind, own.Contains(r.Symbol) || global.Contains(r.Symbol)))
+                    bool defined = own.Contains(r.Symbol) || global.Contains(r.Symbol);
+                    if (NeedsLoaderWrite(dyn, r.Kind, defined) || r.Kind == RelocKind.MetaRef && !defined && LoaderWritesMeta(dyn, Pending(s, r)))
                     {
                         moved.Add(s);
                         break;
@@ -898,7 +915,15 @@ public static partial class Linker
     /// </summary>
     private static bool NeedsLoaderWrite(Dyn dyn, RelocKind kind, bool defined)
         => kind == (dyn.LongMode ? RelocKind.Abs64 : RelocKind.Abs32) ? !defined || dyn.Shared
-         : kind is RelocKind.Rel32 or RelocKind.Plt32 or RelocKind.MetaRef && !defined && dyn.DirectCalls;
+         : kind is RelocKind.Rel32 or RelocKind.Plt32 && !defined && dyn.DirectCalls;
+
+    /// <summary>A metadata word's pending distance and kind, read where the section is (its bytes, or its file).</summary>
+    private static int Pending(Section s, Relocation r)
+    {
+        Span<byte> word = stackalloc byte[4];
+        if (!s.ReadAt(r.Offset, word)) return 0;
+        return System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(word);
+    }
 
     private static void NeedDynReloc(Dyn dyn, Placed p, Relocation r, RelocKind kind, string where, long addend = 0)
     {
@@ -1104,7 +1129,7 @@ public static partial class Linker
                 // The target's (or its slot's, or its stub's) address less
                 // the word's anchor (Linker.MetaValue).
                 int pending = p.Bytes.ReadInt32(r.Offset);
-                if (d is null && dyn.DirectCalls)
+                if (d is null && LoaderWritesMeta(dyn, pending))
                 {
                     // The binder adds the kernel's name less the place: REL
                     // keeps the target's offset and the word's distance in

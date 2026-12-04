@@ -35,6 +35,18 @@ public static class IrInfo
     }
 
     /// <summary>
+    /// THE READ OF A VTABLE SLOT (Lowering.ReadSlot): a metadata reference read
+    /// of a code field from the vtable itself (Opcode.LoadRef, its anchor the
+    /// operand), or, with --absolute-slots, a word's load. Either way its
+    /// operand is the vtable (an object's word 0) and its Offset the slot's
+    /// distance from it: what every pass that names a virtual call by its slot
+    /// reads, the one test of the shape.
+    /// </summary>
+    public static bool IsSlotRead(Instr? i)
+        => i is { Op: Opcode.LoadRef } r ? r.RefField == Corsac.Lang.Ir.DescriptorLayout.FieldKind.Code && r.RefAnchor == 0 && r.Operands.Count == 1
+            : i is { Op: Opcode.Load } l && Corsac.Lang.Lower.Lowering.AbsoluteSlots && l.Size == IrTypes.Word.Bytes() && l.Operands.Count == 1;
+
+    /// <summary>
     /// Whether an instruction with an unused result may be removed. Anything
     /// that writes memory, calls, traps, or can fault stays: division may
     /// trap on zero, and the IR promises nothing about where, so a division
@@ -49,6 +61,11 @@ public static class IrInfo
             // program no longer needs -- the collector's note it fed dropped
             // (Escape.IsThreadNote) -- goes.
             case Opcode.Call when i.Callee == Corsac.Lang.X86.MachineIntrinsics.CallerRegister:
+                return true;
+            // A METADATA REFERENCE READ: the link's data, through a record the
+            // compiled code holds (a type's anchor, a table): pure, as an
+            // immutable load is.
+            case Opcode.LoadRef:
                 return true;
             case Opcode.Load:
             case Opcode.ArrayLength:

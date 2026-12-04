@@ -272,7 +272,7 @@ internal static class DuplicateCutter
 
         public static StackMaps? Read(ObjectFile obj, Section code)
         {
-            Section? s = obj.Sections.FirstOrDefault(s => s.Name.EndsWith(".corsac.stackmaps", StringComparison.Ordinal));
+            Section? s = obj.Sections.FirstOrDefault(s => s.Name == DescriptorLayout.StackMapsSection);
             if (s is null || s.Bytes.Count == 0) return null;
             StackMaps m = new() { Section = s };
             // Functions with their sites, as varints.

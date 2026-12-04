@@ -58,10 +58,14 @@ public sealed partial class Lowering
             return sym;
         }
 
+        // A TABLE, NOT AN ARRAY (DescriptorLayout): its count, then each
+        // member's name, a reference to its string literal (a same field) --
+        // read by the runtime's Enum routines through its address; nothing
+        // hands it to a program (Enum.GetNames copies).
         List<KeyValuePair<string, long>> members = EnumMembers(e);
-        int w = _t.WordSize;
-        byte[] block = new byte[_t.ArrayHeaderBytes + members.Count * w];
-        WriteWord(block, _t.ArrayCountOffset, members.Count);
+        const int u = DescriptorLayout.WordBytes;
+        byte[] block = new byte[u + members.Count * u];
+        Put32(block, 0, members.Count);
 
         // Named and registered BEFORE a string is interned, for the reason
         // InternString itself gives: interning asks for a descriptor, whose
@@ -70,13 +74,12 @@ public sealed partial class Lowering
         sym = "en_" + key;
         _enumNames[key] = sym;
 
-        DataItem item = new(sym, block) { ReadOnly = true, Align = _t.Align64, Exported = false };
+        DataItem item = TableItem(sym, block);
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(0, SequenceDescriptor("string", w, isString: false, elementType: Type.String), _t.DescriptorBytes));
 
         for (int i = 0; i < members.Count; i++)
         {
-            item.Relocs.Add(new DataReloc(_t.ArrayHeaderBytes + i * w, InternString(members[i].Key), 0));
+            item.Relocs.Add(new DataReloc(u + i * u, InternString(members[i].Key), 0, DataField.Same));
         }
         return sym;
     }
@@ -94,13 +97,15 @@ public sealed partial class Lowering
         // EIGHT BYTES A MEMBER, a long each, whatever the enum is made of: a
         // `long` enum's Huge = 0xF000000000000000 kept four was 0, and (Wide)0
         // printed as Huge. The runtime reads them as long[] (Runtime.EnumName).
+        // A TABLE (DescriptorLayout): its count, then from +8 the values,
+        // eight-aligned.
         List<KeyValuePair<string, long>> members = EnumMembers(e);
-        byte[] block = new byte[_t.ArrayHeaderBytes + members.Count * 8];
-        WriteWord(block, _t.ArrayCountOffset, members.Count);
+        byte[] block = new byte[EnumValuesAt + members.Count * 8];
+        Put32(block, 0, members.Count);
 
         for (int i = 0; i < members.Count; i++)
         {
-            int at = _t.ArrayHeaderBytes + i * 8;
+            int at = EnumValuesAt + i * 8;
             long value = members[i].Value;
 
             for (int b = 0; b < 8; b++)
@@ -112,11 +117,13 @@ public sealed partial class Lowering
         sym = "ev_" + key;
         _enumValues[key] = sym;
 
-        DataItem item = new(sym, block) { ReadOnly = true, Align = _t.Align64, Exported = false };
+        DataItem item = new(sym, block) { ReadOnly = true, Metadata = true, Align = 8, Exported = false };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(0, SequenceDescriptor("long", 8, isString: false, elementType: Type.I64), _t.DescriptorBytes));
         return sym;
     }
+
+    /// <summary>Where an enum's values table (ev_) has its first value: past its count, eight-aligned. Runtime.EnumValuesAt agrees.</summary>
+    internal const int EnumValuesAt = 8;
 
     /// <summary>An enum's values as what they are made of: its underlying number type.</summary>
     private static Type EnumNumber(TypeSymbol e) => new() { Prim = e.EnumUnderlying };

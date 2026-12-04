@@ -83,6 +83,43 @@ public sealed class ReadOnlyFold : IParallelModulePass
                         }
                         continue;
                     }
+                    // A METADATA REFERENCE READ of a record the code names
+                    // (Opcode.LoadRef, DescriptorLayout): the word's relocation
+                    // says what it names -- its symbol and addend, the address
+                    // a decode would give -- folded so; a word with none is
+                    // null (a nullable field's 0) or a hole, left as it is.
+                    if (i.Op == Opcode.LoadRef && i.Dest is not null)
+                    {
+                        Operand refAddress = i.Operands[0];
+                        for (int hops = 0; hops < 8 && refAddress is RegOperand rr && defs.IsSingle(rr.Reg)
+                             && defs.Definition(rr.Reg) is { Op: Opcode.Copy } rdef; hops++)
+                        {
+                            refAddress = rdef.Operands[0];
+                        }
+                        if (refAddress is SymOperand refSym && items.TryGetValue(refSym.Name, out DataItem? refItem) && refItem.Metadata)
+                        {
+                            long refAt = refSym.Offset + i.Offset;
+                            if (refItem.Relocs.FirstOrDefault(rel => rel.Offset == refAt && rel.Field != DataField.None) is { Symbol: { } target } found)
+                            {
+                                b.Instrs[k] = new Instr
+                                {
+                                    Op = Opcode.Copy, Dest = i.Dest, Line = i.Line,
+                                    Operands = { new SymOperand(target, found.Addend) },
+                                };
+                            }
+                            else if (i.RefNullable && refAt >= 0 && refAt + 4 <= refItem.Bytes.Length
+                                && !refItem.Relocs.Any(rel => rel.Offset < refAt + 4 && rel.Offset + RelocBytes(rel) > refAt))
+                            {
+                                // No relocation and a nullable field: null.
+                                b.Instrs[k] = new Instr
+                                {
+                                    Op = Opcode.Copy, Dest = i.Dest, Line = i.Line,
+                                    Operands = { new ImmOperand(0, i.Dest.Type) },
+                                };
+                            }
+                        }
+                        continue;
+                    }
                     if (i.Op != Opcode.Load || i.Device || i.Dest is null || i.Dest.Type.IsFloat())
                     {
                         continue;
@@ -109,6 +146,13 @@ public sealed class ReadOnlyFold : IParallelModulePass
                         continue;
                     }
                     int relocBytes = IrTypes.Word.Bytes();
+                    // A METADATA WORD UNDER A RELATIVE REFERENCE (DataReloc.Field)
+                    // holds its pending distance, not its value: a plain load of
+                    // it is never folded, and it is 4 bytes, not a word, wide.
+                    if (item.Relocs.Any(rel => rel.Field != DataField.None && rel.Offset < at + i.Size && rel.Offset + 4 > at))
+                    {
+                        continue;
+                    }
                     // AN OBJECT'S SYNC WORD (DataItem.HasHeader), its second
                     // header word, is the one word of it a lock writes:
                     // never folded to the zero it starts as, or IsEntered
@@ -117,7 +161,7 @@ public sealed class ReadOnlyFold : IParallelModulePass
                     {
                         continue;
                     }
-                    if (item.Relocs.Any(rel => rel.Offset < at + i.Size && rel.Offset + relocBytes > at))
+                    if (item.Relocs.Any(rel => rel.Offset < at + i.Size && rel.Offset + RelocBytes(rel) > at))
                     {
                         // THE LINKER FILLS THIS WORD, so its value is not here --
                         // but WHAT it fills it with is: a whole word read at a
@@ -127,7 +171,7 @@ public sealed class ReadOnlyFold : IParallelModulePass
                         // and a descriptor's own words the symbols they name.
                         if (i.Size == relocBytes && i.Dest.Type == IrTypes.Word
                             && item.Relocs.FirstOrDefault(rel => rel.Offset == at) is { Symbol: { } named } exact
-                            && item.Relocs.Count(rel => rel.Offset < at + i.Size && rel.Offset + relocBytes > at) == 1)
+                            && item.Relocs.Count(rel => rel.Offset < at + i.Size && rel.Offset + RelocBytes(rel) > at) == 1)
                         {
                             b.Instrs[k] = new Instr
                             {
@@ -162,4 +206,7 @@ public sealed class ReadOnlyFold : IParallelModulePass
                 }
             }
     }
+
+    /// <summary>A data relocation's width: a metadata reference's 4 (DescriptorLayout), an absolute word's the word.</summary>
+    private static int RelocBytes(DataReloc rel) => rel.Field != DataField.None ? 4 : IrTypes.Word.Bytes();
 }

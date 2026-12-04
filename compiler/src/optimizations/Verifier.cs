@@ -340,6 +340,18 @@ public sealed class Verifier : IPass
                 NoDest(i);
                 break;
 
+            // A metadata reference read (Opcode.LoadRef): one address, a
+            // word's result, a field of the three kinds.
+            case Opcode.LoadRef:
+                Operands(i, 1);
+                Address(i, 0);
+                if ((int)i.RefField > 2)
+                {
+                    throw new IrVerifyException($"metadata reference read of field kind {(int)i.RefField}");
+                }
+                Dest(i, IrTypes.Word);
+                break;
+
             case Opcode.Load:
                 Operands(i, 1);
                 Address(i, 0);

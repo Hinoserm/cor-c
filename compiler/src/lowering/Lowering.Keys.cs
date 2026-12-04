@@ -243,7 +243,7 @@ public sealed partial class Lowering
             return e.Call(direct, returns, args)!;
         }
         SlotCalled((int)slot);
-        VReg fn = e.Load(IrTypes.Word, vt, (long)slot * _t.WordSize);
+        VReg fn = ReadSlot(e, vt, slot);
         VReg answered = e.CallIndirect(R(fn), returns, args)!;
         e.Block.Instrs[^1].DispatchType = KeyDispatch(narrow);
         return answered;
@@ -326,7 +326,7 @@ public sealed partial class Lowering
             Block flat = f.NewBlock("keflat");
             Block text = f.NewBlock("ketext");
             Block texts = f.NewBlock("ketexts");
-            VReg flags = Numbered(e, e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+            VReg flags = Numbered(e, e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
 
             e.Branch(e.Binary(Opcode.And, flags, 1), flat, ask);
             e.SetBlock(flat);
@@ -355,14 +355,14 @@ public sealed partial class Lowering
             else
             {
                 Block plain = f.NewBlock("keplain");
-                VReg classFlags = Numbered(e, e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+                VReg classFlags = Numbered(e, e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
                 e.Branch(e.Binary(Opcode.And, classFlags, TypeFlagEquatable), typed, plain);
                 e.SetBlock(plain);
                 e.Ret(RegOperand.Of(AskSlot(e, a, vt, _b.EqualsSlot, narrow, IrType.I32, R(a), R(b))));
             }
             e.SetBlock(typed);
             SlotCalled((int)typedSlot);
-            VReg fn = e.Load(IrTypes.Word, vt, (long)typedSlot * _t.WordSize);
+            VReg fn = ReadSlot(e, vt, typedSlot);
             VReg answered = e.CallIndirect(R(fn), IrType.I32, new Operand[] { R(a), R(b) })!;
             e.Block.Instrs[^1].DispatchType = KeyDispatch(narrow);
             e.Ret(RegOperand.Of(answered));
@@ -406,7 +406,7 @@ public sealed partial class Lowering
     private void TextsEqual(Builder e, VReg a, VReg b, Block texts, Block no)
     {
         VReg other = e.Load(IrTypes.Word, b, 0);
-        VReg otherFlags = Numbered(e, e.Load(IrType.I32, other, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+        VReg otherFlags = Numbered(e, e.Load(IrType.I32, other, AtAnchor(DescFlags)));
 
         e.Branch(e.Binary(Opcode.And, otherFlags, 2), texts, no);
         e.SetBlock(texts);
@@ -544,7 +544,7 @@ public sealed partial class Lowering
             {
                 Block flat = f.NewBlock("khflat");
                 Block texts = f.NewBlock("khtext");
-                VReg flags = Numbered(e, e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+                VReg flags = Numbered(e, e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
 
                 e.Branch(e.Binary(Opcode.And, flags, 1), flat, ask);
                 e.SetBlock(flat);
@@ -569,7 +569,7 @@ public sealed partial class Lowering
                 // Where the slot holds another copy of the stub (a library of
                 // its own), the call answers as it did.
                 SlotCalled((int)_b.HashSlot);
-                VReg fn = e.Load(IrTypes.Word, vt, (long)_b.HashSlot * _t.WordSize);
+                VReg fn = ReadSlot(e, vt, _b.HashSlot);
                 Block call = f.NewBlock("khcall");
                 e.Branch(e.Binary(Opcode.Eq, R(fn), R(e.Address(ObjectHashStub())), IrType.I32), word, call);
                 e.SetBlock(call);
@@ -1013,7 +1013,7 @@ public sealed partial class Lowering
         // The routine reads the Equals slot it is handed.
         if (group) SlotCalled(_b.EqualsSlot);
         VReg said = group
-            ? e.Call(CallLabel(same), IrType.I32, R(self), R(other), new ImmOperand((long)_b.EqualsSlot * _t.WordSize, IrType.I32))!
+            ? e.Call(CallLabel(same), IrType.I32, R(self), R(other), new ImmOperand(SlotFromAnchor(_b.EqualsSlot), IrType.I32))!
             : e.Call(CallLabel(same), IrType.I32, R(self), R(other))!;
         e.Ret(RegOperand.Of(said));
         _m.Functions.Add(f);
@@ -1208,7 +1208,7 @@ public sealed partial class Lowering
             // A string or an array has no slots to ask (KeyCompareStub).
             e.SetBlock(some);
             VReg vt = e.Load(IrTypes.Word, b, 0);
-            VReg flags = Numbered(e, e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+            VReg flags = Numbered(e, e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
             e.Branch(e.Binary(Opcode.And, flags, 1), flat, slotted);
             e.SetBlock(flat);
             e.Branch(e.Binary(Opcode.And, flags, 2), text, none);
@@ -1217,7 +1217,7 @@ public sealed partial class Lowering
 
             e.SetBlock(slotted);
             SlotCalled((int)_b.CompareSlot);
-            VReg fn = e.Load(IrTypes.Word, vt, (long)_b.CompareSlot * _t.WordSize);
+            VReg fn = ReadSlot(e, vt, _b.CompareSlot);
             e.Branch(e.Binary(Opcode.Eq, fn, e.Address(name)), none, ask);
             e.SetBlock(ask);
             VReg answered = e.CallIndirect(R(fn), IrType.I32, new Operand[] { R(b), R(a) })!;
@@ -1326,7 +1326,7 @@ public sealed partial class Lowering
                 Block bothText = f.NewBlock("kctexts");
                 Block notText = f.NewBlock("kcnottext");
                 Block slotted = f.NewBlock("kcslotted");
-                VReg flags = Numbered(e, e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+                VReg flags = Numbered(e, e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
 
                 e.Branch(e.Binary(Opcode.And, flags, 1), flat, ask);
                 e.SetBlock(flat);
@@ -1335,7 +1335,7 @@ public sealed partial class Lowering
                 // String.CompareTo(object) refuses it. Read as text, an
                 // object's fields were characters and its order theirs.
                 e.SetBlock(texts);
-                VReg theirs = Numbered(e, e.Load(IrType.I32, e.Load(IrTypes.Word, b, 0), -_t.DescriptorBytes + DescFlags * _t.WordSize));
+                VReg theirs = Numbered(e, e.Load(IrType.I32, e.Load(IrTypes.Word, b, 0), AtAnchor(DescFlags)));
                 e.Branch(e.Binary(Opcode.And, theirs, 1), slotted, notText);
                 e.SetBlock(slotted);
                 e.Branch(e.Binary(Opcode.And, theirs, 2), bothText, notText);

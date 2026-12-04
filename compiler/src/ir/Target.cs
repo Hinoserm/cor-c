@@ -43,7 +43,11 @@ public sealed class Target
     /// <summary>Where the element count of an array or string sits.</summary>
     public required int ArrayCountOffset { get; init; }
 
-    /// <summary>Bytes of type descriptor sitting immediately before a vtable.</summary>
+    /// <summary>
+    /// Bytes of type descriptor sitting immediately before a vtable: its
+    /// head, an inline display and the header (DescriptorLayout.HeadBytes),
+    /// the same on every target, every metadata word being 32 bits.
+    /// </summary>
     public required int DescriptorBytes { get; init; }
 
     /// <summary>Bytes of static storage reserved below the first static field.</summary>
@@ -83,7 +87,7 @@ public sealed class Target
         ObjectHeaderBytes = 8,
         ArrayHeaderBytes = 16,
         ArrayCountOffset = 8,
-        DescriptorBytes = 48,
+        DescriptorBytes = Corsac.Lang.Ir.DescriptorLayout.HeadBytes,
         StaticBase = 16,
         Align64 = 8,
         ExitSyscall = 1,
@@ -95,7 +99,7 @@ public sealed class Target
     /// AMD64 calling convention. The layout numbers are the 64-bit ones the
     /// front half already scales by the word: a sixteen-byte object header
     /// (vtable and synchronisation word), a twenty-four-byte array header with
-    /// the count at sixteen, a twelve-word descriptor before each vtable.
+    /// the count at sixteen; a descriptor's head as on every target.
     /// </summary>
     public static readonly Target X86_64 = new()
     {
@@ -108,7 +112,7 @@ public sealed class Target
         ObjectHeaderBytes = 16,
         ArrayHeaderBytes = 24,
         ArrayCountOffset = 16,
-        DescriptorBytes = 96,
+        DescriptorBytes = Corsac.Lang.Ir.DescriptorLayout.HeadBytes,
         StaticBase = 16,
         Align64 = 8,
         ExitSyscall = 60,

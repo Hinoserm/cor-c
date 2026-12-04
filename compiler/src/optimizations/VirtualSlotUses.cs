@@ -48,14 +48,17 @@ internal static class VirtualSlotUses
         foreach (Block b in f.Blocks)
             foreach (Instr i in b.Instrs)
             {
-                if (i.Op != Opcode.Load || i.Size != w || i.Operands.Count < 1 || i.Dest is null) continue;
+                // A slot's read (IrInfo.IsSlotRead): a metadata reference read,
+                // or an absolute slot's word (--absolute-slots).
+                if (!IrInfo.IsSlotRead(i) || i.Dest is null) continue;
                 List<(string? Table, long At)>? from = Table(i.Operands[0]);
                 if (from is null) continue;
                 string? through = null;
+                int slotBytes = Corsac.Lang.Ir.DescriptorLayout.SlotBytes(Lower.Lowering.AbsoluteSlots, w);
                 foreach (var (table, at) in from)
                 {
                     long slot = at + i.Offset;
-                    if (slot < 0 || slot % w != 0) continue;
+                    if (slot < 0 || slot % slotBytes != 0) continue;
                     use(table ?? (through ??= Through(i.Dest)), slot);
                 }
             }

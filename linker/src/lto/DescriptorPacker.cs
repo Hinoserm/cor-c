@@ -6,8 +6,8 @@ namespace Corsac.Lang.Lto;
 
 /// <summary>
 /// THE DESCRIPTORS OF AN OBJECT, PACKED, once the link has chosen which copy
-/// of each it keeps (DefinitionCoalescer). A type's descriptor is a header of
-/// HeaderWords words and then its vtable, and the vtable is mostly empty: a
+/// of each it keeps (DefinitionCoalescer). A type's descriptor is a head of
+/// DescriptorLayout.HeadBytes and then its vtable, and the vtable is mostly empty: a
 /// class's own virtuals are numbered above every interface's slot
 /// (Binder.AssignSlots), and the interfaces it does not implement are holes.
 /// A hole is a word nothing reads -- a virtual or an interface call reads a
@@ -138,6 +138,11 @@ public static class DescriptorPacker
         List<Item> order = items.OrderByDescending(x => x.Dense.Length).ThenBy(x => x.Index).ToList();
         List<bool> taken = new();
         List<uint> block = new();
+        // NO DESCRIPTOR STARTS AT ANOTHER'S ANCHOR: a reference from the one's
+        // anchor to the other's start would be 0, which a nullable field reads
+        // as null (DescriptorLayout). Starts and anchors, in units.
+        HashSet<int> starts = new(), anchors = new();
+        int head = DescriptorLayout.HeadBytes / Unit;
         int top = 0;
         foreach (Item it in order)
         {
@@ -145,11 +150,14 @@ public static class DescriptorPacker
             int at = Math.Max(0, top - Window) & ~1;
             for (; at < top; at += 2)
             {
+                if (anchors.Contains(at) || starts.Contains(at + head)) continue;
                 bool fits = true;
                 foreach (int k in it.Dense)
                     if (at + k < taken.Count && taken[at + k]) { fits = false; break; }
                 if (fits) break;
             }
+            starts.Add(at);
+            anchors.Add(at + head);
             while (taken.Count < at + words) taken.Add(false);
             while (block.Count < at + words) block.Add(0);
             foreach (int k in it.Dense)
@@ -166,7 +174,8 @@ public static class DescriptorPacker
 
         // The old ranges cut, each rounded down to the section's alignment;
         // what is left of one is dead, and its relocations go.
-        int align = Math.Max(s.Align, 1);
+        // Rounded to 8 at least, so what follows keeps every start 8-aligned.
+        int align = Math.Max(s.Align, 8);
         HashSet<Symbol> moving = new(ReferenceEqualityComparer.Instance);
         List<(long Start, long End)> cuts = new();
         List<(long Start, long End)> dead = new();

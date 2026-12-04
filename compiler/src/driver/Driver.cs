@@ -1008,6 +1008,11 @@ public static class Driver
         if (longMode && windows && args.Contains("--store-sequences"))
             return Fail("--store-sequences is for a kernel and its modules, not a 64-bit Windows image (--windows, --dll)");
         Corsac.Lang.Lower.Lowering.StoreSequences = args.Contains("--store-sequences");
+        // THE OLD SLOT ENCODING (Lowering.AbsoluteSlots): vtable slots as
+        // absolute machine words, for a world of images built for in-order
+        // machines; relative references otherwise. Every unit of a world the
+        // same (the contract's bit, refused mixed at the link).
+        Corsac.Lang.Lower.Lowering.AbsoluteSlots = args.Contains("--absolute-slots");
         Corsac.Lang.Lower.Lowering.CardMarkBefore = Corsac.Lang.Lower.Lowering.StoreSequences;
         Corsac.Lang.Lower.Lowering.ThreadBlockPerProcessor = Corsac.Lang.Lower.Lowering.StoreSequences && freestanding;
 
@@ -1892,7 +1897,7 @@ public static class Driver
             Console.Error.WriteLine("phase " + Corsac.Lang.X86.FrameSlotLiveness.Stats());
         Corsac.Lang.Opt.Pipeline.ReportAccounts();
         new TargetContract(windows ? TargetContract.WindowsTlsSlot : freestanding ? (Lowering.TlsGs ? 2u : 1u) : 0u, requiresManagedLayouts: true, requiresCodeGenerationContract: true, longMode: longMode,
-            storeSequences: module.RuntimeHelpers.Contains(Corsac.Lang.Lto.RuntimeAbi.RefStore)).Attach(obj);
+            storeSequences: module.RuntimeHelpers.Contains(Corsac.Lang.Lto.RuntimeAbi.RefStore), absoluteSlots: Lowering.AbsoluteSlots).Attach(obj);
         // The C libraries its [DllImport]s call, for the link to need.
         NativeLibraries.Attach(obj, module.NativeLibraries);
         NativeLibraries.AttachSymbols(obj, module.NativeSymbols);

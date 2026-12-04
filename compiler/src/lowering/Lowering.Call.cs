@@ -116,15 +116,15 @@ public sealed partial class Lowering
     {
         int w = _t.WordSize;
         VReg vt = _e.Load(IrTypes.Word, self, 0);
-        VReg context = _e.Load(IrTypes.Word, vt, (long)DescTypeContext * w - _t.DescriptorBytes, immutable: true);
-        VReg table = _e.Load(IrTypes.Word, context, (long)ContextDepth(owner) * w, immutable: true);
-        VReg count = Numbered(_e, _e.Load(IrTypes.Word, table, 0, immutable: true));
+        VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
+        VReg table = ReadRef(_e, context, (long)ContextDepth(owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
+        VReg count = Numbered(_e, ReadTableCount(_e, table));
         VReg result = _f.NewReg(IrTypes.Word, "ctxentry");
         Block read = _f.NewBlock("ctxread"), end = _f.NewBlock("ctxend");
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(_e.Binary(Opcode.LtU, Imm(slot, IrTypes.Word), R(count), IrType.I32), read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(_e.Load(IrTypes.Word, table, (long)(slot + 1) * w)));
+        _e.CopyTo(result, R(ReadRef(_e, table, (long)(slot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true)));
         _e.Jump(end);
         _e.SetBlock(end);
         return result;
@@ -464,7 +464,7 @@ public sealed partial class Lowering
             }
             VReg vt = _e.Load(IrTypes.Word, receiver, 0);
             SlotCalled(m.VtableSlot);
-            VReg fn = _e.Load(IrTypes.Word, vt, (long)m.VtableSlot * _t.WordSize);
+            VReg fn = ReadSlot(_e, vt, m.VtableSlot);
             VReg? buffer = Buffered(m) ? ResultHome(m) ?? ResultBuffer(_decl ?? (Node)new MethodDecl { Name = m.Name, Line = 0, Col = 0 }, m.Returns) : null;
             if (buffer is not null) args = new List<Operand>(args) { R(buffer) };
             VReg? called = _e.CallIndirect(R(fn), returns, args);

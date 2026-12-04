@@ -147,6 +147,9 @@ public static class DescriptorLayout
     public const string SectionPrefix = ".rodata.corsac.meta";
     public const string TypesSection = ".rodata.corsac.meta.types";
     public const string TablesSection = ".rodata.corsac.meta";
+    /// <summary>The stack maps' and the frame tables' sections, metadata sections of their own (StackMapTable, FrameTableFormat).</summary>
+    public const string StackMapsSection = ".rodata.corsac.meta.stackmaps";
+    public const string FramesSection = ".rodata.corsac.meta.frames";
 
     /// <summary>Whether a section is a metadata section.</summary>
     public static bool IsMetadataSection(string name)

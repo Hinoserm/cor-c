@@ -53,24 +53,22 @@ internal static class FamilyObject
     }
 
     /// <summary>
-    /// THE FRAME TABLE, once every function's bytes are placed, built
-    /// straight into `section` (.rodata: mapped and readable, no section of
-    /// its own every linker script would have to learn, so a flat
-    /// freestanding image carries it exactly as an ELF does). Its one
-    /// address is the first function's: the distance from the word to it
-    /// (`pcRelative`, long mode's: a shared object loaded anywhere holds it
-    /// without the loader), or the address itself, a word the loader
-    /// writes in a shared object -- whose caller then gives the relocated
-    /// constants as the section.
+    /// THE FRAME TABLE, once every function's bytes are placed, built into a
+    /// section of its own, a metadata section (FrameTableFormat.SectionName,
+    /// read-only and mapped in every image, a flat freestanding one too). Its
+    /// one address, the first function's, is its distance from the table's
+    /// start (a metadata reference, DescriptorLayout, on both targets): an
+    /// image loaded anywhere describes itself without the loader.
     /// </summary>
-    public static void PlaceFrameTable(ObjectFile obj, Section section, List<FrameTable.Entry> frames, HashSet<string> defined, bool pcRelative)
+    public static void PlaceFrameTable(ObjectFile obj, List<FrameTable.Entry> frames, HashSet<string> defined)
     {
         if (frames.Count == 0) return;
-        Corsac.Lang.Backends.ObjectData.Pad(section, X86Mode.Word, 0);
-        int at = section.Bytes.Count;
+        Section section = new(FrameTableFormat.SectionName, SectionKind.ReadOnlyData) { Align = 4 };
+        obj.Sections.Add(section);
         FrameTable.Build(section.Bytes, frames, out int fixup, out string baseSymbol);
-        obj.Symbols.Add(new Symbol { Name = FrameTable.Symbol, Section = section, Offset = at, Size = section.Bytes.Count - at, Global = false });
+        obj.Symbols.Add(new Symbol { Name = FrameTable.Symbol, Section = section, Offset = 0, Size = section.Bytes.Count, Global = false });
         defined.Add(FrameTable.Symbol);
-        section.Relocs.Add(new Relocation(at + fixup, baseSymbol, 0, pcRelative ? RelocKind.Rel32 : RelocKind.Abs32));
+        // The word pending (FrameTableFormat.Build wrote it): the reference's.
+        section.Relocs.Add(new Relocation(fixup, baseSymbol, 0, RelocKind.MetaRef));
     }
 }

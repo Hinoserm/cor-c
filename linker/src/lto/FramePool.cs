@@ -31,12 +31,11 @@ public static class FramePool
     private const string TableSymbol = "__corsac_frames";
 
     /// <summary>
-    /// Pools the tables of <paramref name="inputs"/>. <paramref name="longMode"/>
-    /// is the image's, as the link read it before the target notes went. A
-    /// table's +12 is the pool's distance from the table's start on both
-    /// targets (Runtime.TableAddress), as its +8 is the base's.
+    /// Pools the tables of <paramref name="inputs"/>. A table's +12 is the
+    /// pool's distance from the table's start on both targets
+    /// (Runtime.TableAddress), as its +8 is the base's.
     /// </summary>
-    public static void Run(List<(string Name, ObjectFile Object)> inputs, bool longMode)
+    public static void Run(List<(string Name, ObjectFile Object)> inputs)
     {
         FrameTableFormat.NamePool pool = new();
 

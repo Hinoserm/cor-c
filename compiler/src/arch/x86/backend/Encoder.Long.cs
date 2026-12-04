@@ -219,6 +219,11 @@ internal sealed partial class Encoder
             case MOp.Sar: ShiftL(7, i, w); return true;
             case MOp.Setcc: OpD(1, 0, i.Operands[0], 0x0F, (byte)(0x90 + (int)i.Cond)); return true;
             case MOp.Cmov: OpL(w, Hw(i.Operands[0]), i.Operands[1], 0x0F, (byte)(0x40 + (int)i.Cond)); return true;
+            case MOp.JmpTable when i.RelativeTable:
+                // jmp reg: the selector read the relative entry and added the table (MInstr.RelativeTable).
+                OpD(4, 4, i.Operands[0], 0xFF);
+                Tables.Add((i.TableSymbol!, i.Table!));
+                return true;
             case MOp.JmpTable:
                 // jmp [table + index*8]: the table's address is in a register (the selector's LEA).
                 OpD(4, 4, new MMem(i.Reg(1), 0) { Index = i.Reg(0), Scale = 8 }, 0xFF);

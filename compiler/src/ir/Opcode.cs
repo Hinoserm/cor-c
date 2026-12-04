@@ -136,4 +136,19 @@ public enum Opcode : byte
     /// a driver that writes such memory and then a doorbell fences between
     /// them itself.</summary>
     CompilerFence,
+
+    /// <summary>
+    /// A METADATA REFERENCE READ (DescriptorLayout): dest, a word, is the
+    /// address the 32-bit relative reference at *(Operands[0] + Offset) names,
+    /// decoded from the record's anchor -- Operands[0] plus Instr.RefAnchor,
+    /// 0 when the operand is the anchor itself (an object's word 0). An
+    /// identity field (Instr.RefField) may be indirect, read through its
+    /// slot, where the compile is not the whole program
+    /// (Instr.RefTagged); a nullable one (Instr.RefNullable) is 0 when the
+    /// word is. The data is the link's and never written: pure, and folded
+    /// where its record is known (ReadOnlyFold). Never a Load: its word
+    /// holds a distance until the link, which a Load's readers would take
+    /// for the value. Size packs the anchor and the field (Instr.RefPacked).
+    /// </summary>
+    LoadRef,
 }

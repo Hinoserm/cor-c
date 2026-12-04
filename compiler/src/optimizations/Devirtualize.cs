@@ -189,10 +189,13 @@ public sealed class Devirtualize : IModulePass
             for (int k = 0; k < b.Instrs.Count; k++)
             {
                 Instr i = b.Instrs[k];
-                if (i.Op != Opcode.Load || i.Size != word || i.Dest is null || i.Dest.Type != IrTypes.Word) continue;
+                // A slot read (IrInfo.IsSlotRead), or the flags word's load.
+                bool slotRead = IrInfo.IsSlotRead(i) && i.Dest is not null;
+                bool flagsRead = i.Op == Opcode.Load && i.Size == 4 && i.Dest is not null;
+                if (!slotRead && !flagsRead) continue;
                 if (Symbol(i.Operands[0]) is not { } table || !items.TryGetValue(table.Name, out DataItem? item)) continue;
                 long at = table.Offset + i.Offset;
-                int hit = RelocIndex(item, at);
+                int hit = slotRead ? RelocIndex(item, at) : -1;
                 if (hit < 0 || item.Relocs[hit] is not { Symbol: { } named } exact)
                 {
                     // A SLOT A TYPE DOES NOT FILL, in its whole descriptor (one
@@ -200,17 +203,17 @@ public sealed class Devirtualize : IModulePass
                     // not have -- an interface's, asked of an iterator that
                     // is no collection, on the path a failed `is` guards. A
                     // call through it is never made.
-                    if (table.Name.StartsWith("t_", StringComparison.Ordinal) && at >= Target.Current.DescriptorBytes
-                        && item.Relocs.Any(rel => rel.Offset == 5 * word && rel.Symbol == table.Name))
-                        (emptySlots ??= new()).Add(i.Dest);
+                    if (slotRead && table.Name.StartsWith("t_", StringComparison.Ordinal) && at >= Target.Current.DescriptorBytes && !Shadowed(table.Name, item))
+                        (emptySlots ??= new()).Add(i.Dest!);
                     // A type's flags word (Lowering's DescFlags): what a
                     // string's ToString, a sequence's walk, tests the
                     // descriptor for. Written by lowering and nothing after
                     // it, unlike words the link fills in.
-                    if (table.Name.StartsWith("t_", StringComparison.Ordinal) && at == DescFlagsWord * word && at + word <= item.Bytes.Length
-                        && RelocIndex(item, at) < 0)
+                    // (32 bits on both targets, DescriptorLayout, read as such.)
+                    if (flagsRead && table.Name.StartsWith("t_", StringComparison.Ordinal) && at == DescriptorLayout.HeaderWordOffset(DescFlagsWord)
+                        && at + 4 <= item.Bytes.Length && RelocIndex(item, at) < 0)
                         b.Instrs[k] = new Instr { Op = Opcode.Copy, Dest = i.Dest, Line = i.Line,
-                            Operands = { new ImmOperand(word == 8 ? BitConverter.ToInt64(item.Bytes, (int)at) : BitConverter.ToInt32(item.Bytes, (int)at), i.Dest.Type) } };
+                            Operands = { new ImmOperand(i.Signed ? BitConverter.ToInt32(item.Bytes, (int)at) : BitConverter.ToUInt32(item.Bytes, (int)at), i.Dest!.Type) } };
                     continue;
                 }
                 b.Instrs[k] = new Instr { Op = Opcode.Copy, Dest = i.Dest, Line = i.Line, Operands = { new SymOperand(named, exact.Addend) } };
@@ -312,6 +315,13 @@ public sealed class Devirtualize : IModulePass
     }
 
     /// <summary>The first relocation of an item at this offset, or -1: a loop, where a closure over the offset was made for every load from a descriptor.</summary>
+    /// <summary>
+    /// A class of another unit as this one knows it (Lowering.ShadowDescriptor):
+    /// no name, only some of its methods; a slot it leaves empty says nothing.
+    /// </summary>
+    private static bool Shadowed(string name, DataItem item)
+        => name.StartsWith("t_", StringComparison.Ordinal) && !item.Relocs.Any(rel => rel.Offset == DescriptorLayout.HeaderWordOffset(DescriptorLayout.Name));
+
     private static int RelocIndex(DataItem item, long at)
     {
         for (int k = 0; k < item.Relocs.Count; k++)
@@ -384,7 +394,7 @@ public sealed class Devirtualize : IModulePass
             {
                 Instr i = b.Instrs[k];
                 if (i.Op != Opcode.CallIndirect || i.Operands.Count < 2 || i.Operands[0] is not RegOperand fn
-                    || writes.Single(fn.Reg) is not { Op: Opcode.Load } slotLoad
+                    || writes.Single(fn.Reg) is not { } slotLoad || !IrInfo.IsSlotRead(slotLoad)
                     || slotLoad.Operands[0] is not RegOperand vt
                     || writes.Single(vt.Reg) is not { Op: Opcode.Load, Offset: 0 } vtLoad || vtLoad.Operands[0] is not RegOperand recv) continue;
                 List<Instr> origins = new();
@@ -407,7 +417,7 @@ public sealed class Devirtualize : IModulePass
                     // which lists only some of its methods, it is not known.
                     // Interface slots are numbered over the whole program and
                     // may lie past a table's end.
-                    bool whole = item.Relocs.Any(rel => rel.Offset == 5 * word && rel.Symbol == table.Name);
+                    bool whole = !Shadowed(table.Name, item);
                     int found = at < item.Bytes.Length ? item.Relocs.FindIndex(rel => rel.Offset == at) : -1;
                     if (found < 0) { if (whole) continue; known = false; break; }
                     DataReloc there = item.Relocs[found];
@@ -574,16 +584,33 @@ public sealed class Devirtualize : IModulePass
                         int found = item.Relocs.FindIndex(rel => rel.Offset == w);
                         if (found >= 0)
                         {
-                            if (d.Size != word) return null;
+                            // A metadata word holds its distance until the
+                            // link (DescriptorLayout): read only by LoadRef.
+                            if (d.Size != word || item.Relocs[found].Field != DataField.None) return null;
                             read.Add((item.Relocs[found].Symbol, item.Relocs[found].Addend));
                             continue;
                         }
                         // A number lowering wrote -- not in another unit's class
                         // as this one shadows it, which leaves its relocations
                         // out: a word there may be one.
-                        if (Shadow(table, item) || item.Relocs.Any(rel => rel.Offset < w + d.Size && rel.Offset + word > w)) return null;
+                        if (Shadow(table, item) || item.Relocs.Any(rel => rel.Offset < w + d.Size && rel.Offset + (rel.Field != DataField.None ? 4 : word) > w)) return null;
                         if (w < 0 || w + d.Size > item.Bytes.Length || d.Size is not (4 or 8) || !item.IsConstantAt(w, d.Size, word)) return null;
                         read.Add((null, d.Size == 8 ? BitConverter.ToInt64(item.Bytes, (int)w) : (d.Signed ? BitConverter.ToInt32(item.Bytes, (int)w) : BitConverter.ToUInt32(item.Bytes, (int)w))));
+                    }
+                    return read;
+                }
+                // A METADATA REFERENCE (Opcode.LoadRef) of a record known here:
+                // the symbol its word's relocation names.
+                case Opcode.LoadRef when d.Operands.Count == 1:
+                {
+                    if (Values(d.Operands[0], depth + 1) is not { } bases) return null;
+                    List<(string?, long)> read = new();
+                    foreach ((string? table, long into) in bases)
+                    {
+                        if (table is null || !items.TryGetValue(table, out DataItem? item)) return null;
+                        long w = into + d.Offset;
+                        if (item.Relocs.Find(rel => rel.Offset == w && rel.Field != DataField.None) is not { Symbol: { } named } exact) return null;
+                        read.Add((named, exact.Addend));
                     }
                     return read;
                 }
@@ -625,9 +652,9 @@ public sealed class Devirtualize : IModulePass
         return folded;
 
         // A class of another unit as this one knows it (Lowering.ShadowDescriptor):
-        // no name, no self, only some of its methods.
+        // no name, only some of its methods.
         bool Shadow(string name, DataItem item)
-            => name.StartsWith("t_", StringComparison.Ordinal) && !item.Relocs.Any(rel => rel.Offset == 5 * word && rel.Symbol == name);
+            => name.StartsWith("t_", StringComparison.Ordinal) && !item.Relocs.Any(rel => rel.Offset == DescriptorLayout.HeaderWordOffset(DescriptorLayout.Name));
     }
 
     /// <summary>
@@ -653,8 +680,12 @@ public sealed class Devirtualize : IModulePass
     {
         if (f.ParamClasses is not { Count: > 0 } classes) return false;
         int word = IrTypes.Word.Bytes();
-        int depthAt = Lower.Lowering.DescriptorDepthWord * word, displayAt = Lower.Lowering.DescriptorDisplayWord * word;
-        int interfacesAt = Lower.Lowering.DescriptorInterfacesWord * word;
+        // Where the words the type tests read are, past a descriptor's start
+        // (DescriptorLayout): its depth, its interface list's reference; the
+        // display inline before its header, entry d at 4d.
+        int depthAt = DescriptorLayout.HeaderWordOffset(Lower.Lowering.DescriptorDepthWord);
+        int interfacesAt = DescriptorLayout.HeaderWordOffset(Lower.Lowering.DescriptorInterfacesWord);
+        int deepAt = DescriptorLayout.HeaderWordOffset(Lower.Lowering.DescriptorDeepDisplayWord);
         Dictionary<VReg, Instr?> single = new();
         foreach (Block b in f.Blocks)
             foreach (Instr i in b.Instrs)
@@ -688,12 +719,19 @@ public sealed class Devirtualize : IModulePass
                         return (Kind.Descriptor, from.Param, from.Chain, Target.Current.DescriptorBytes);
                     if (from.Kind == Kind.Descriptor && from.At + d.Offset == depthAt && d.Size == 4)
                         return (Kind.Depth, from.Param, from.Chain, 0);
-                    if (from.Kind == Kind.Descriptor && from.At + d.Offset == displayAt && d.Size == word)
-                        return (Kind.Display, from.Param, from.Chain, 0);
-                    if (from.Kind == Kind.Descriptor && from.At + d.Offset == interfacesAt && d.Size == word)
-                        return (Kind.Interfaces, from.Param, from.Chain, 0);
-                    if (from.Kind == Kind.Display && d.Size == word && d.Offset % word == 0 && d.Offset >= 0 && d.Offset / word < from.Chain.Length)
-                        return (Kind.Named, from.Param, from.Chain, d.Offset / word);
+                    return null;
+                }
+                // A METADATA REFERENCE read from the descriptor (Opcode.LoadRef):
+                // its interface list, or an inline display entry the class's
+                // chain covers.
+                case Opcode.LoadRef when d.Operands.Count == 1:
+                {
+                    if (Read(d.Operands[0], depth + 1) is not { Kind: Kind.Descriptor } from) return null;
+                    long at = from.At + d.Offset;
+                    if (at == interfacesAt) return (Kind.Interfaces, from.Param, from.Chain, 0);
+                    if (d.RefField == DescriptorLayout.FieldKind.Identity && at >= 0 && at < DescriptorLayout.InlineDisplay * DescriptorLayout.WordBytes
+                        && at % DescriptorLayout.WordBytes == 0 && at / DescriptorLayout.WordBytes < from.Chain.Length)
+                        return (Kind.Named, from.Param, from.Chain, at / DescriptorLayout.WordBytes);
                     return null;
                 }
                 default:
@@ -724,9 +762,13 @@ public sealed class Devirtualize : IModulePass
                 || item.Relocs.Any(rel => rel.Offset < depthAt + 4 && rel.Offset + word > depthAt)) return null;
             int depthOf = BitConverter.ToInt32(item.Bytes, depthAt);
             if (depthOf < chain.Length - 1) return false;
-            if (item.Relocs.Find(rel => rel.Offset == displayAt) is not { Symbol: { } display, Addend: 0 }
-                || !items.TryGetValue(display, out DataItem? table)) return null;
-            return table.Relocs.Find(rel => rel.Offset == (chain.Length - 1) * word) is { Symbol: { } at, Addend: 0 } ? at == chain[^1] : null;
+            // Its display at the class's depth: inline, or in its deep display.
+            int index = chain.Length - 1;
+            if (index < DescriptorLayout.InlineDisplay)
+                return item.Relocs.Find(rel => rel.Offset == DescriptorLayout.DisplayEntryOffset(index) && rel.Field == DataField.Identity) is { Symbol: { } inline, Addend: 0 } ? inline == chain[^1] : null;
+            if (item.Relocs.Find(rel => rel.Offset == deepAt) is not { Symbol: { } deep, Addend: 0 } || !items.TryGetValue(deep, out DataItem? table)) return null;
+            return table.Relocs.Find(rel => rel.Offset == DescriptorLayout.DeepEntriesAt + (index - DescriptorLayout.InlineDisplay) * DescriptorLayout.WordBytes)
+                is { Symbol: { } at, Addend: 0 } ? at == chain[^1] : null;
         }
 
         foreach (Block b in f.Blocks)
@@ -768,39 +810,50 @@ public sealed class Devirtualize : IModulePass
             }
 
         // THE INTERFACE SCAN (Lowering's TypeTest of an interface): a block
-        // that copies the parameter's descriptor's interface list into a
-        // cursor and jumps to the loop that reads it -- an entry, null ends
-        // it; compared with the interface wanted, equal is yes. Where the
-        // parameter's class lists that interface (Function.ParamInterfaces),
-        // every object it can hold does, and the scan is its yes from the
-        // start. Only ever yes: a class derived from it may list more.
+        // that reads the parameter's descriptor's interface list (word 4, a
+        // metadata reference) and branches on it -- null, none -- into the
+        // counted loop that decodes each entry and compares it with the
+        // interface wanted, equal is yes. Where the parameter's class lists
+        // that interface (Function.ParamInterfaces), every object it can hold
+        // does, and the scan is its yes from the start. Only ever yes: a
+        // class derived from it may list more.
         if (f.ParamInterfaces is { Count: > 0 } faces)
             foreach (Block pre in f.Blocks)
             {
-                if (pre.Terminator is not { Op: Opcode.Jump, Targets: [Block loop] } jump || ReferenceEquals(loop, pre)) continue;
-                if (loop.Instrs is not [{ Op: Opcode.Load, Offset: 0, Operands: [RegOperand { Reg: var cursor }], Dest: { } entry },
-                        { Op: Opcode.Branch, Targets: [Block more, _], Operands: [RegOperand { Reg: var tested }] }]
-                    || !ReferenceEquals(tested, entry)) continue;
-                if (more.Instrs is not [{ Op: Opcode.Eq, Operands: [RegOperand { Reg: var compared }, var wantedAt], Dest: { } hit },
-                        { Op: Opcode.Branch, Targets: [Block yes, _], Operands: [RegOperand { Reg: var taken }] }]
-                    || !ReferenceEquals(compared, entry) || !ReferenceEquals(taken, hit)) continue;
-                Instr? start = null;
-                for (int k = pre.Instrs.Count - 2; k >= 0 && start is null; k--)
-                    if (ReferenceEquals(pre.Instrs[k].Dest, cursor)) start = pre.Instrs[k];
-                if (start is not { Op: Opcode.Copy, Operands: [var list] } || Read(list, 0) is not { Kind: Kind.Interfaces } of
-                    || !faces.TryGetValue(of.Param, out HashSet<string>? listed)
-                    || Symbol(wantedAt, 0) is not { Offset: 0 } wanted || !listed.Contains(wanted.Name)) continue;
+                if (pre.Terminator is not { Op: Opcode.Branch, Operands: [RegOperand { Reg: var list }] } branch) continue;
+                if (Read(RegOperand.Of(list), 0) is not { Kind: Kind.Interfaces } of || !faces.TryGetValue(of.Param, out HashSet<string>? listed)) continue;
+                // The compare with the interface wanted, a few blocks on: past
+                // the count, the loop's test, the entry's decode.
+                (Block Yes, SymOperand Wanted)? found = null;
+                HashSet<Block> seen = new(ReferenceEqualityComparer.Instance);
+                Queue<(Block Block, int Hops)> work = new();
+                foreach (Block t in branch.Targets) work.Enqueue((t, 0));
+                while (work.Count > 0 && found is null)
+                {
+                    (Block at, int hops) = work.Dequeue();
+                    if (hops > 6 || !seen.Add(at)) continue;
+                    for (int n = 0; n + 1 < at.Instrs.Count; n++)
+                        if (at.Instrs[n] is { Op: Opcode.Eq, Operands: [var left, var right], Dest: { } hit }
+                            && at.Instrs[n + 1] is { Op: Opcode.Branch, Targets: [Block yes, _], Operands: [RegOperand { Reg: var taken }] } && ReferenceEquals(taken, hit)
+                            && (Symbol(right, 0) ?? Symbol(left, 0)) is { Offset: 0 } wanted)
+                        {
+                            found = (yes, wanted);
+                            break;
+                        }
+                    if (at.Terminator is { } next) foreach (Block t in next.Targets) work.Enqueue((t, hops + 1));
+                }
+                if (found is not { } scan || !listed.Contains(scan.Wanted.Name)) continue;
                 // An edge into yes it did not have: only where yes takes no
                 // phi, which would want a value from here.
-                if (yes.Instrs.Any(i => i.Op == Opcode.Phi)) continue;
-                Phi.RemoveIncoming(loop, pre);
-                pre.Instrs[^1] = new Instr { Op = Opcode.Jump, InitialTargets = new[] { yes }, Line = jump.Line };
+                if (scan.Yes.Instrs.Any(i => i.Op == Opcode.Phi)) continue;
+                foreach (Block t in branch.Targets) Phi.RemoveIncoming(t, pre);
+                pre.Instrs[^1] = new Instr { Op = Opcode.Jump, InitialTargets = new[] { scan.Yes }, Line = branch.Line };
                 folded = true;
             }
         return folded;
     }
 
-    private enum Kind { Object, Descriptor, Depth, Display, Named, Interfaces }
+    private enum Kind { Object, Descriptor, Depth, Named, Interfaces }
 
     /// <summary>
     /// A NULL TEST OF A PARAMETER AFTER A CALL THAT WOULD NOT HAVE RETURNED

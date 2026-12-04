@@ -54,10 +54,19 @@ public static class VirtualTargets
         return at < 0 || plus < at ? name : name[..at] + name[plus..];
     }
 
-    /// <summary>A descriptor's display and interface list, in words (Escape.DescriptorDisplay, DescriptorInterfaces).</summary>
-    private const int Display = 3, Interfaces = 4;
-    /// <summary>A descriptor's own words (Lowering's Desc*), and how many there are before its method table (Target.DescriptorBytes).</summary>
-    private const int DescSelf = 5, DescFlags = 6, DescRefMap = 8, DescGcFlags = 9, DescriptorWords = 12;
+    // THE DESCRIPTOR'S LAYOUT (DescriptorLayout), past its start: the inline
+    // display before the header (its entries the class's chain, itself last),
+    // the deep display's and the interface list's references, the flags, gc
+    // flags and reference map words; Head, where its method table begins
+    // (Target.DescriptorBytes), the same on both targets.
+    private static readonly int DeepDisplayAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.DeepDisplay);
+    private static readonly int InterfacesAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.Interfaces);
+    private static readonly int FlagsAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.Flags);
+    private static readonly int GcFlagsAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.GcFlags);
+    private static readonly int RefMapAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.RefMap);
+    private static readonly int MarkAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.Mark);
+    private const int Head = DescriptorLayout.HeadBytes;
+    private const int InlineDisplayBytes = DescriptorLayout.InlineDisplay * DescriptorLayout.WordBytes;
 
     private static bool IsDescriptor(string name) => name.Length > 2 && name[1] == '_' && name[0] is 't' or 'q' or 'v' or 'b';
 
@@ -476,7 +485,7 @@ public static class VirtualTargets
                 foreach (Section section in input.Object.Sections)
                     if (section.Kind != SectionKind.Note)
                         foreach (Relocation r in section.Relocs)
-                            if (r.Addend == DescriptorWords * _word && IsDescriptor(r.Symbol)) _bases.Add(r.Addend);
+                            if (r.Addend == Head && IsDescriptor(r.Symbol)) _bases.Add(r.Addend);
             }
             for (int d = 0; d < _descriptors.Count; d++)
             {
@@ -533,21 +542,22 @@ public static class VirtualTargets
             Made made = new() { Defined = _named.Count };
             int w = _word;
             Dictionary<string, Symbol> DefinedIn(ObjectFile obj) => OwnData(obj);
-            // Per section, the ranges whose relocations make nothing, and
-            // each descriptor's self word.
+            // Per section, the ranges whose relocations make nothing: each
+            // descriptor's inline display (its chain, itself among them), its
+            // deep display and its interface list.
             Dictionary<Section, List<(long Start, long End)>> skipped = new();
-            HashSet<(Section, long, string)> selves = new();
             HashSet<string> tableNames = new(StringComparer.Ordinal);
             Dictionary<Section, List<string>> descriptorsIn = new();
             for (int d = 0; d < _descriptors.Count; d++)
             {
                 var (name, section, offset, _) = _descriptors[d];
-                selves.Add((section, offset + DescSelf * w, name));
+                if (!skipped.TryGetValue(section, out var inline)) skipped[section] = inline = new();
+                inline.Add((offset, offset + InlineDisplayBytes));
                 if (!descriptorsIn.TryGetValue(section, out List<string>? here)) descriptorsIn[section] = here = new();
                 here.Add(name);
                 foreach (var (at, symbol, _) in Relocs(d))
                 {
-                    if (at != Display * w && at != Interfaces * w) continue;
+                    if (at != DeepDisplayAt && at != InterfacesAt) continue;
                     tableNames.Add(symbol);
                     (Section Section, long Offset, long Size) t;
                     if (DefinedIn(_descriptorObjects[d]).TryGetValue(symbol, out Symbol? own)) t = (own.Section!, own.Offset, own.Size);
@@ -631,7 +641,6 @@ public static class VirtualTargets
                                         made.Descriptors.UnionWith(all);
                             continue;
                         }
-                        if (selves.Contains((section, r.Offset, r.Symbol))) continue;
                         if (ranges is not null && Inside(ranges, r.Offset)) continue;
                         made.Descriptors.Add(r.Symbol);
                     }
@@ -682,7 +691,7 @@ public static class VirtualTargets
                 if (!ancestors.Overlaps(types) && !faces.Any(face => Answers(ancestors, face))
                     && !(ancestors.Any(up => up.Contains("__canon", StringComparison.Ordinal)) && types.Any(type => OfSharedFace(ancestors, type)))) continue;
                 foreach (var (offset, symbol, addend) in Relocs(d))
-                    if (addend == 0 && offset >= DescriptorWords * _word && _functions.Contains(symbol)) held.Add(symbol);
+                    if (addend == 0 && offset >= Head && _functions.Contains(symbol)) held.Add(symbol);
             }
             return held;
         }
@@ -700,7 +709,7 @@ public static class VirtualTargets
                     string name = _descriptors[d].Name;
                     if (!_held.TryGetValue(name, out List<string>? list)) _held[name] = list = new();
                     foreach (var (offset, symbol, addend) in Relocs(d))
-                        if (addend == 0 && offset >= DescriptorWords * _word && _functions.Contains(symbol)) list.Add(symbol);
+                        if (addend == 0 && offset >= Head && _functions.Contains(symbol)) list.Add(symbol);
                 }
             }
             return _held.TryGetValue(table, out List<string>? methods) ? methods : Array.Empty<string>();
@@ -716,7 +725,7 @@ public static class VirtualTargets
                 _holders = new(StringComparer.Ordinal);
                 for (int d = 0; d < _descriptors.Count; d++)
                     foreach (var (offset, symbol, addend) in Relocs(d))
-                        if (addend == 0 && offset >= DescriptorWords * _word && _functions.Contains(symbol))
+                        if (addend == 0 && offset >= Head && _functions.Contains(symbol))
                         {
                             if (!_holders.TryGetValue(symbol, out List<int>? list)) _holders[symbol] = list = new();
                             if (list.Count == 0 || list[^1] != d) list.Add(d);
@@ -789,7 +798,7 @@ public static class VirtualTargets
             for (int d = 0; d < _descriptors.Count; d++)
                 foreach (var (offset, symbol, addend) in Relocs(d))
                 {
-                    if (addend != 0 || offset < DescriptorWords * _word || !_functions.Contains(symbol)) continue;
+                    if (addend != 0 || offset < Head || !_functions.Contains(symbol)) continue;
                     foreach (long b in _bases)
                         if (offset >= b)
                         {
@@ -833,11 +842,16 @@ public static class VirtualTargets
             {
                 int at = pending.Pop();
                 foreach (var (offset, symbol, _) in Relocs(at))
-                    if (offset == Display * _word || offset == Interfaces * _word)
-                        foreach (string up in TableEntries(at, symbol))
-                            if ((up.StartsWith("t_", StringComparison.Ordinal) || up.StartsWith("i_", StringComparison.Ordinal)) && found.Add(up)
-                                && ByName.TryGetValue(up, out int upper))
-                                pending.Push(upper);
+                {
+                    // Its inline display's entries are its ancestors; its deep
+                    // display and its interface list name more.
+                    IEnumerable<string> ups = offset >= 0 && offset < InlineDisplayBytes ? new[] { symbol }
+                        : offset == DeepDisplayAt || offset == InterfacesAt ? TableEntries(at, symbol) : Array.Empty<string>();
+                    foreach (string up in ups)
+                        if ((up.StartsWith("t_", StringComparison.Ordinal) || up.StartsWith("i_", StringComparison.Ordinal)) && found.Add(up)
+                            && ByName.TryGetValue(up, out int upper))
+                            pending.Push(upper);
+                }
             }
             return _ancestry[d] = found;
         }
@@ -917,34 +931,35 @@ public static class VirtualTargets
         public bool HoldsNoReference(string descriptor, long at, long? offset)
         {
             int w = _word;
-            if (at != DescriptorWords * w || _named.GetValueOrDefault(descriptor) != 1 || !ByName.TryGetValue(descriptor, out int d)) return false;
+            if (at != Head || _named.GetValueOrDefault(descriptor) != 1 || !ByName.TryGetValue(descriptor, out int d)) return false;
             var (_, section, start, _) = _descriptors[d];
             List<(long Offset, string Symbol, long Addend)> relocs = Relocs(d);
-            if (!relocs.Any(r => r.Offset == DescSelf * w && r.Symbol == descriptor && r.Addend == 0)) return false;
-            if (Word(section, start + DescFlags * w) is not long flags) return false;
+            // A whole descriptor, as the collector checks it: the mark.
+            if (Word32(section, start + MarkAt) is not long mark || (uint)mark != DescriptorLayout.MarkValue) return false;
+            if (Word32(section, start + FlagsAt) is not long flags) return false;
             if ((flags & 1) != 0)
-                return (flags & 2) != 0 || Word(section, start + DescGcFlags * w) is long gc && (gc & 1) == 0;
-            int mapAt = relocs.FindIndex(r => r.Offset == DescRefMap * w);
+                return (flags & 2) != 0 || Word32(section, start + GcFlagsAt) is long gc && (gc & 1) == 0;
+            int mapAt = relocs.FindIndex(r => r.Offset == RefMapAt);
             if (mapAt < 0) return true;
             if (offset is not long o || relocs[mapAt].Addend != 0) return false;
             if (o % w != 0) return true;
             if (!_maps.TryGetValue(d, out Symbol? map))
                 _maps[d] = map = _descriptorObjects[d].Symbols.FirstOrDefault(s => s.IsDefined && s.Name == relocs[mapAt].Symbol);
-            if (map is null || Word(map.Section!, map.Offset) is not long words) return false;
+            // The map's 32-bit units (DescriptorLayout): its count, then the bits.
+            if (map is null || Word32(map.Section!, map.Offset) is not long words) return false;
             long word = o / w;
-            if (word >= words || Word(map.Section!, map.Offset + (1 + word / 32) * w) is not long bits) return false;
+            if (word >= words || Word32(map.Section!, map.Offset + (1 + word / 32) * DescriptorLayout.WordBytes) is not long bits) return false;
             return ((bits >> (int)(word % 32)) & 1) == 0;
         }
 
-        // A word of a section's bytes, as the target stores it; null when not here.
-        private long? Word(Section section, long at)
+        // A 32-bit metadata word of a section's bytes (DescriptorLayout), unsigned; null when not here.
+        private static long? Word32(Section section, long at)
         {
-            Span<byte> bytes = stackalloc byte[8];
-            if (!section.ReadAt(at, bytes[.._word])) return null;
-            long value = 0;
-            for (int k = _word - 1; k >= 0; k--) value = value << 8 | bytes[k];
-            return value;
+            Span<byte> bytes = stackalloc byte[4];
+            if (!section.ReadAt(at, bytes)) return null;
+            return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes);
         }
+
 
         /// <summary>
         /// The functions a virtual call reaches; empty when no object of the

@@ -34,7 +34,10 @@ namespace Corsac.Lang.Elf;
 ///     fails here rather than at insmod. EXCEPT A MODULE LINKED
 ///     --relocated-text, whose text holds R_386_PC32 or R_X86_64_PC32 (with
 ///     R_386_32 and R_386_RELATIVE on i386) for each kernel name it reaches,
-///     with DT_TEXTREL, for a binder that writes its text;
+///     with DT_TEXTREL, for a binder that writes its text, and whose metadata
+///     (DescriptorLayout) holds the same PC32 for each kernel name a
+///     descriptor or table of it names, in .data.rel.ro, the binder's to
+///     write as any relocated constant (Dynamic.ScanMetaRef);
 ///   - SysV DT_HASH, and one DT_INIT: __corsac_init, which hands the module's
 ///     statics (__data_start to _end) to the collector as roots and its
 ///     frame and stack-map directory (__corsac_units) to the stack walker,
@@ -196,7 +199,7 @@ public static partial class Linker
             // depended-on module's name is in that window itself.
             if (kernel.LongMode && r.Kind == RelocKind.Rel32 && kernel.Values.TryGetValue(r.Symbol, out ulong value)
                 && !kernel.Holds(value) && outOfReach.Add(r.Symbol))
-                errors.Add($"'{r.Symbol}' is reached PC-relative from the module's text, and {kernel.Name} has it at 0x{value:x}, no address in any of its loaded segments: it may be reached only through data");
+                errors.Add($"'{r.Symbol}' is reached PC-relative from the module's {(r.Section.Kind == SectionKind.Code ? "text" : "metadata")}, and {kernel.Name} has it at 0x{value:x}, no address in any of its loaded segments: it may be reached only through data");
         }
         foreach (DynSymbol s in dyn.Symbols)
         {

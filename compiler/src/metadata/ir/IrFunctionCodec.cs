@@ -23,7 +23,8 @@ public static class IrFunctionCodec
     /// parameter's chain and interfaces. Names (a register's, a slot's) are
     /// for the dump alone and stay out.
     /// </summary>
-    private const int Version = 0;
+    // 1: Opcode.LoadRef, the relative metadata (DescriptorLayout).
+    private const int Version = 1;
 
     // An instruction's marks (Instr): one byte.
     private const byte NumberMark = 1, RegionSiteMark = 2, FamilyMark = 4, DeviceMark = 8, PassedMark = 16, ImmutableMark = 32;

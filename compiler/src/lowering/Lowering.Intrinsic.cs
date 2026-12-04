@@ -513,7 +513,7 @@ public sealed partial class Lowering
                 _e.Branch(obj, some, end);
                 _e.SetBlock(some);
                 VReg vt = _e.Load(word, obj, 0);
-                VReg flags = Numbered(_e, _e.Load(IrType.I32, vt, -_t.DescriptorBytes + DescFlags * _t.WordSize));
+                VReg flags = Numbered(_e, _e.Load(IrType.I32, vt, AtAnchor(DescFlags)));
                 VReg bit = _e.Binary(Opcode.And, flags, 2);
                 _e.CopyTo(result, R(_e.Binary(Opcode.Ne, R(bit), Imm(0, IrType.I32), IrType.I32)));
                 _e.Jump(end);
@@ -590,7 +590,7 @@ public sealed partial class Lowering
                     Block maybe = _f.NewBlock("keqmaybe"), other = _f.NewBlock("keqother");
                     Block typed = _f.NewBlock("keqtyped"), plain = _f.NewBlock("keqplain");
                     VReg desc = _e.Binary(Opcode.Sub, _e.Load(IrTypes.Word, one, 0), _t.DescriptorBytes);
-                    VReg flags = Numbered(_e, _e.Load(IrType.I32, desc, DescFlags * _t.WordSize));
+                    VReg flags = Numbered(_e, _e.Load(IrType.I32, desc, Head(DescFlags)));
                     _e.Branch(_e.Binary(Opcode.And, flags, TypeFlagEquatable), maybe, plain);
                     _e.SetBlock(maybe);
                     Operand wanted = RunTimeDescriptor(_b.TypeOf(call.Args[0]), statics: false);

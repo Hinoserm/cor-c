@@ -1772,8 +1772,10 @@ public sealed partial class Escape : IModulePass
             if (ownsNothing.Contains(type)) return true;
             int w = Target.Current.WordSize;
             Dictionary<string, DataItem> items = _items ??= m.Data.ToDictionary(d => d.Name, StringComparer.Ordinal);
+            // Its gc flags (32 bits, DescriptorLayout): bit 2, it owns its storage.
+            int gcAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.GcFlags);
             bool none = type.StartsWith("t_", StringComparison.Ordinal) && items.TryGetValue(type, out DataItem? item)
-                && item.Bytes.Length >= 10 * w && (item.Bytes[9 * w] & 2) == 0
+                && item.Bytes.Length >= gcAt + 4 && (item.Bytes[gcAt] & 2) == 0
                 && FieldOwners(items, type).All(t => !fieldsOfType.TryGetValue(t, out List<string>? fields) || fields.All(refused.Contains));
             if (none) ownsNothing.Add(type);
             return none;
@@ -2229,13 +2231,19 @@ continue;
                 if (!elements.Contains(st.Offset)) elements.Add(st.Offset);
             }
         int w = Target.Current.WordSize;
+        // THE MAP IS METADATA (DescriptorLayout): 32-bit units on both targets
+        // -- its count (with ElementMapFlag), the field bits, the element bits,
+        // one bit a machine word of the object -- named by header word 11, a
+        // same field.
+        const int u = DescriptorLayout.WordBytes;
+        int ownedAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.OwnedMap);
         Dictionary<string, DataItem> items = new(StringComparer.Ordinal);
         foreach (DataItem d in m.Data) items[d.Name] = d;
         foreach (DataItem d in m.Data.Where(d => d.Name.StartsWith("t_", StringComparison.Ordinal)).ToList())
         {
             HashSet<string> owners = FieldOwners(items, d.Name);
             List<long> mine = owners.Where(offsets.ContainsKey).SelectMany(a => offsets[a]).Distinct().ToList();
-            if (mine.Count == 0 || d.Bytes.Length < 12 * w || mine.Any(o => o % w != 0)) continue;
+            if (mine.Count == 0 || !d.Descriptor || d.Bytes.Length < DescriptorLayout.LeastBytes || mine.Any(o => o % w != 0)) continue;
             int words = (int)(mine.Max() / w) + 1;
             uint[] bits = new uint[(words + 31) / 32];
             foreach (long o in mine) bits[(int)(o / w) / 32] |= 1u << (int)(o / w % 32);
@@ -2245,17 +2253,14 @@ continue;
             List<long> elementsMine = owners.Where(elementOffsets.ContainsKey).SelectMany(a => elementOffsets[a]).Distinct().Where(mine.Contains).ToList();
             uint[] elementBits = new uint[elementsMine.Count > 0 ? bits.Length : 0];
             foreach (long o in elementsMine) elementBits[(int)(o / w) / 32] |= 1u << (int)(o / w % 32);
-            byte[] block = new byte[(1 + bits.Length + elementBits.Length) * w];
-            // The count is a whole word, shifted as a long: an int's shift
-            // count wraps at 32, and long mode's map said 0x700000007 words
-            // for seven, so Runtime.FreeOwnedFields read past it and faulted.
+            byte[] block = new byte[(1 + bits.Length + elementBits.Length) * u];
             long countWord = words | (elementBits.Length > 0 ? ElementMapFlag : 0);
-            for (int k = 0; k < w; k++) block[k] = (byte)(countWord >> (8 * k));
-            for (int i = 0; i < bits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + i) * w + k] = (byte)(bits[i] >> (8 * k));
-            for (int i = 0; i < elementBits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + bits.Length + i) * w + k] = (byte)(elementBits[i] >> (8 * k));
+            for (int k = 0; k < u; k++) block[k] = (byte)(countWord >> (8 * k));
+            for (int i = 0; i < bits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + i) * u + k] = (byte)(bits[i] >> (8 * k));
+            for (int i = 0; i < elementBits.Length; i++) for (int k = 0; k < 4; k++) block[(1 + bits.Length + i) * u + k] = (byte)(elementBits[i] >> (8 * k));
             string sym = "om_" + d.Name[2..];
-            m.Data.Add(new DataItem(sym, block) { ReadOnly = true, Exported = false, Align = w });
-            d.Relocs.Add(new DataReloc(11 * w, sym, 0));
+            m.Data.Add(new DataItem(sym, block) { ReadOnly = true, Metadata = true, Exported = false, Align = u });
+            d.Relocs.Add(new DataReloc(ownedAt, sym, 0, DataField.Same));
         }
         if (byName.ContainsKey(FieldFreer) || m.RuntimeHelpers.Contains(FieldFreer)) FreeFramedOwnedFields(items, offsets);
     }
@@ -2574,7 +2579,7 @@ continue;
     {
         if (_stampItems is null || call.Op != Opcode.CallIndirect || call.Operands.Count < 2
             || call.Operands[0] is not RegOperand { Reg: var method } || call.Operands[1] is not RegOperand { Reg: var receiver }
-            || !defs.TryGetValue(method, out Instr? slotLoad) || slotLoad is not { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] }
+            || !defs.TryGetValue(method, out Instr? slotLoad) || !IrInfo.IsSlotRead(slotLoad) || slotLoad is not { Operands: [RegOperand { Reg: var table }] }
             || !defs.TryGetValue(table, out Instr? header) || header is not { Op: Opcode.Load, Offset: 0, Operands: [RegOperand { Reg: var self }] }
             || !ReferenceEquals(Origin(defs, self), Origin(defs, receiver)) || Origin(defs, self) is null
             || !_stampItems.TryGetValue(stamp.Name, out DataItem? item)) return null;
@@ -2690,7 +2695,7 @@ continue;
         if (kinds is { Length: > 0 } && _typeItems is not null && call.Operands.Count >= 2
             && call.Operands[1] is RegOperand { Reg: var self } && addresses.TryGetValue(self, out long at) && at == 0
             && call.Operands[0] is RegOperand { Reg: var method } && defs.IsSingle(method)
-            && defs.Definition(method) is { Op: Opcode.Load, Operands: [RegOperand { Reg: var table }] } slot && defs.IsSingle(table)
+            && defs.Definition(method) is { Operands: [RegOperand { Reg: var table }] } slot && IrInfo.IsSlotRead(slot) && defs.IsSingle(table)
             && defs.Definition(table) is { Op: Opcode.Load, Offset: 0, Operands: [RegOperand { Reg: var from }] }
             && addresses.TryGetValue(from, out long fromAt) && fromAt == 0
             && TypedSlot(kinds, slot.Offset) is { } typed)
@@ -2957,10 +2962,9 @@ continue;
         DataItem? item = null;
         if (_stampItems?.TryGetValue(descriptor, out item) != true && _typeItems?.TryGetValue(descriptor, out item) != true
             && _shadowItems?.TryGetValue(descriptor, out item) != true) return false;
-        int word = IrTypes.Word.Bytes();
-        int at = 6 * word;   // Lowering's DescFlags word
-        if (item.Bytes.Length < at + word) return false;
-        long flags = word == 8 ? BitConverter.ToInt64(item.Bytes, at) : BitConverter.ToInt32(item.Bytes, at);
+        int at = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Flags);   // Lowering's DescFlags word, 32 bits
+        if (item.Bytes.Length < at + 4) return false;
+        long flags = BitConverter.ToInt32(item.Bytes, at);
         return (flags & Corsac.Lang.Lower.Lowering.TypeFlagFieldsOwnNothing) != 0;
     }
 
@@ -3191,7 +3195,6 @@ continue;
     /// whole chain). By position, not name: a class's tables, a box's and an
     /// array's are named each their own way.
     /// </summary>
-    private const int DescriptorDisplay = 3, DescriptorInterfaces = 4;
 
     /// <summary>An object's descriptor: a class's (t_), an array's or a string's (q_), a boxed primitive's (v_) or struct's (b_).</summary>
     internal static bool IsDescriptor(string name) => name.Length > 2 && name[1] == '_' && name[0] is 't' or 'q' or 'v' or 'b';
@@ -3217,21 +3220,28 @@ continue;
 
     internal static HashSet<string> Ancestry(Dictionary<string, DataItem> items, string type)
     {
-        int w = Target.Current.WordSize;
+        // Its inline display's entries (DescriptorLayout), and what its deep
+        // display and its interface list name.
+        int deepAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.DeepDisplay), interfacesAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Interfaces);
+        int inlineEnd = Corsac.Lang.Ir.DescriptorLayout.InlineDisplay * Corsac.Lang.Ir.DescriptorLayout.WordBytes;
         HashSet<string> found = new(StringComparer.Ordinal) { type };
         Stack<string> pending = new();
         pending.Push(type);
+        void Up(string symbol)
+        {
+            if ((symbol.StartsWith("t_", StringComparison.Ordinal) || symbol.StartsWith("i_", StringComparison.Ordinal)) && found.Add(symbol))
+                pending.Push(symbol);
+        }
         while (pending.Count > 0)
         {
             string at = pending.Pop();
             if (!items.TryGetValue(at, out DataItem? t)) continue;
             foreach (DataReloc r in t.Relocs)
-                if ((r.Offset == DescriptorDisplay * w || r.Offset == DescriptorInterfaces * w)
-                    && items.TryGetValue(r.Symbol, out DataItem? table))
-                    foreach (DataReloc up in table.Relocs)
-                        if ((up.Symbol.StartsWith("t_", StringComparison.Ordinal) || up.Symbol.StartsWith("i_", StringComparison.Ordinal))
-                            && found.Add(up.Symbol))
-                            pending.Push(up.Symbol);
+            {
+                if (t.Descriptor && r.Offset >= 0 && r.Offset < inlineEnd) Up(r.Symbol);
+                else if ((r.Offset == deepAt || r.Offset == interfacesAt) && items.TryGetValue(r.Symbol, out DataItem? table))
+                    foreach (DataReloc up in table.Relocs) Up(up.Symbol);
+            }
         }
         return found;
     }
@@ -5090,7 +5100,7 @@ continue;
         if (i.Op != Opcode.CallIndirect || i.Operands.Count < 2 || i.DispatchType is not string declaring
             || i.Operands[0] is not RegOperand { Reg: var target } || i.Operands[1] is not RegOperand { Reg: var self }
             || many.Contains(target) || !single.TryGetValue(target, out Instr? method)
-            || method.Op != Opcode.Load || method.Operands.Count < 1 || method.Operands[0] is not RegOperand { Reg: var table }
+            || !IrInfo.IsSlotRead(method) || method.Operands[0] is not RegOperand { Reg: var table }
             || many.Contains(table) || !single.TryGetValue(table, out Instr? header)
             || header.Op != Opcode.Load || header.Offset != 0 || header.Operands.Count < 1
             || header.Operands[0] is not RegOperand { Reg: var from } || Origin(from) != Origin(self)) return null;
@@ -5326,7 +5336,7 @@ continue;
                     if (i.Op != Opcode.CallIndirect || i.Operands.Count < 2
                         || i.Operands[0] is not RegOperand { Reg: var target } || i.Operands[1] is not RegOperand { Reg: var self }
                         || many.Contains(target) || !single.TryGetValue(target, out Instr? method)
-                        || method.Op != Opcode.Load || method.Operands.Count < 1 || method.Operands[0] is not RegOperand { Reg: var table }
+                        || !IrInfo.IsSlotRead(method) || method.Operands[0] is not RegOperand { Reg: var table }
                         || many.Contains(table) || !single.TryGetValue(table, out Instr? header)
                         || header.Op != Opcode.Load || header.Offset != 0 || header.Operands.Count < 1
                         || header.Operands[0] is not RegOperand { Reg: var from } || from != self)
@@ -6070,9 +6080,10 @@ continue;
                 && next.Operands is [RegOperand { Reg: var from }] && mine.Contains(from)) { mine.Add(next.Dest); continue; }
             if (next is not { Op: Opcode.Store, Operands: [RegOperand { Reg: var into }, SymOperand { Name: var table, Offset: var offset }] }
                 || !mine.Contains(into)) continue;
-            if (!table.StartsWith("t_", StringComparison.Ordinal) || offset != 12 * word) return false;
-            if (!_descriptors.TryGetValue(table, out DataItem? descriptor) || descriptor.Bytes.Length < 10 * word) return false;
-            long flags = word == 8 ? BitConverter.ToInt64(descriptor.Bytes, 9 * word) : BitConverter.ToInt32(descriptor.Bytes, 9 * word);
+            if (!table.StartsWith("t_", StringComparison.Ordinal) || offset != Target.Current.DescriptorBytes) return false;
+            int gcAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.GcFlags);
+            if (!_descriptors.TryGetValue(table, out DataItem? descriptor) || descriptor.Bytes.Length < gcAt + 4) return false;
+            long flags = BitConverter.ToInt32(descriptor.Bytes, gcAt);
             return (flags & 2) != 0;
         }
         return false;

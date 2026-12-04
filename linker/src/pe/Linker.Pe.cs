@@ -167,8 +167,9 @@ public static partial class Linker
         // an address taken -- what Windows is handed -- stays the stub's.
         if (longMode) CallBodies(inputs, options.RuntimeSymbols);
 
-        // (LongMode: eight-byte addresses in data, the managed metadata's
-        // words PC-relative; Relocate's long-mode static branch.)
+        // (LongMode: eight-byte addresses in data; the managed metadata's
+        // words are relative references on both targets, DescriptorLayout,
+        // resolved by Relocate's static branch.)
         Layout layout = new(imageBase) { LongMode = longMode };
         layout.ArrangeStatic();
         AddManagedMetadata(inputs, layout, errors);

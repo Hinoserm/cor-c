@@ -92,6 +92,13 @@ internal sealed partial class Selector
     /// </summary>
     private bool _positionIndependent;
 
+    /// <summary>
+    /// THE IMAGE MOVES (a shared object, a position-independent program, a
+    /// module): its jump tables hold their blocks' distances from the
+    /// table's start (DescriptorLayout), never an address a loader writes.
+    /// </summary>
+    private bool _relativeTables;
+
     /// <summary>Whether the barrier's slow path calls the runtime rather than the object's stub (MachineIntrinsics.Barrier, CardMark): in a position-independent object, either mode.</summary>
     private bool _barrierCallsRuntime;
 
@@ -1126,7 +1133,7 @@ internal sealed partial class Selector
     }
 
     public static MFunction Run(Function f, List<string> errors, bool automaticPacked = true, bool positionIndependent = false, bool windowsTls = false,
-        string? streamCopy = null, string? streamFill = null, X86Backend.X87Facts? x87 = null)
+        string? streamCopy = null, string? streamFill = null, X86Backend.X87Facts? x87 = null, bool relativeTables = false)
     {
         // The mode is the process's (X86Mode), which the walk and every
         // width left unsaid read: this is i386's entry, RunLong long mode's.
@@ -1146,7 +1153,7 @@ internal sealed partial class Selector
         if (!automaticPacked && x87 is not null) x87.Add(f, floats: !f.SystemCode && !f.Name.StartsWith("__", StringComparison.Ordinal));
         Selector s = new(f, errors, automaticPacked, automaticPacked)
         {
-            _positionIndependent = positionIndependent, _barrierCallsRuntime = positionIndependent, _windowsTls = windowsTls,
+            _positionIndependent = positionIndependent, _barrierCallsRuntime = positionIndependent, _windowsTls = windowsTls, _relativeTables = relativeTables,
             _streamCopy = stream ? streamCopy : null, _streamFill = stream ? streamFill : null,
         };
         s.Select();
@@ -1782,7 +1789,7 @@ internal sealed partial class Selector
     /// and is gone when they all are.
     /// </summary>
     private static bool BothModes(Opcode op)
-        => op is Opcode.Neg or Opcode.Not or Opcode.ByteSwap or Opcode.Fence or Opcode.CompilerFence or Opcode.Jump or Opcode.Unreachable
+        => op is Opcode.LoadRef or Opcode.Neg or Opcode.Not or Opcode.ByteSwap or Opcode.Fence or Opcode.CompilerFence or Opcode.Jump or Opcode.Unreachable
             or Opcode.Trap or Opcode.Pause or Opcode.Shl or Opcode.ShrS or Opcode.ShrU or Opcode.SExt8 or Opcode.SExt16 or Opcode.ZExt8
             or Opcode.ZExt16 or Opcode.Branch or (>= Opcode.Eq and <= Opcode.GeU) or Opcode.ArrayLength or Opcode.InitArrayLength
             or Opcode.LabelAddr or Opcode.StackPointer or Opcode.FramePointer or Opcode.Trunc64 or Opcode.SExt32 or Opcode.ZExt32
@@ -1976,6 +1983,9 @@ internal sealed partial class Selector
                 break;
             case Opcode.Load:
                 SelectLoad(i);
+                break;
+            case Opcode.LoadRef:
+                SelectLoadRef(i);
                 break;
             case Opcode.ArrayLength:
                 MovW(Lo(i.Dest!), Address(i.Operands[0], Target.Current.ArrayCountOffset), WordOf(i.Dest!.Type));
@@ -3957,6 +3967,66 @@ internal sealed partial class Selector
         LoadInto(d, m, i.Size, i.Signed);
     }
 
+    /// <summary>
+    /// A METADATA REFERENCE READ (Opcode.LoadRef, DescriptorLayout): the 32-bit
+    /// word, sign-extended to the machine's, and the anchor added -- the
+    /// operand itself when it is the anchor (an object's word 0: `mov r,[vt+o];
+    /// add r,vt`), or the operand plus RefAnchor (`lea r,[base+r+a]`). A
+    /// nullable reference that is 0 stays 0; a tagged one (an identity field a
+    /// compile that is not the whole program reads) with bit 0 set is read
+    /// through the slot it names, out of line. One sequence on both targets.
+    /// </summary>
+    private void SelectLoadRef(Instr i)
+    {
+        VReg d = i.Dest!;
+        MReg r = Lo(d);
+        int word = X86Mode.Word;
+        MMem at = Address(i.Operands[0], i.Offset);
+        if (X86Mode.Long) EmitW(MOp.Movsx, 4, r, at);
+        else MovW(r, at, 4);
+        MBlock? indirect = i.RefTagged ? Aside() : null;
+        MBlock? done = i.RefNullable || i.RefTagged ? _m.NewBlock($"{_cur.Name}.{_splits++}", indirect ?? _cur) : null;
+        if (i.RefNullable)
+        {
+            EmitW(MOp.Test, word, r, r);
+            Jcc(Cond.E, done!);
+        }
+        if (indirect is not null)
+        {
+            EmitW(MOp.Test, 4, r, Imm(1));
+            Jcc(Cond.Ne, indirect);
+        }
+        AddAnchor(i, r);
+        if (done is null) return;
+        Jmp(done);
+        if (indirect is not null)
+        {
+            // The slot's address is the anchor plus the word less its tag.
+            _cur = indirect;
+            AddAnchor(i, r);
+            MovW(r, new MMem(r, -1), word);
+            Jmp(done);
+        }
+        _cur = done;
+    }
+
+    /// <summary>A LoadRef's anchor added to the word in `r`: the operand, plus RefAnchor.</summary>
+    private void AddAnchor(Instr i, MReg r)
+    {
+        int word = X86Mode.Word;
+        if (i.Operands[0] is RegOperand b && (b.Type == IrType.I32 || b.Type == IrType.I64))
+        {
+            if (i.RefAnchor == 0) EmitW(MOp.Add, word, r, Lo(b.Reg));
+            else EmitW(MOp.Lea, word, r, new MMem(Lo(b.Reg), i.RefAnchor) { Index = r });
+            return;
+        }
+        // A record the code names (a descriptor, a table): its anchor's
+        // address made as any symbol's, then added.
+        MReg anchor = Temp();
+        EmitW(MOp.Lea, word, anchor, Address(i.Operands[0], i.RefAnchor));
+        EmitW(MOp.Add, word, r, anchor);
+    }
+
     /// <summary>`size` bytes at `m` into d, widened as d's type and `signed` say: SelectLoad's, and an asm block's slot read back (TryInlineAsm, TryInlineAsmL).</summary>
     private void LoadInto(VReg d, MMem m, int size, bool signed)
     {
@@ -4814,6 +4884,20 @@ internal sealed partial class Selector
         EmitW(MOp.Cmp, 4, idx, Imm(i.Targets.Count));
         Jcc(Cond.Ae, _heads[i.Default!]);
         List<MBlock> table = i.Targets.Select(b => _heads[b]).ToList();
+        if (_relativeTables)
+        {
+            // A RELATIVE TABLE (MInstr.RelativeTable): its address, its
+            // entry (a 32-bit distance, widened), the two added, a jump.
+            string named = $"{_f.Name}$table{_tables++}";
+            MReg tableAt = Temp(), target = Temp();
+            Emit(MOp.Lea, tableAt, X86Mode.Long ? MMem.Rip(named, 0) : SymbolMem(named, 0));
+            MMem entry = new(tableAt, 0) { Index = idx, Scale = 4 };
+            if (X86Mode.Long) EmitW(MOp.Movsx, 4, target, entry);
+            else MovW(target, entry, 4);
+            EmitW(MOp.Add, X86Mode.Word, target, tableAt);
+            Emit(new MInstr(MOp.JmpTable, target) { Table = table, TableSymbol = named, RelativeTable = true });
+            return;
+        }
         if (!X86Mode.Long)
         {
             // The table's address is the instruction's own displacement.

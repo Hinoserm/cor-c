@@ -487,7 +487,7 @@ public static class ObjectLinkCommand
                 || section.Name == InterruptNotes.SectionName
                 || section.Name == X87Notes.SectionName);
         // Every unit's frame table names from one pool (FramePool).
-        if (lto) FramePool.Run(inputs, longMode);
+        if (lto) FramePool.Run(inputs);
         LinkTimings.Phase("frame names");
         byte[] image;
         bool streamed = false;

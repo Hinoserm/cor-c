@@ -1705,7 +1705,7 @@ public sealed partial class Lowering
         // never the type written there.
         _e.SetBlock(byElement);
         int w = _t.WordSize;
-        VReg held = _e.Load(IrTypes.Word, vt, (long)DescElement * w - _t.DescriptorBytes);
+        VReg held = ReadRef(_e, vt, AtAnchor(DescElement), DataField.Identity, nullable: true);
         Block compare = _f.NewBlock("stsame");
         _e.Branch(held, compare, done);
         _e.SetBlock(compare);

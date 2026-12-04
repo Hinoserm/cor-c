@@ -182,6 +182,12 @@ public static class ElfWriter
                     symbols.Add(new SymbolEntry(strtab.Add(r.Symbol), 0, 0, SymbolEntry.MakeInfo(Elf.StbGlobal, Elf.SttNoType), 0, Elf.ShnUndef));
                     symbolIndex[r.Symbol] = sym;
                 }
+                if (r.Kind == RelocKind.MetaRef && !rela[i] || r.Kind == RelocKind.Rel32 && rela[i])
+                {
+                    throw new ElfFormatException(r.Kind == RelocKind.MetaRef
+                        ? $"a metadata reference in '{s.Name}', which is no metadata section"
+                        : $"a PC-relative relocation in metadata section '{s.Name}' at 0x{r.Offset:x} that is no metadata reference");
+                }
                 addends[i].Add((checked((int)r.Offset), unchecked((uint)r.Addend)));
                 rels[i].Add(((uint)r.Offset, (uint)(sym << 8) | Elf.RelocType(r.Kind)));
             }

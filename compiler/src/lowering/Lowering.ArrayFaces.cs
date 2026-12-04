@@ -602,7 +602,7 @@ public sealed partial class Lowering
         Block done = _f.NewBlock("facestored");
         _e.Branch(value, some, done);
         _e.SetBlock(some);
-        VReg held = _e.Load(IrTypes.Word, _e.Load(IrTypes.Word, array, 0), (long)DescElement * w - _t.DescriptorBytes);
+        VReg held = ReadRef(_e, _e.Load(IrTypes.Word, array, 0), AtAnchor(DescElement), DataField.Identity, nullable: true);
         _e.Branch(held, typed, done);
         _e.SetBlock(typed);
         VReg described = _e.Binary(Opcode.Sub, _e.Load(IrTypes.Word, value, 0), _t.DescriptorBytes);
@@ -823,25 +823,22 @@ public sealed partial class Lowering
         Fill("IDisposable", 0, member => member == "Dispose" ? WalkerDispose() : null);
 
         int count = slots.Max(s => s.Slot) + 1;
-        byte[] block = new byte[_t.DescriptorBytes + count * w];
-        WriteWord(block, DescSize * w, size);
-        WriteWord(block, DescDepth * w, 0);
-        WriteWord(block, DescFlags * w, TypeFlagArrayWalker);
-        WriteWord(block, DescPayload * w, header);
-        DataItem item = new(sym, block) { ReadOnly = true, Align = _t.Align64, FromLibrary = true, Coalescible = true };
+        byte[] block = DescriptorBlock(count);
+        HeadInt(block, DescSize, size);
+        HeadInt(block, DescDepth, 0);
+        HeadInt(block, DescFlags, TypeFlagArrayWalker);
+        HeadInt(block, DescPayload, header);
+        DataItem item = new(sym, block) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = true, Coalescible = true };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes(DescriptorName("System.SZGenericArrayEnumerator`1[" + DotNetTypeName(element) + "]")), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
-        item.Relocs.Add(new DataReloc(DescElement * w, arrayDescriptor, 0));
+        HeadRef(item, DescName, InternNameBytes(DescriptorName("System.SZGenericArrayEnumerator`1[" + DotNetTypeName(element) + "]")));
+        HeadRef(item, DescElement, arrayDescriptor, DataField.Identity);
         if (ReferenceMap("ArrayEnumerator_" + key, new List<(int, Type)> { (header, Type.ArrayOf(element)) }, size) is string map)
         {
-            item.Relocs.Add(new DataReloc(DescRefMap * w, map, 0));
+            HeadRef(item, DescRefMap, map);
         }
 
-        DataItem display = new("d_ArrayEnumerator_" + key, new byte[w]) { ReadOnly = true, Exported = false };
-        display.Relocs.Add(new DataReloc(0, sym, 0));
-        _m.Data.Add(display);
-        item.Relocs.Add(new DataReloc(DescDisplay * w, display.Name, 0));
+        // Its display, itself alone.
+        WriteDisplay(item, new[] { sym }, "ArrayEnumerator_" + key);
 
         // THE INTERFACES ITS TABLE NAMES: the two that are no family over
         // the element, which every unit has.
@@ -849,12 +846,9 @@ public sealed partial class Lowering
         foreach (string plain in new[] { "IDisposable", "IEnumerator" })
             if (_b.Types.TryGetValue(plain, out TypeSymbol? face) && face.Kind == TypeKind.Interface && IsLibrary(face)) faces.Add(InterfaceDescriptor(face));
         faces.Sort(string.CompareOrdinal);
-        DataItem list = new("f_ArrayEnumerator_" + key, new byte[(faces.Count + 1) * w]) { ReadOnly = true, Exported = false };
-        for (int i = 0; i < faces.Count; i++) list.Relocs.Add(new DataReloc(i * w, faces[i], 0));
-        _m.Data.Add(list);
-        item.Relocs.Add(new DataReloc(DescInterfaces * w, list.Name, 0));
+        WriteInterfaces(item, "f_ArrayEnumerator_" + key, faces);
 
-        foreach (var (slot, target) in slots) item.Relocs.Add(new DataReloc(_t.DescriptorBytes + slot * w, target, 0));
+        foreach (var (slot, target) in slots) item.Relocs.Add(SlotReloc(SlotOffset(slot), target));
         return sym;
     }
 

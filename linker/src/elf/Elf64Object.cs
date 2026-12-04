@@ -171,6 +171,11 @@ internal static class Elf64Object
                     symbols.Add((strtab.Add(r.Symbol), SymbolEntry.MakeInfo(Elf.StbGlobal, Elf.SttNoType), Elf.ShnUndef, 0, 0));
                     symbolIndex[r.Symbol] = sym;
                 }
+                bool metadata = DescriptorLayout.IsMetadataSection(s.Name);
+                if (r.Kind == RelocKind.MetaRef && !metadata)
+                    throw new ElfFormatException($"a metadata reference in '{s.Name}', which is no metadata section");
+                if (r.Kind == RelocKind.Rel32 && metadata)
+                    throw new ElfFormatException($"a PC-relative relocation in metadata section '{s.Name}' at 0x{r.Offset:x} that is no metadata reference");
                 uint type = r.Kind == RelocKind.GotPcRel ? GotTypeAt(s, r.Offset) : TypeOf(r.Kind);
                 relas[i].Add(((ulong)r.Offset, ((ulong)sym << 32) | type, r.Addend));
             }

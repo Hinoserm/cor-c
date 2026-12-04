@@ -1315,11 +1315,22 @@ public sealed partial class Escape
                         if (table == Object) return at.Value == 0 && i.Offset == 0 && i.Size == word ? new Known(k.Descriptor, k.Base) : null;
                         if (!_typeItems!.TryGetValue(table, out DataItem? item) || !item.ReadOnly || item.Zero) return null;
                         long w = at.Value + i.Offset;
+                        // A metadata word holds its distance until the link
+                        // (DescriptorLayout): read by LoadRef, never a Load.
                         foreach (DataReloc rel in item.Relocs)
-                            if (rel.Offset == w) return i.Size == word ? new Known(rel.Symbol, rel.Addend) : null;
-                        if (item.Relocs.Any(rel => rel.Offset < w + i.Size && rel.Offset + word > w)) return null;
+                            if (rel.Offset == w) return i.Size == word && rel.Field == DataField.None ? new Known(rel.Symbol, rel.Addend) : null;
+                        if (item.Relocs.Any(rel => rel.Offset < w + i.Size && rel.Offset + (rel.Field != DataField.None ? 4 : word) > w)) return null;
                         if (w < 0 || w + i.Size > item.Bytes.Length || i.Size is not (4 or 8) || !item.IsConstantAt(w, i.Size, word)) return null;
                         return new Known(null, i.Size == 8 ? BitConverter.ToInt64(item.Bytes, (int)w) : (i.Signed ? BitConverter.ToInt32(item.Bytes, (int)w) : BitConverter.ToUInt32(item.Bytes, (int)w)));
+                    }
+                    // A METADATA REFERENCE of a record known here: its relocation's symbol.
+                    case Opcode.LoadRef when i.Operands.Count == 1 && Of(i.Operands[0]) is { Sym: { } refTable } refAt
+                        && refTable != Object && _typeItems!.TryGetValue(refTable, out DataItem? refItem):
+                    {
+                        long w = refAt.Value + i.Offset;
+                        foreach (DataReloc rel in refItem.Relocs)
+                            if (rel.Offset == w && rel.Field != DataField.None) return new Known(rel.Symbol, rel.Addend);
+                        return null;
                     }
                     case var _ when IrInfo.IsIntCompare(i.Op) && i.Operands.Count == 2 && Of(i.Operands[0]) is { } x && Of(i.Operands[1]) is { } y:
                     {

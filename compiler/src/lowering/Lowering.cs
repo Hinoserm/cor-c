@@ -1187,16 +1187,16 @@ public sealed partial class Lowering
         byte[] text = NameBytes(compact);
         string key = "n" + System.Convert.ToHexString(text);
         if (_utf8Data.TryGetValue(key, out string? known)) return known;
-        int w = _t.WordSize;
-        int bytes = (_t.ArrayHeaderBytes + text.Length + w - 1) / w * w;
-        byte[] block = new byte[Math.Max(bytes, _t.ArrayHeaderBytes + w)];
-        WriteWord(block, _t.ArrayCountOffset, text.Length);
-        Array.Copy(text, 0, block, _t.ArrayHeaderBytes, text.Length);
+        // A NAME BLOB (DescriptorLayout): its byte count, then its bytes --
+        // metadata, no object, so no header a loader writes. Read by the
+        // library's name functions through its address (String.TypeFullName).
+        byte[] block = new byte[(4 + text.Length + 3) / 4 * 4];
+        Put32(block, 0, text.Length);
+        Array.Copy(text, 0, block, 4, text.Length);
         string sym = SharedLiterals ? "tn_" + System.Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(text))[..32]
             : "tn_" + _utf8Data.Count;
         _utf8Data[key] = sym;
-        DataItem item = new(sym, block) { Align = _t.Align64, ReadOnly = true, NoReferences = true, Exported = SharedLiterals, Coalescible = SharedLiterals };
-        item.Relocs.Add(new DataReloc(0, SequenceDescriptor(ElementKey(Type.U8), 1, isString: false, elementType: Type.U8), _t.DescriptorBytes));
+        DataItem item = new(sym, block) { Align = 4, ReadOnly = true, Metadata = true, NoReferences = true, Exported = SharedLiterals, Coalescible = SharedLiterals };
         _m.Data.Add(item);
         return sym;
     }
@@ -2090,18 +2090,21 @@ public sealed partial class Lowering
     }
 
     /// <summary>The words of a class descriptor the type tests read (TypeTest), for the folding that reads them back (Devirtualize.FoldTypeTests).</summary>
-    internal const int DescriptorDepthWord = DescDepth, DescriptorDisplayWord = DescDisplay, DescriptorInterfacesWord = DescInterfaces;
-    /// <summary>The link packs descriptors by their self word (Lto.DescriptorPacker): the two agree, or this does not compile.</summary>
-    private const int DescriptorPackerAgrees = 1 / (DescSelf == Corsac.Lang.Lto.DescriptorPacker.SelfWord ? 1 : 0);
+    internal const int DescriptorDepthWord = DescDepth, DescriptorDeepDisplayWord = DescDeepDisplay, DescriptorInterfacesWord = DescInterfaces;
 
-    private const int DescName = 0, DescSize = 1, DescDepth = 2, DescDisplay = 3,
-                      DescInterfaces = 4, DescSelf = 5, DescFlags = 6, DescPayload = 7,
-                      DescRefMap = 8, DescGcFlags = 9, DescElement = 10,
+    // THE HEADER'S WORDS (DescriptorLayout, where they are defined once):
+    // each 32 bits, at Head(word) past a descriptor's start and AtAnchor(word)
+    // from its anchor. Word 3 names the deep display (the display's entries
+    // past the eight inline), word 5 holds the mark.
+    private const int DescName = DescriptorLayout.Name, DescSize = DescriptorLayout.Size, DescDepth = DescriptorLayout.Depth,
+                      DescDeepDisplay = DescriptorLayout.DeepDisplay, DescInterfaces = DescriptorLayout.Interfaces,
+                      DescMark = DescriptorLayout.Mark, DescFlags = DescriptorLayout.Flags, DescPayload = DescriptorLayout.Payload,
+                      DescRefMap = DescriptorLayout.RefMap, DescGcFlags = DescriptorLayout.GcFlags, DescElement = DescriptorLayout.Element,
                       // An interface's word 8, which only a class's holds a map in: its identity record (ShapeRecord).
-                      DescShape = 8,
+                      DescShape = DescriptorLayout.Shape,
                       // A class's word 10, as an array's is its element's and a
                       // Nullable`1's its T's (TypeFlagNullable); 11 is its owned-field map (Escape).
-                      DescTypeContext = 10;
+                      DescTypeContext = DescriptorLayout.TypeContext;
 
     // DescFlags beyond a sequence's 1 and a string's 2: what Type answers.
     private const int TypeFlagValue = 4, TypeFlagEnum = 8, TypeFlagInterface = 16, TypeFlagPrimitive = 32;
@@ -2301,15 +2304,18 @@ public sealed partial class Lowering
             return null;
         }
 
-        int listAt = (1 + bits.Length) * w;
+        // 32-bit units on both targets (DescriptorLayout): the count of the
+        // object's machine words, then the bits, 32 a unit; then the list.
+        const int u = DescriptorLayout.WordBytes;
+        int listAt = (1 + bits.Length) * u;
         (byte[] Words, List<DataReloc> Relocs)? listed = values is { Count: > 0 } && at is not null ? ValueBlockList(at, values, listAt) : null;
         byte[] block = new byte[listAt + (listed?.Words.Length ?? 0)];
-        WriteWord(block, 0, words);
+        Put32(block, 0, words);
         for (int i = 0; i < bits.Length; i++)
         {
-            WriteWord(block, (1 + i) * w, bits[i]);
+            Put32(block, (1 + i) * u, bits[i]);
         }
-        DataItem map = new("m_" + key, block) { ReadOnly = true, Exported = false, Align = w };
+        DataItem map = new("m_" + key, block) { ReadOnly = true, Metadata = true, Exported = false, Align = u };
         if (listed is { } list)
         {
             Array.Copy(list.Words, 0, block, listAt, list.Words.Length);
@@ -2647,7 +2653,6 @@ public sealed partial class Lowering
         // Named before it is built: a string's slots are routines that write
         // string literals, each of which asks for this descriptor.
         _sequenceDescriptors[key] = sym;
-        int w = _t.WordSize;
 
         // AN ARRAY IS AN OBJECT, and answers object's virtuals: `o.ToString()`
         // on an array held as object, and the "Unable to cast" message a
@@ -2675,23 +2680,22 @@ public sealed partial class Lowering
             stringFaces.Add((_b.CompareSlot, KeyCompareStub()));
         }
         foreach (var (faceSlot, _) in stringFaces) slots = Math.Max(slots, faceSlot + 1);
-        byte[] d = new byte[_t.DescriptorBytes + slots * w];
-        WriteWord(d, DescSize * w, stride);
-        WriteWord(d, DescDepth * w, -1);
-        WriteWord(d, DescFlags * w, isString ? 3 : 1 | (elementType is not null && ReferenceElements(Unannotated(elementType)) ? TypeFlagReferenceElements : 0));
-        WriteWord(d, DescPayload * w, _t.ArrayHeaderBytes);
-        WriteWord(d, DescGcFlags * w, elemRefs ? GcElementsAreReferences : 0);
+        byte[] d = DescriptorBlock(slots);
+        HeadInt(d, DescSize, stride);
+        HeadInt(d, DescDepth, -1);
+        HeadInt(d, DescFlags, isString ? 3 : 1 | (elementType is not null && ReferenceElements(Unannotated(elementType)) ? TypeFlagReferenceElements : 0));
+        HeadInt(d, DescPayload, _t.ArrayHeaderBytes);
+        HeadInt(d, DescGcFlags, elemRefs ? GcElementsAreReferences : 0);
 
         // Structural, and shared with the library when it has one: `x is
         // byte[]` compares descriptor addresses, so two copies of an array's
         // descriptor would be two types.
-        DataItem item = new(sym, d) { ReadOnly = true, Align = _t.Align64, FromLibrary = true, Coalescible = true };
+        DataItem item = new(sym, d) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = true, Coalescible = true };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes(isString ? "System.String"
+        HeadRef(item, DescName, InternNameBytes(isString ? "System.String"
             : elementType?.AsNonNullable().Symbol is TypeSymbol shaped && (shaped.Kind == TypeKind.Struct && IsTupleShape(shaped) || shaped.Decl is { Specialised: true })
                 ? DescriptorName(DotNetTypeName(elementType.AsNonNullable()) + "[]")
-            : DotNetName(element) + "[]"), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
+            : DotNetName(element) + "[]"));
         // ITS ELEMENT'S DESCRIPTOR, for covariance at run time: whether a
         // value may be stored in it (Runtime.ArrayStoreCheck) and whether it
         // is an array of a base type (Runtime.ArrayOf). None for an element
@@ -2699,25 +2703,22 @@ public sealed partial class Lowering
         // arrays are never covariant.
         if (!isString && elementType is not null && ElementDescriptor(elementType.AsNonNullable()) is string elementDesc)
         {
-            item.Relocs.Add(new DataReloc(DescElement * w, elementDesc, 0));
+            HeadRef(item, DescElement, elementDesc, DataField.Identity);
         }
 
-        // AN EMPTY INTERFACE LIST, the terminator alone, so `is` and `as`
-        // against an interface answer no for a sequence rather than read a
-        // list that is not there. An array's sequence interfaces are answered
-        // by its slots and asked of its element (ArrayFaces), never listed.
-        DataItem faces = new("sf_" + sym, new byte[w]) { ReadOnly = true, Exported = false };
-        _m.Data.Add(faces);
-        item.Relocs.Add(new DataReloc(DescInterfaces * w, faces.Name, 0));
-        foreach (var (faceSlot, target) in stringFaces) item.Relocs.Add(new DataReloc(_t.DescriptorBytes + faceSlot * w, target, 0));
+        // NO INTERFACE LIST (word 4 null), which every reader takes for an
+        // empty one, so `is` and `as` against an interface answer no for a
+        // sequence. An array's sequence interfaces are answered by its slots
+        // and asked of its element (ArrayFaces), never listed.
+        foreach (var (faceSlot, target) in stringFaces) item.Relocs.Add(SlotReloc(SlotOffset(faceSlot), target));
         if (slots > 0 && !isString)
         {
-            item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.ToStringSlot * w, ObjectToStringStub(), 0));
-            item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.EqualsSlot * w, ObjectEqualsStub(), 0));
-            item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.HashSlot * w, ObjectHashStub(), 0));
-            item.Relocs.Add(new DataReloc(_t.DescriptorBytes + _b.CompareSlot * w, ObjectCompareStub(), 0));
+            item.Relocs.Add(SlotReloc(SlotOffset(_b.ToStringSlot), ObjectToStringStub()));
+            item.Relocs.Add(SlotReloc(SlotOffset(_b.EqualsSlot), ObjectEqualsStub()));
+            item.Relocs.Add(SlotReloc(SlotOffset(_b.HashSlot), ObjectHashStub()));
+            item.Relocs.Add(SlotReloc(SlotOffset(_b.CompareSlot), ObjectCompareStub()));
         }
-        foreach (var (faceSlot, target) in arrayFaces) item.Relocs.Add(new DataReloc(_t.DescriptorBytes + faceSlot * w, target, 0));
+        foreach (var (faceSlot, target) in arrayFaces) item.Relocs.Add(SlotReloc(SlotOffset(faceSlot), target));
         return sym;
     }
 
@@ -2766,17 +2767,14 @@ public sealed partial class Lowering
         sym = "v_" + Safe(named);
         _primitiveDescriptors[prim] = sym;
 
-        byte[] d = new byte[_t.DescriptorBytes];
-        int w = _t.WordSize;
+        byte[] d = DescriptorBlock(0);
+        HeadInt(d, DescSize, PrimitiveBytes(prim));
+        HeadInt(d, DescDepth, -1);
 
-        WriteWord(d, DescSize * w, PrimitiveBytes(prim));
-        WriteWord(d, DescDepth * w, -1);
-
-        DataItem item = new(sym, d) { ReadOnly = true, Align = _t.Align64, FromLibrary = true, Coalescible = true };
+        DataItem item = new(sym, d) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = true, Coalescible = true };
 
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes("System." + named), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
+        HeadRef(item, DescName, InternNameBytes("System." + named));
         return sym;
     }
 
@@ -2800,19 +2798,17 @@ public sealed partial class Lowering
         sym = "vn_" + Safe(key);
         _nullableDescriptors[key] = sym;
 
-        int w = _t.WordSize;
-        byte[] d = new byte[_t.DescriptorBytes];
-        WriteWord(d, DescSize * w, w);
-        WriteWord(d, DescDepth * w, -1);
-        WriteWord(d, DescFlags * w, TypeFlagValue | TypeFlagNullable);
-        DataItem item = new(sym, d) { ReadOnly = true, Align = _t.Align64, FromLibrary = true, Coalescible = true };
+        byte[] d = DescriptorBlock(0);
+        HeadInt(d, DescSize, _t.WordSize);
+        HeadInt(d, DescDepth, -1);
+        HeadInt(d, DescFlags, TypeFlagValue | TypeFlagNullable);
+        DataItem item = new(sym, d) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = true, Coalescible = true };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes(DescriptorName(DotNetTypeName(underlying.AsNullable()))), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
+        HeadRef(item, DescName, InternNameBytes(DescriptorName(DotNetTypeName(underlying.AsNullable()))));
         // T's own: what typeof(T) is.
         string underlyingDescriptor = underlying.Symbol is { Kind: TypeKind.Enum or TypeKind.Struct } valueType
             ? BoxDescriptor(Type.Plain(valueType, Prim.Void)) : PrimitiveDescriptor(underlying.Prim);
-        item.Relocs.Add(new DataReloc(DescElement * w, underlyingDescriptor, 0));
+        HeadRef(item, DescElement, underlyingDescriptor, DataField.Identity);
         return sym;
     }
 
@@ -2956,8 +2952,11 @@ public sealed partial class Lowering
         {
             return null;
         }
-        int w = _t.WordSize;
-        DataItem context = new("tc_" + TypeKey(t), new byte[chain.Count * w]) { ReadOnly = true, Exported = false };
+        // 32-bit words (DescriptorLayout): a reference per depth (a same
+        // field, null where that depth has no table), each table a count and
+        // its entries, identity fields, 0 where nothing resolved.
+        const int w = DescriptorLayout.WordBytes;
+        DataItem context = TableItem("tc_" + TypeKey(t), new byte[chain.Count * w]);
         for (int d = 0; d < chain.Count; d++)
         {
             // AFTER THE ENTRIES, THE CLASS'S IDENTITY RECORD (ShapeRecord) at
@@ -2972,10 +2971,10 @@ public sealed partial class Lowering
             {
                 if (identity is not null)
                 {
-                    DataItem bare = new("ta_" + TypeKey(t) + "$" + d, new byte[2 * w]) { ReadOnly = true, Exported = false };
-                    bare.Relocs.Add(new DataReloc(w, identity, 0));
+                    DataItem bare = TableItem("ta_" + TypeKey(t) + "$" + d, new byte[2 * w]);
+                    bare.Relocs.Add(new DataReloc(w, identity, 0, DataField.Identity));
                     _m.Data.Add(bare);
-                    context.Relocs.Add(new DataReloc(d * w, bare.Name, 0));
+                    context.Relocs.Add(new DataReloc(d * w, bare.Name, 0, DataField.Same));
                 }
                 continue;
             }
@@ -2983,14 +2982,14 @@ public sealed partial class Lowering
             List<TypeSymbol?> made = chain[d].CanonMadeTypes;
             int entries = 2 * args.Count + made.Count;
             byte[] words = new byte[(2 + entries) * w];
-            WriteWord(words, 0, entries);
-            DataItem table = new("ta_" + TypeKey(t) + "$" + d, words) { ReadOnly = true, Exported = false };
-            if (identity is not null) table.Relocs.Add(new DataReloc((1 + entries) * w, identity, 0));
+            Put32(words, 0, entries);
+            DataItem table = TableItem("ta_" + TypeKey(t) + "$" + d, words);
+            if (identity is not null) table.Relocs.Add(new DataReloc((1 + entries) * w, identity, 0, DataField.Identity));
             for (int i = 0; i < args.Count; i++)
             {
-                table.Relocs.Add(new DataReloc((1 + 2 * i) * w, ArgumentDescriptor(args[i]), 0));
+                table.Relocs.Add(new DataReloc((1 + 2 * i) * w, ArgumentDescriptor(args[i]), 0, DataField.Identity));
                 table.Relocs.Add(new DataReloc((2 + 2 * i) * w,
-                    SequenceDescriptor(ElementKey(args[i]), ElementStride(args[i]), isString: false, elementType: args[i]), 0));
+                    SequenceDescriptor(ElementKey(args[i]), ElementStride(args[i]), isString: false, elementType: args[i]), 0, DataField.Identity));
             }
             List<TypeRef>? written = chain[d].Decl?.CanonMade;
             for (int k = 0; k < made.Count; k++)
@@ -3007,7 +3006,7 @@ public sealed partial class Lowering
                     {
                         TypeSymbol variant = Variant(closure.Type, new[] { face });
                         table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w,
-                            closure.Captures.Count == 0 ? StaticClosure(variant) : ClassDescriptor(variant), 0));
+                            closure.Captures.Count == 0 ? StaticClosure(variant) : ClassDescriptor(variant), 0, DataField.Identity));
                     }
                     continue;
                 }
@@ -3022,7 +3021,7 @@ public sealed partial class Lowering
                         && owner.Methods.FirstOrDefault(x => x.Name == copyFor[(split + 2)..]) is { Decl: MethodDecl copyDecl } copy
                         && copyDecl.MachineNeed >= 0
                         && MachineVariant(copy, copyDecl, face) is string variant)
-                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, variant, 0));
+                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, variant, 0, DataField.Identity));
                     continue;
                 }
                 // AN ITERATOR'S MACHINE AS THIS INSTANTIATION'S (MachineVariant):
@@ -3033,7 +3032,7 @@ public sealed partial class Lowering
                         && chain[d].Decl?.Canon is string canonName && _b.Types.TryGetValue(canonName, out TypeSymbol? canonical)
                         && canonical.Methods.FirstOrDefault(x => x.Decl is MethodDecl { CanonMachineSlot: var s } && s == 2 * args.Count + k) is { Decl: MethodDecl iterating } maker
                         && MachineVariant(maker, iterating, face) is string variant)
-                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, variant, 0));
+                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, variant, 0, DataField.Identity));
                     continue;
                 }
                 // An array the shared code makes or tests for (Monomorphiser.
@@ -3044,7 +3043,7 @@ public sealed partial class Lowering
                     if (k < chain[d].CanonMadeElements.Count && chain[d].CanonMadeElements[k] is Type of)
                     {
                         table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w,
-                            SequenceDescriptor(ElementKey(of), ElementStride(of), isString: false, elementType: of), 0));
+                            SequenceDescriptor(ElementKey(of), ElementStride(of), isString: false, elementType: of), 0, DataField.Identity));
                     }
                     continue;
                 }
@@ -3060,7 +3059,7 @@ public sealed partial class Lowering
                         && (holder.FindField(staticFor["static:".Length..]) is FieldSymbol { Static: true } field
                             ? StaticFieldTable(field)
                             : StaticProperty(holder, staticFor["static:".Length..])) is string accessor)
-                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, accessor, 0));
+                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, accessor, 0, DataField.Identity));
                     continue;
                 }
                 // A STATIC METHOD OF ONE (Monomorphiser.CanonStaticCall): this
@@ -3069,24 +3068,24 @@ public sealed partial class Lowering
                 {
                     if (!CanonicalCopy(chain[d]) && made[k] is { Kind: TypeKind.Class or TypeKind.Struct } holder
                         && StaticOverloads(holder, callFor["call:".Length..]) is string overloads)
-                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, overloads, 0));
+                        table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, overloads, 0, DataField.Identity));
                     continue;
                 }
                 // A shared class's static's context (Monomorphiser.CanonContextCall):
                 // this instantiation's token.
                 if (made[k] is { Kind: TypeKind.Class or TypeKind.Struct } held && written is not null && k < written.Count && written[k].MadeFor == "context")
                 {
-                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, ContextToken(held), 0));
+                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, ContextToken(held), 0, DataField.Identity));
                 }
                 else if (made[k] is { Kind: TypeKind.Class } cls)
                 {
-                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, ClassDescriptor(cls), 0));
+                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, ClassDescriptor(cls), 0, DataField.Identity));
                 }
                 // An interface the shared code tests or casts to over its
                 // parameters (Monomorphiser.CanonTested): this instantiation's.
                 else if (made[k] is { Kind: TypeKind.Interface } face)
                 {
-                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, InterfaceDescriptor(face), 0));
+                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, InterfaceDescriptor(face), 0, DataField.Identity));
                 }
                 // A STRUCT made over them (KeyValuePair<V, K>, a shared method
                 // copy's need or hidden argument): its box's descriptor, which
@@ -3094,11 +3093,11 @@ public sealed partial class Lowering
                 // holds 0, its own as it is.
                 else if (made[k] is { Kind: TypeKind.Struct } value && !CanonicalCopy(chain[d]) && !value.Name.StartsWith(TypeRef.Tuple + "$", StringComparison.Ordinal))
                 {
-                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, BoxDescriptor(Type.Plain(value, Prim.Void)), 0));
+                    table.Relocs.Add(new DataReloc((1 + 2 * args.Count + k) * w, BoxDescriptor(Type.Plain(value, Prim.Void)), 0, DataField.Identity));
                 }
             }
             _m.Data.Add(table);
-            context.Relocs.Add(new DataReloc(d * w, table.Name, 0));
+            context.Relocs.Add(new DataReloc(d * w, table.Name, 0, DataField.Same));
         }
         _m.Data.Add(context);
         return context.Name;
@@ -3276,9 +3275,8 @@ public sealed partial class Lowering
             return sym;
         }
 
-        byte[] d = new byte[_t.DescriptorBytes];
-        int w = _t.WordSize;
-        WriteWord(d, DescDepth * w, -1);
+        byte[] d = DescriptorBlock(0);
+        HeadInt(d, DescDepth, -1);
         int face = BoxedFaceFlags(t, out string? faceOf);
         // ONE AN ARRAY OR ITS WALKER IS (ArrayFaces), and over what: the array
         // of its argument, which Runtime.DescribedAs asks the object to be.
@@ -3290,14 +3288,13 @@ public sealed partial class Lowering
                 faceOf = SequenceDescriptor(ElementKey(elements), ElementStride(elements), isString: false, elementType: elements);
             }
         }
-        WriteWord(d, DescFlags * w, TypeFlagInterface | face | (t.Decl?.IsDelegate == true ? TypeFlagDelegate : 0));
+        HeadInt(d, DescFlags, TypeFlagInterface | face | (t.Decl?.IsDelegate == true ? TypeFlagDelegate : 0));
 
-        DataItem item = new(sym, d) { ReadOnly = true, Align = _t.Align64, FromLibrary = IsLibrary(t), SystemCode = SystemCode(t), SourcePath = SourcePathOf(t), Coalescible = t.Decl?.Specialised == true };
+        DataItem item = new(sym, d) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = IsLibrary(t), SystemCode = SystemCode(t), SourcePath = SourcePathOf(t), Coalescible = t.Decl?.Specialised == true };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes(DescriptorName(FullTypeName(t))), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
-        if (faceOf is not null) item.Relocs.Add(new DataReloc(DescElement * w, faceOf, 0));
-        if (ShapeRecord(t, sym) is string record) item.Relocs.Add(new DataReloc(DescShape * w, record, 0));
+        HeadRef(item, DescName, InternNameBytes(DescriptorName(FullTypeName(t))));
+        if (faceOf is not null) HeadRef(item, DescElement, faceOf, DataField.Identity);
+        if (ShapeRecord(t, sym) is string record) HeadRef(item, DescShape, record);
 
         // THE INTERFACES IT EXTENDS, as a class's descriptor lists the ones it
         // implements: an IList<T> is an ICollection<T> and an IEnumerable<T>,
@@ -3310,16 +3307,12 @@ public sealed partial class Lowering
         if (bases.Count > 0)
         {
             foreach (TypeSymbol extended in bases) InterfaceDescriptor(extended);
-            byte[] arr = new byte[(bases.Count + 1) * w];
-            DataItem list = new("f_" + TypeKey(t), arr) { ReadOnly = true, Exported = false };
-            for (int i = 0; i < bases.Count; i++) list.Relocs.Add(new DataReloc(i * w, InterfaceDescriptor(bases[i]), 0));
-            _m.Data.Add(list);
-            item.Relocs.Add(new DataReloc(DescInterfaces * w, list.Name, 0));
+            WriteInterfaces(item, "f_" + TypeKey(t), bases.Select(InterfaceDescriptor).ToList());
         }
 
         if (VarianceRecord(t) is string variance)
         {
-            item.Relocs.Add(new DataReloc(DescVariance * w, variance, 0));
+            HeadRef(item, DescVariance, variance);
         }
         // Built, its members declared: its slots recorded, where they were
         // pending when it was named (RecordSlots).
@@ -3366,17 +3359,19 @@ public sealed partial class Lowering
             if (ShapeDescriptor(a) is not string identity) return null;
             identities.Add(identity);
         }
-        int w = _t.WordSize;
-        byte[] words = new byte[(2 + count) * w];
-        WriteWord(words, 0, family);
-        WriteWord(words, w, count);
+        // 32-bit words (DescriptorLayout): the family (31 bits), the count,
+        // then each argument's identity, an identity field.
+        const int u = DescriptorLayout.WordBytes;
+        byte[] words = new byte[(2 + count) * u];
+        Put32(words, 0, family);
+        Put32(words, u, count);
         DataItem record = new(descriptor + "$shape", words)
         {
-            ReadOnly = true, Align = _t.Align64, FromLibrary = IsLibrary(t), Coalescible = decl.Specialised,
+            ReadOnly = true, Metadata = true, Align = u, FromLibrary = IsLibrary(t), Coalescible = decl.Specialised,
         };
         for (int i = 0; i < count; i++)
         {
-            record.Relocs.Add(new DataReloc((2 + i) * w, identities[i], 0));
+            record.Relocs.Add(new DataReloc((2 + i) * u, identities[i], 0, DataField.Identity));
         }
         _m.Data.Add(record);
         return record.Name;
@@ -3463,9 +3458,12 @@ public sealed partial class Lowering
         {
             return sym;
         }
-        int w = _t.WordSize;
-        byte[] block = new byte[(2 + 2 * n) * w];
-        WriteWord(block, w, n);
+        // 32-bit words (DescriptorLayout): the family record (a same field),
+        // the count, then per argument its kind and its descriptor (an
+        // identity field; null for object, which every reference is).
+        const int u = DescriptorLayout.WordBytes;
+        byte[] block = new byte[(2 + 2 * n) * u];
+        Put32(block, u, n);
         List<DataReloc> relocs = new();
         for (int i = 0; i < n; i++)
         {
@@ -3478,14 +3476,13 @@ public sealed partial class Lowering
             }
             bool reference = (a.IsReference || a.Prim == Prim.Any || a.IsArray) && !a.IsNullableValue;
             long kind = (declared.TypeParams[i].Variance switch { Variance.Out => 1, Variance.In => 2, _ => 0 }) | (reference ? 4 : 0);
-            WriteWord(block, (2 + 2 * i) * w, kind);
+            Put32(block, (2 + 2 * i) * u, kind);
             // OBJECT, however it is spelt -- the keyword or the class: its
             // descriptor is the runtime's own, made in one unit only, and
             // asking for it here laid down a second t_object in this one.
             if (reference && !a.IsArray && (a.Prim == Prim.Any && a.Symbol is null
                 || a.Symbol is TypeSymbol named && "t_" + TypeKey(named) == ObjectDispatch))
             {
-                WriteWord(block, (3 + 2 * i) * w, 1);
                 continue;
             }
             string? described = reference ? ElementDescriptor(a.AsNonNullable()) : BoxDescriptor(a);
@@ -3493,18 +3490,18 @@ public sealed partial class Lowering
             {
                 return null;
             }
-            relocs.Add(new DataReloc((3 + 2 * i) * w, described, 0));
+            relocs.Add(new DataReloc((3 + 2 * i) * u, described, 0, DataField.Identity));
         }
         string family = "vf_" + Safe(open.Key) + "_" + n;
         if (_varianceRecords.Add(family))
         {
-            byte[] one = new byte[w];
-            WriteWord(one, 0, n);
-            _m.Data.Add(new DataItem(family, one) { ReadOnly = true, Align = w, Coalescible = true });
+            byte[] one = new byte[u];
+            Put32(one, 0, n);
+            _m.Data.Add(new DataItem(family, one) { ReadOnly = true, Metadata = true, Align = u, Coalescible = true });
         }
         _varianceRecords.Add(sym);
-        DataItem record = new(sym, block) { ReadOnly = true, Align = w, Coalescible = true };
-        record.Relocs.Add(new DataReloc(0, family, 0));
+        DataItem record = new(sym, block) { ReadOnly = true, Metadata = true, Align = u, Coalescible = true };
+        record.Relocs.Add(new DataReloc(0, family, 0, DataField.Same));
         record.Relocs.AddRange(relocs);
         _m.Data.Add(record);
         return sym;
@@ -3533,14 +3530,14 @@ public sealed partial class Lowering
         int w = _t.WordSize;
         if (t.Kind == TypeKind.Interface)
         {
-            foreach (MethodSymbol m in t.Methods.Where(m => m.VtableSlot >= 0)) slots.Add((long)m.VtableSlot * w);
+            foreach (MethodSymbol m in t.Methods.Where(m => m.VtableSlot >= 0)) slots.Add(SlotFromAnchor(m.VtableSlot));
         }
         else
         {
             foreach (int shared in new[] { _b.ToStringSlot, _b.EqualsSlot, _b.HashSlot, _b.CompareSlot })
-                if (shared >= 0) slots.Add((long)shared * w);
+                if (shared >= 0) slots.Add(SlotFromAnchor(shared));
             for (TypeSymbol? s = t; s is not null; s = s.Base)
-                foreach (MethodSymbol m in s.Methods.Where(m => m.VtableSlot >= 0 && !m.Static)) slots.Add((long)m.VtableSlot * w);
+                foreach (MethodSymbol m in s.Methods.Where(m => m.VtableSlot >= 0 && !m.Static)) slots.Add(SlotFromAnchor(m.VtableSlot));
         }
         if (!_m.TypeSlots.TryGetValue(sym, out SortedSet<long>? had)) _m.TypeSlots[sym] = slots;
         else had.UnionWith(slots);
@@ -3613,14 +3610,13 @@ public sealed partial class Lowering
             }
         }
 
-        int w = _t.WordSize;
-        byte[] block = new byte[_t.DescriptorBytes + Math.Max(1, slots) * w];
-        WriteWord(block, DescSize * w, Math.Max(t.InstanceSize, t.Kind == TypeKind.Class ? _t.ObjectHeaderBytes : 1));
-        WriteWord(block, DescDepth * w, t.Depth);
-        WriteWord(block, DescPayload * w, _t.ObjectHeaderBytes);
-        if (t.Kind == TypeKind.Class && OwnsStorage(t)) WriteWord(block, DescGcFlags * w, GcOwnsStorage);
+        byte[] block = DescriptorBlock(slots);
+        HeadInt(block, DescSize, Math.Max(t.InstanceSize, t.Kind == TypeKind.Class ? _t.ObjectHeaderBytes : 1));
+        HeadInt(block, DescDepth, t.Depth);
+        HeadInt(block, DescPayload, _t.ObjectHeaderBytes);
+        if (t.Kind == TypeKind.Class && OwnsStorage(t)) HeadInt(block, DescGcFlags, GcOwnsStorage);
         int classFlags = ClassFlags(t);
-        if (classFlags != 0) WriteWord(block, DescFlags * w, classFlags);
+        if (classFlags != 0) HeadInt(block, DescFlags, classFlags);
 
         // THE SHARED COPIES ITS CHAIN STANDS ON (DataItem.SharedCopies): a
         // field of one is keyed by the copy (FieldKey), and the owned-field
@@ -3632,11 +3628,10 @@ public sealed partial class Lowering
             string copy = "t_" + FieldOwnerKey(s);
             if (!(shared ??= new()).Contains(copy)) shared.Add(copy);
         }
-        DataItem item = new(sym, block) { ReadOnly = true, Align = _t.Align64, FromLibrary = IsLibrary(t), SystemCode = SystemCode(t), SourcePath = SourcePathOf(t), Coalescible = t.Structural || t.Decl?.Specialised == true, GenericCode = t.Decl is { InGenericCode: true },
+        DataItem item = new(sym, block) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, FromLibrary = IsLibrary(t), SystemCode = SystemCode(t), SourcePath = SourcePathOf(t), Coalescible = t.Structural || t.Decl?.Specialised == true, GenericCode = t.Decl is { InGenericCode: true },
             Exported = t.Decl?.LocalOnly != true, SharedCopies = shared?.ToArray() };
         _m.Data.Add(item);
-        item.Relocs.Add(new DataReloc(DescName * w, InternNameBytes(DescriptorName(FullTypeName(t))), 0));
-        item.Relocs.Add(new DataReloc(DescSelf * w, sym, 0));
+        HeadRef(item, DescName, InternNameBytes(DescriptorName(FullTypeName(t))));
 
         // The reference map covers the whole instance, base fields included:
         // the collector holds an object, not a class chain, and must not walk
@@ -3652,25 +3647,17 @@ public sealed partial class Lowering
             string? map = ReferenceMap(TypeKey(t), fields, Math.Max(t.InstanceSize, t.Kind == TypeKind.Class ? _t.ObjectHeaderBytes : 1), t.Decl, values);
             if (map is not null)
             {
-                item.Relocs.Add(new DataReloc(DescRefMap * w, map, 0));
+                HeadRef(item, DescRefMap, map);
             }
             if (map is not null && values.Count > 0)
             {
-                WriteWord(block, DescGcFlags * w, (t.Kind == TypeKind.Class && OwnsStorage(t) ? GcOwnsStorage : 0) | GcValueBlocks);
+                HeadInt(block, DescGcFlags, (t.Kind == TypeKind.Class && OwnsStorage(t) ? GcOwnsStorage : 0) | GcValueBlocks);
             }
         }
 
-        // The display: every ancestor's descriptor, root first, self last.
-        {
-            byte[] display = new byte[chain.Count * w];
-            DataItem disp = new("d_" + TypeKey(t), display) { ReadOnly = true, Exported = false };
-            for (int i = 0; i < chain.Count; i++)
-            {
-                disp.Relocs.Add(new DataReloc(i * w, ClassDescriptor(chain[i]), 0));
-            }
-            _m.Data.Add(disp);
-            item.Relocs.Add(new DataReloc(DescDisplay * w, disp.Name, 0));
-        }
+        // The display: every ancestor's descriptor, root first, self last,
+        // the first eight inline (WriteDisplay).
+        WriteDisplay(item, chain.Select(ClassDescriptor).ToList(), TypeKey(t));
 
         // The interfaces: every one the class or an ancestor implements,
         // sorted by symbol name so lookups are deterministic, zero-terminated.
@@ -3693,24 +3680,17 @@ public sealed partial class Lowering
             // happened to compare in.
             foreach (TypeSymbol face in faces) InterfaceDescriptor(face);
             faces.Sort((a, b) => string.CompareOrdinal(InterfaceDescriptor(a), InterfaceDescriptor(b)));
-            byte[] arr = new byte[(faces.Count + 1) * w];
-            DataItem ifc = new("f_" + TypeKey(t), arr) { ReadOnly = true, Exported = false };
-            for (int i = 0; i < faces.Count; i++)
-            {
-                ifc.Relocs.Add(new DataReloc(i * w, InterfaceDescriptor(faces[i]), 0));
-            }
-            _m.Data.Add(ifc);
-            item.Relocs.Add(new DataReloc(DescInterfaces * w, ifc.Name, 0));
+            WriteInterfaces(item, "f_" + TypeKey(t), faces.Select(InterfaceDescriptor).ToList());
         }
 
         if (t.Kind == TypeKind.Class && TypeContext(t, chain) is string context)
         {
-            item.Relocs.Add(new DataReloc(DescTypeContext * w, context, 0));
+            HeadRef(item, DescTypeContext, context);
         }
 
         for (int i = 0; i < slots; i++)
         {
-            int at = _t.DescriptorBytes + i * w;
+            int at = SlotOffset(i);
             // ValueType's and Enum's fill nothing, object's stubs neither:
             // Enum's compare slot found Enum.CompareTo (OwnCompare), and with
             // it every integer's box its Number unboxes, in any program that
@@ -3719,7 +3699,7 @@ public sealed partial class Lowering
 
             if (target is not null)
             {
-                item.Relocs.Add(new DataReloc(at, target, 0));
+                item.Relocs.Add(SlotReloc(at, target));
             }
         }
 
@@ -3755,21 +3735,20 @@ public sealed partial class Lowering
             foreach (MethodSymbol m in s.Methods.Where(m => m.VtableSlot >= 0))
                 table[m.VtableSlot] = m.Abstract ? null : m;
         }
-        int w = _t.WordSize;
-        byte[] block = new byte[_t.DescriptorBytes + Math.Max(1, slots) * w];
-        WriteWord(block, DescSize * w, Math.Max(t.InstanceSize, _t.ObjectHeaderBytes));
-        WriteWord(block, DescDepth * w, t.Depth);
-        WriteWord(block, DescPayload * w, _t.ObjectHeaderBytes);
-        if (OwnsStorage(t)) WriteWord(block, DescGcFlags * w, GcOwnsStorage);
+        byte[] block = DescriptorBlock(slots);
+        HeadInt(block, DescSize, Math.Max(t.InstanceSize, _t.ObjectHeaderBytes));
+        HeadInt(block, DescDepth, t.Depth);
+        HeadInt(block, DescPayload, _t.ObjectHeaderBytes);
+        if (OwnsStorage(t)) HeadInt(block, DescGcFlags, GcOwnsStorage);
         // Its flags word as its own unit's descriptor has it (ClassFlags):
         // what Devirtualize folds a test of it to, and what the lifetime
         // rules read of its fields (Escape.FieldsOwnNothing).
         int classFlags = ClassFlags(t);
-        if (classFlags != 0) WriteWord(block, DescFlags * w, classFlags);
-        DataItem item = new(sym, block) { ReadOnly = true, Align = _t.Align64, Exported = false };
+        if (classFlags != 0) HeadInt(block, DescFlags, classFlags);
+        DataItem item = new(sym, block) { ReadOnly = true, Metadata = true, Descriptor = true, Align = 8, Exported = false };
         for (int i = 0; i < slots; i++)
             if (table[i] is { } m && m.Decl is not null && m.Owner?.Decl?.Elsewhere == true && m.Owner.Decl.Template is null)
-                item.Relocs.Add(new DataReloc(_t.DescriptorBytes + i * w, CallLabel(m), 0));
+                item.Relocs.Add(SlotReloc(SlotOffset(i), CallLabel(m)));
         _m.ShadowData[sym] = item;
     }
 
@@ -3851,7 +3830,7 @@ public sealed partial class Lowering
             f.Params.Add(self);
             Builder e = new(f, f.NewBlock("entry"));
             VReg vt = e.Load(IrTypes.Word, self, 0);
-            VReg nm = FullNameOf(e, e.Load(IrTypes.Word, vt, -_t.DescriptorBytes + DescName * _t.WordSize));
+            VReg nm = FullNameOf(e, ReadRef(e, vt, AtAnchor(DescName), DataField.Same, nullable: false));
             // AS Type.ToString WRITES IT, which is what object.ToString is in
             // .NET: List`1[System.Int32], a generic's arguments named without
             // the assemblies its FullName qualifies them with.

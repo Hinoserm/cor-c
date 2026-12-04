@@ -55,10 +55,11 @@ public static class DefinitionSemantics
                 if (data.TryGetValue(symbol, out DataItem? item))
                 {
                     writer.Write((byte)1); writer.Write(item.Align); writer.Write(item.ReadOnly); writer.Write(item.HasHeader); writer.Write(item.Zero);
+                    writer.Write(item.Metadata); writer.Write(item.Descriptor);
                     writer.Write(item.Bytes.Length); writer.Write(item.Bytes);
                     writer.Write(item.Relocs.Count);
                     foreach (DataReloc relocation in item.Relocs.OrderBy(value => value.Offset))
-                    { writer.Write(relocation.Offset); writer.Write(relocation.Addend); Reference(relocation.Symbol); }
+                    { writer.Write(relocation.Offset); writer.Write(relocation.Addend); writer.Write((byte)relocation.Field); Reference(relocation.Symbol); }
                 }
                 else
                 {

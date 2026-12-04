@@ -127,6 +127,22 @@ public sealed class Builder
     public VReg Load(IrType type, VReg address, long offset = 0, int size = 0, bool signed = true, bool device = false, bool immutable = false)
         => Load(type, R(address), offset, size, signed, device, immutable);
 
+    /// <summary>
+    /// A metadata reference read (Opcode.LoadRef): the address the 32-bit
+    /// relative reference at `address + offset` names, its record's anchor
+    /// `anchor` bytes past `address`.
+    /// </summary>
+    public VReg LoadRef(Operand address, long offset, int anchor, Corsac.Lang.Ir.DescriptorLayout.FieldKind field, bool nullable, bool tagged)
+    {
+        VReg d = Function.NewReg(IrTypes.Word);
+        Append(new Instr
+        {
+            Op = Opcode.LoadRef, Dest = d, Operands = { address },
+            Offset = offset, Size = Instr.RefPacked(anchor, field, nullable, tagged), Immutable = true,
+        });
+        return d;
+    }
+
     public void Store(Operand address, Operand value, long offset = 0, int size = 0, bool device = false)
         => Append(new Instr
         {

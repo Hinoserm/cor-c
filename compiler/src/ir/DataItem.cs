@@ -47,6 +47,25 @@ public sealed class DataItem
     public bool HasHeader { get; init; }
 
     /// <summary>
+    /// METADATA (DescriptorLayout): a read-only table no reader takes as an
+    /// object -- a descriptor, a display, an interface list, a map, a type
+    /// context, a name -- whose words are 32 bits on every target and whose
+    /// relocations are relative references from its anchor (DataReloc.Field),
+    /// so no loader writes it. Placed in a metadata section.
+    /// </summary>
+    public bool Metadata { get; init; }
+
+    /// <summary>
+    /// A TYPE'S DESCRIPTOR, a metadata item whose anchor is its head past its
+    /// start (DescriptorLayout.HeadBytes): placed with the other descriptors,
+    /// for the link's packer.
+    /// </summary>
+    public bool Descriptor { get; init; }
+
+    /// <summary>Where a metadata item's anchor is, past its start: a descriptor's head, a table's 0.</summary>
+    public int AnchorOffset => Descriptor ? Corsac.Lang.Ir.DescriptorLayout.HeadBytes : 0;
+
+    /// <summary>
     /// Whether the `size` bytes at `at` are the constant the item's bytes say,
     /// in a target of `word`-byte words: everything a read-only item holds, but
     /// a string object's sync word (its second header word, HasHeader), which

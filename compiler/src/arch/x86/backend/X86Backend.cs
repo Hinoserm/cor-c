@@ -124,7 +124,7 @@ public sealed class X86Backend : IBackend
     public bool SafepointPolls { get; set; }
 
     /// <summary>The section stack maps go in, and the symbols the runtime finds them by.</summary>
-    public const string StackMapSection = ".corsac.stackmaps";
+    public const string StackMapSection = DescriptorLayout.StackMapsSection;
 
     /// <summary>Writable data with no references in it: outside the collector's roots.</summary>
     public const string NumbersSection = Corsac.Lang.Backends.ObjectData.NumbersSection;
@@ -540,8 +540,10 @@ public sealed class X86Backend : IBackend
                 maps.Function<MInstr>(bodyName, start, m.Frame.Size, FamilyObject.SavedMask(m), m.FramePointerFree, encoder.CallSites, m.Safepoints,
                     m.Frame.SlotRanges(), m.SlotLiveness);
 
-            Corsac.Lang.Backends.ObjectData.JumpTables<MBlock>(obj, MovesAtLoad ? relocatedConstants : rodata, defined, bodyName,
-                encoder.Tables, block => block.Offset, 4, RelocKind.Abs32);
+            // Absolute words in an image that stays where it was linked; a
+            // moving one's, relative (DescriptorLayout), in a metadata section.
+            Corsac.Lang.Backends.ObjectData.JumpTables<MBlock>(obj, MovesAtLoad ? Corsac.Lang.Backends.ObjectData.MetaSection(obj, DescriptorLayout.TablesSection) : rodata, defined, bodyName,
+                encoder.Tables, block => block.Offset, 4, RelocKind.Abs32, relative: MovesAtLoad);
             encoder.ReleaseFunction();
             if (ReleaseBodies) Corsac.Lang.Backends.ObjectData.Release(f);
         }
@@ -550,7 +552,7 @@ public sealed class X86Backend : IBackend
         // shared object it holds a relocation, and a relocation may not land
         // in a page the loader has to keep read-only: the relocated
         // constants then. Jump tables move for the same reason.
-        FamilyObject.PlaceFrameTable(obj, MovesAtLoad ? relocatedConstants : rodata, frames, defined, pcRelative: false);
+        FamilyObject.PlaceFrameTable(obj, frames, defined);
 
         spills?.Table(module, pointerBytes: 4, errors);
 
@@ -781,7 +783,7 @@ public sealed class X86Backend : IBackend
         // runtime/src/core/gc.cor's MapSite reads it). Its base is the first
         // function with a call's address, a word the loader writes in a
         // shared object.
-        if (StackMaps) maps.Emit(obj, defined, StackMapSection, StackMapStart, StackMapEnd, pcRelative: false, RelocKind.Abs32, MovesAtLoad);
+        if (StackMaps) maps.Emit(obj, defined, StackMapSection, StackMapStart, StackMapEnd);
 
         Corsac.Lang.Backends.ObjectData.DeclareUndefined(obj, module.Imports, defined);
         if (EmitLinkSummary && !PositionIndependent)
@@ -935,7 +937,7 @@ public sealed class X86Backend : IBackend
         FpuFree.Use(_fpuFree, _fpuDefined, _fpuDeferred is { } deferred ? deferred.Free : null);
         try
         {
-            m = Selector.Run(f, errors, AutomaticPacked, PositionIndependent, WindowsTls, _streamCopy, _streamFill, _x87);
+            m = Selector.Run(f, errors, AutomaticPacked, PositionIndependent, WindowsTls, _streamCopy, _streamFill, _x87, relativeTables: MovesAtLoad);
         }
         finally
         {

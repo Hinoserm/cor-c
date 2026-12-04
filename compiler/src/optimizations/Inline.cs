@@ -1424,7 +1424,7 @@ public sealed class Inline : IParallelModulePass
         int word = Target.Current.WordSize;
         bool ArrayAnswers(DataItem table, string through)
         {
-            if (!dataByName.TryGetValue(through, out DataItem? face) || face.Bytes.Length < 11 * word) return true;
+            if (!dataByName.TryGetValue(through, out DataItem? face) || face.Bytes.Length < Corsac.Lang.Ir.DescriptorLayout.HeadBytes) return true;
             long flags = Flags(face);
             bool sequence = (flags & ArrayFaceFlag) != 0, walker = (flags & WalkerFaceFlag) != 0;
             string? array = table.Name.StartsWith("q_", StringComparison.Ordinal) ? table.Name : Word10(table);
@@ -1439,10 +1439,12 @@ public sealed class Inline : IParallelModulePass
             return dataByName.TryGetValue(array, out DataItem? had) && dataByName.TryGetValue(elements, out DataItem? wanted)
                 && (Flags(had) & ReferenceElementsFlag) != 0 && (Flags(wanted) & ReferenceElementsFlag) != 0;
         }
-        long Flags(DataItem d) => d.Bytes.Length < 7 * word ? 0 : word == 8 ? BitConverter.ToInt64(d.Bytes, 6 * word) : BitConverter.ToInt32(d.Bytes, 6 * word);
+        // The flags and word 10 (DescriptorLayout: 32 bits each, past the start).
+        int flagsAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Flags), elementAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Element);
+        long Flags(DataItem d) => d.Bytes.Length < flagsAt + 4 ? 0 : BitConverter.ToInt32(d.Bytes, flagsAt);
         string? Word10(DataItem d)
         {
-            foreach (DataReloc r in d.Relocs) if (r.Offset == 10 * word) return r.Symbol;
+            foreach (DataReloc r in d.Relocs) if (r.Offset == elementAt) return r.Symbol;
             return null;
         }
         void SlotRead(string through, long slot)
@@ -1651,8 +1653,10 @@ public sealed class Inline : IParallelModulePass
             foreach (DataItem table in emptied)
             {
                 if (!ArrayTable(table.Name) || !liveData.Contains(table.Name)) continue;
-                int end = methods + ObjectSlots * word;
-                foreach (DataReloc r in table.Relocs) end = Math.Max(end, (int)r.Offset + word);
+                // A slot's width (DescriptorLayout.SlotBytes: 4, or the word with --absolute-slots).
+                int slotBytes = Corsac.Lang.Ir.DescriptorLayout.SlotBytes(Corsac.Lang.Lower.Lowering.AbsoluteSlots, word);
+                int end = methods + ObjectSlots * slotBytes;
+                foreach (DataReloc r in table.Relocs) end = Math.Max(end, (int)r.Offset + (r.Field != DataField.None ? 4 : word));
                 if (end < table.Bytes.Length) table.Bytes = table.Bytes[..end];
             }
         }
