@@ -264,6 +264,8 @@ public static class Platform
     public static nuint UnmapHook;
     // MapNearHook(bytes, 1, 0) -> address: memory within 2 GiB of the image's
     // code (MapNearCode), a kernel's module window; 0 where it has none.
+    // Given back through UnmapHook (Unmap), as MapHook's is: the kernel's
+    // UnmapHook must take an address its MapNearHook gave.
     public static nuint MapNearHook;
 
     /// MEMORY GIVEN BACK. What the region handed out (SetHeap) is the

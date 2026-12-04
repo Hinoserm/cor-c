@@ -1427,13 +1427,15 @@ public sealed partial class Lowering
         // first words over its own tail before reading it.
         // CopyNoOverlap's callers promise there is none (no `oneBlock`).
         //
-        // ONLY ONE BLOCK CAN OVERLAP ITSELF (or memory no object holds, which
-        // no initialiser the link runs has): two arrays' bytes are
-        // copied forward without taking one's address from the other's,
-        // which the link's run of an initialiser cannot do (PreinitMachine:
-        // two objects' addresses are no number). A static made from a span's
-        // ToArray was refused there, and the type made at run time -- then
-        // reached from an interrupt handler, which the link refuses.
+        // ONLY ONE BLOCK CAN OVERLAP ITSELF (or memory no object holds): two
+        // arrays' bytes are copied forward without taking one's address from
+        // the other's. Memory no object holds -- a "text"u8 span's bytes --
+        // is tested, and the link's run of an initialiser takes two
+        // objects' addresses apart as a distance only this test may read
+        // (PreinitMachine, PreinitWorld.Apart): a static made from such a
+        // span's ToArray is made at the link (2747), as one from an array's
+        // is (2460) -- made at run time, an interrupt handler that reached
+        // it was refused at the link.
         Block forward = _f.NewBlock("copyfwd"), done = _f.NewBlock("copydone");
         if (oneBlock is not null)
         {

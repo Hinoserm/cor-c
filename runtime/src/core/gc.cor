@@ -10521,7 +10521,7 @@ public static class Gc
         nuint nameAt = deepAt + 4 + deepCount * 4;
         nuint bytes = nameAt + 4 + 8;
         nuint table = Platform.MapNearCode(bytes);
-        if (table == 0) return _revokedTable != 0 && _revokedSlots >= slots ? _revokedTable + Meta.HeadBytes : 0;
+        if (table == 0) return 0;
         nuint anchor = table + Meta.HeadBytes;
         nuint stub = Sys.AddressOf(Revoked);
 #if !ABSOLUTE_SLOTS && TARGET_64BIT

@@ -9,6 +9,7 @@ namespace Corsac;
 using Val = Corsac.Lang.Lto.PreinitWorld.Val;
 using Num = Corsac.Lang.Lto.PreinitWorld.Num;
 using Ptr = Corsac.Lang.Lto.PreinitWorld.Ptr;
+using Apart = Corsac.Lang.Lto.PreinitWorld.Apart;
 using Code = Corsac.Lang.Lto.PreinitWorld.Code;
 using Refused = Corsac.Lang.Lto.PreinitWorld.Refused;
 
@@ -355,6 +356,7 @@ public sealed class PreinitMachine : Preinit.IMachine
         (Ptr x, Ptr y) => ReferenceEquals(x.Region, y.Region) && x.Offset == y.Offset,
         (Code x, Code y) => x.Label == y.Label && x.Offset == y.Offset,
         (Ptr or Code, Num { Bits: 0 }) or (Num { Bits: 0 }, Ptr or Code) => false,
+        (Apart, _) or (_, Apart) => throw new Refused("two objects' distance compared for equality"),
         _ => throw new Refused("an address compared with a number"),
     };
 
@@ -390,11 +392,12 @@ public sealed class PreinitMachine : Preinit.IMachine
                 return new Num(Compare(i.Op, a, b!, of) ? 1 : 0);
         }
         // Past here, numbers only -- but a pointer may pass through a widening or a narrowing whole.
-        if (a is Ptr or Code)
+        if (a is Ptr or Code or Apart)
         {
             if (i.Op is Opcode.Trunc64 or Opcode.ZExt32 or Opcode.SExt32) return a;
-            throw new Refused("an address as a number (" + i.Op + ")");
+            throw new Refused((a is Apart ? "two objects' distance" : "an address") + " as a number (" + i.Op + ")");
         }
+        if (b is Apart) throw new Refused("two objects' distance as a number (" + i.Op + ")");
         long x = ((Num)a).Bits;
         long y = b is Num nb ? nb.Bits : 0;
         IrType to = i.Dest!.Type;
@@ -448,8 +451,10 @@ public sealed class PreinitMachine : Preinit.IMachine
 
     private static Val Arithmetic(Opcode op, Val a, Val b, IrType of)
     {
-        // AN ADDRESS STAYS ONE through adding and taking away a number, and
-        // two in one region taken apart are the bytes between them.
+        // AN ADDRESS STAYS ONE through adding and taking away a number; two
+        // in one region taken apart are the bytes between them, two in
+        // different regions a distance only a comparison reads (Apart).
+        if (a is Apart || b is Apart) throw new Refused("two objects' distance in " + op);
         if (a is Ptr or Code || b is Ptr or Code)
         {
             switch (op, a, b)
@@ -466,9 +471,10 @@ public sealed class PreinitMachine : Preinit.IMachine
                 // What asks is a move telling an overlap (Lowering.MoveBytes:
                 // `into - from` below the count), as a span over memory no
                 // object holds -- a "text"u8 literal's bytes -- copies into a
-                // new array (ReadOnlySpan.ToArray).
+                // new array (ReadOnlySpan.ToArray). A distance of its own kind
+                // (PreinitWorld.Apart): only an unsigned comparison reads it.
                 case (Opcode.Sub, Ptr p, Ptr q):
-                    return new Num(p.Region.Serial > q.Region.Serial
+                    return new Apart(p.Region.Serial > q.Region.Serial
                         ? q.Region.Bytes.Length - q.Offset + 16 + p.Offset
                         : -(p.Region.Bytes.Length - p.Offset + 16 + q.Offset));
                 // An alignment test or a rounding, within what the region's start is aligned to.
@@ -517,6 +523,14 @@ public sealed class PreinitMachine : Preinit.IMachine
                 break;
             case (Ptr x, Ptr y) when ReferenceEquals(x.Region, y.Region) && unsigned:
                 order = x.Offset.CompareTo(y.Offset);
+                break;
+            // TWO OBJECTS' DISTANCE (Apart) against a number, unsigned: a
+            // move's overlap test. As the register holds it, by its width.
+            case (Apart x, Num y) when unsigned:
+                order = of == IrType.I64 ? ((ulong)x.Bits).CompareTo((ulong)y.Bits) : ((uint)x.Bits).CompareTo((uint)y.Bits);
+                break;
+            case (Num x, Apart y) when unsigned:
+                order = of == IrType.I64 ? ((ulong)x.Bits).CompareTo((ulong)y.Bits) : ((uint)x.Bits).CompareTo((uint)y.Bits);
                 break;
             // TWO DIFFERENT REGIONS' ADDRESSES, ordered: where two objects lie
             // is the layout's, and C# promises no order between them, so any

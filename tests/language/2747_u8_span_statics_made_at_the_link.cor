@@ -1,0 +1,49 @@
+// test: statics made from "text"u8 spans are made at the link, as an interrupt handler needs them
+// expect-exit: 0
+// expect-output:
+// 153 10 40 4 ted)
+//
+// A "text"u8 literal typed as a span is its bytes in read-only data and the
+// span's pointer form, owned by no object (Lowering.Utf8Blob). Its ToArray
+// moves those bytes into a new array, and the move, its source owned by no
+// object, takes the two addresses apart to tell an overlap
+// (Lowering.MoveBytes). The link's run of an initialiser refused that ("an
+// address in Sub"): the type was made at run time, and the kernel's link
+// refused every interrupt handler that reached it (KernX's " (deleted)").
+// Two objects' addresses taken apart are now a distance of a layout that
+// puts one after the other, which only the overlap test may read
+// (PreinitWorld.Apart).
+
+using System;
+
+static class Names
+{
+    public static readonly byte[] Deleted = " (deleted)"u8.ToArray();
+    public static readonly byte[] Tail = Tailed();
+
+    // A slice of one: the span's pointer moved, then copied.
+    static byte[] Tailed()
+    {
+        ReadOnlySpan<byte> all = " (deleted)"u8;
+        return all.Slice(6).ToArray();
+    }
+}
+
+static class Program
+{
+    static int _seen;
+
+    [InterruptHandler]
+    static void Tick()
+    {
+        _seen += Names.Deleted[1] + Names.Tail[0] - 3;
+    }
+
+    static int Main()
+    {
+        Tick();
+        Console.WriteLine(_seen + " " + Names.Deleted.Length + " " + Names.Deleted[1] + " " + Names.Tail.Length
+            + " " + System.Text.Encoding.ASCII.GetString(Names.Tail));
+        return 0;
+    }
+}

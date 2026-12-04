@@ -38,6 +38,14 @@ public sealed class PreinitWorld
     public sealed record Num(long Bits) : Val;
     /// <summary>An address into a region.</summary>
     public sealed record Ptr(Region Region, long Offset) : Val;
+    /// <summary>
+    /// TWO OBJECTS' ADDRESSES TAKEN APART (PreinitMachine.Arithmetic): the
+    /// distance of a layout that puts one wholly after the other, which only
+    /// an unsigned comparison with a number may read -- a move telling an
+    /// overlap, which two objects never have. Stored, added to an address or
+    /// computed with, it is refused: it is this run's layout, not the image's.
+    /// </summary>
+    public sealed record Apart(long Bits) : Val;
     /// <summary>A routine's address, or a label's within one; Local, the unit whose own symbol it is.</summary>
     public sealed record Code(string Label, long Offset, ObjectFile? Local = null) : Val;
     /// <summary>A relocation, read on first use: the symbol, which may be data or code, as the unit that names it sees it.</summary>
@@ -499,6 +507,8 @@ public sealed class PreinitWorld
                 if (size != WordSize) throw new Refused("an address stored in " + size + " bytes");
                 r.Refs[at] = value;
                 break;
+            default:
+                throw new Refused("two objects' distance stored in '" + r + "'");
         }
         // A UNIT'S OWN DATUM is laid down again by the link only under a
         // name every unit can reach, which its own is not.
