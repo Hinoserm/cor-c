@@ -37,7 +37,10 @@ namespace Corsac.Lang.Elf;
 ///     with DT_TEXTREL, for a binder that writes its text, and whose metadata
 ///     (DescriptorLayout) holds the same PC32 for each kernel name a
 ///     descriptor or table of it names, in .data.rel.ro, the binder's to
-///     write as any relocated constant (Dynamic.ScanMetaRef);
+///     write as any relocated constant (Dynamic.ScanMetaRef). AND ON i386,
+///     ANY MODULE: a vtable slot naming a kernel function is an R_386_PC32 in
+///     .data.rel.ro (no PLT entry serves a slot: Dynamic.LoaderWritesMeta),
+///     written by Bind before the kernel seals the module;
 ///   - SysV DT_HASH, and one DT_INIT: __corsac_init, which hands the module's
 ///     statics (__data_start to _end) to the collector as roots and its
 ///     frame and stack-map directory (__corsac_units) to the stack walker,
@@ -188,7 +191,7 @@ public static partial class Linker
             // in the module's RELRO data, written by Bind before the seal.
             // The binder applies R_386_PC32 / R_X86_64_PC32 at any place.
             if (r.Kind is not (RelocKind.Relative or RelocKind.Abs32 or RelocKind.Abs64 or RelocKind.GlobData or RelocKind.JumpSlot)
-                && !(r.Kind == RelocKind.Rel32 && (relocatedText || r.Section.Kind != SectionKind.Code)))
+                && !(r.Kind == RelocKind.Rel32 && (relocatedText || r.Metadata)))
                 errors.Add($"'{r.Symbol}' needs a {r.Kind} relocation, which the kernel's binder does not apply");
             // NOTHING IS WRITTEN IN THE READ-ONLY CLASS: its pages are mapped
             // read-only once bound (W^X), relocated text's .text alone being

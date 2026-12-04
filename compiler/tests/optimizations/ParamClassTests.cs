@@ -36,21 +36,34 @@ internal static class ParamClassTests
         VReg p = f.NewReg(IrTypes.Word); f.Params.Add(p);
         f.ParamClasses = new() { [p] = new[] { "t_Object", "t_List" } };
         f.ParamInterfaces = new() { [p] = new HashSet<string>(StringComparer.Ordinal) { "i_ICollection" } };
-        Block pre = f.NewBlock("pre"), loop = f.NewBlock("loop"), more = f.NewBlock("more"), advance = f.NewBlock("advance"),
-            yes = f.NewBlock("yes"), no = f.NewBlock("no");
-        VReg descriptor = Descriptor(pre, f, p), cursor = f.NewReg(IrTypes.Word);
-        // Its interface list: header word 4, a metadata reference from the anchor, null for none.
+        Block pre = f.NewBlock("pre"), counted = f.NewBlock("counted"), loop = f.NewBlock("loop"), more = f.NewBlock("more"),
+            advance = f.NewBlock("advance"), yes = f.NewBlock("yes"), no = f.NewBlock("no");
+        // LOWERING'S SCAN (Lowering.Expr.cs, the interface test): the list,
+        // header word 4, a metadata reference from the anchor, null for none;
+        // its count; a cursor stepped a word before each entry is read and
+        // decoded from the list's start (DecodeRef), compared with the
+        // interface wanted.
+        VReg descriptor = Descriptor(pre, f, p), left = f.NewReg(IrTypes.Word), cursor = f.NewReg(IrTypes.Word);
         VReg list = new Builder(f, pre).LoadRef(RegOperand.Of(descriptor), DescriptorLayout.HeaderWordAt(Lowering.DescriptorInterfacesWord), 0,
             DescriptorLayout.FieldKind.Same, nullable: true, tagged: false);
+        pre.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = left, Operands = { new ImmOperand(0, IrTypes.Word) } });
         pre.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = cursor, Operands = { RegOperand.Of(list) } });
-        // Lowering's shape: no list, no interface; else the counted scan.
-        new Builder(f, pre).Branch(list, loop, no);
-        VReg entry = f.NewReg(IrTypes.Word), hit = f.NewReg(IrType.I32);
-        loop.Instrs.Add(new Instr { Op = Opcode.Load, Dest = entry, Operands = { RegOperand.Of(cursor) }, Offset = 0, Size = Word });
-        new Builder(f, loop).Branch(entry, more, no);
+        new Builder(f, pre).Branch(list, counted, loop);
+        Builder c = new(f, counted);
+        VReg count = c.Load(IrType.I32, list, 0, 4, immutable: true);
+        VReg wideCount = Word == 8 ? c.Unary(Opcode.SExt32, RegOperand.Of(count), IrType.I64) : count;
+        counted.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = left, Operands = { RegOperand.Of(wideCount) } });
+        c.Jump(loop);
+        new Builder(f, loop).Branch(left, more, no);
+        Builder mb = new(f, more);
+        more.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = cursor, Operands = { RegOperand.Of(mb.Binary(Opcode.Add, cursor, DescriptorLayout.WordBytes)) } });
+        more.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = left, Operands = { RegOperand.Of(mb.Binary(Opcode.Sub, left, 1)) } });
+        VReg raw = mb.Load(IrType.I32, cursor, 0);
+        VReg wide = Word == 8 ? mb.Unary(Opcode.SExt32, RegOperand.Of(raw), IrType.I64) : raw;
+        VReg entry = mb.Binary(Opcode.Add, RegOperand.Of(list), RegOperand.Of(wide), IrTypes.Word);
+        VReg hit = f.NewReg(IrType.I32);
         more.Instrs.Add(new Instr { Op = Opcode.Eq, Dest = hit, Operands = { RegOperand.Of(entry), new SymOperand(wanted, 0) } });
-        new Builder(f, more).Branch(hit, yes, advance);
-        advance.Instrs.Add(new Instr { Op = Opcode.Add, Dest = cursor, Operands = { RegOperand.Of(cursor), new ImmOperand(Word, IrTypes.Word) } });
+        mb.Branch(hit, yes, advance);
         new Builder(f, advance).Jump(loop);
         Builder y = new(f, yes);
         if (phiInYes)

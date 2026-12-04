@@ -382,7 +382,9 @@ public static partial class Linker
         /// through a PLT entry or a GOT slot: a module linked
         /// --relocated-text, whose binder writes its text (Linker.LinkModule),
         /// and its metadata's references to the kernel in .data.rel.ro
-        /// (ScanMetaRef).
+        /// (ScanMetaRef). (An i386 shared object's -- a plain module's among
+        /// them -- metadata naming another image's function is such a PC32
+        /// without it: LoaderWritesMeta.)
         /// </summary>
         public bool DirectCalls { get; set; }
 
@@ -442,7 +444,8 @@ public static partial class Linker
     /// takes its addend from here rather than from the place, as every other
     /// kind's does.
     /// </remarks>
-    private sealed record DynReloc(OutputSection Section, uint Offset, string Symbol, RelocKind Kind, bool InPlt, long Addend = 0);
+    // Metadata: a metadata word the loader writes (ScanMetaRef): Linker.LinkModule's check names it.
+    private sealed record DynReloc(OutputSection Section, uint Offset, string Symbol, RelocKind Kind, bool InPlt, long Addend = 0, bool Metadata = false);
 
     // ---- what needs a GOT slot, a PLT entry, or the loader's help -------
 
@@ -613,7 +616,7 @@ public static partial class Linker
         {
             // RELA: the entry's addend is the target's offset plus the word's
             // distance; REL keeps the same sum in the word (DynamicValue).
-            NeedDynReloc(dyn, p, r, RelocKind.Rel32, where, r.Addend + DescriptorLayout.DistanceOf(pending));
+            NeedDynReloc(dyn, p, r, RelocKind.Rel32, where, r.Addend + DescriptorLayout.DistanceOf(pending), metadata: true);
             return;
         }
         if (r.Addend != 0)
@@ -925,7 +928,7 @@ public static partial class Linker
         return System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(word);
     }
 
-    private static void NeedDynReloc(Dyn dyn, Placed p, Relocation r, RelocKind kind, string where, long addend = 0)
+    private static void NeedDynReloc(Dyn dyn, Placed p, Relocation r, RelocKind kind, string where, long addend = 0, bool metadata = false)
     {
         // A LOAD-TIME WRITE INTO TEXT (DT_TEXTREL). Read-only data never
         // asks: what of it holds an address the loader writes was placed in
@@ -937,7 +940,7 @@ public static partial class Linker
             dyn.TextRel = true;
             dyn.TextRelFirst ??= $"'{r.Symbol}' at {where}";
         }
-        dyn.Relocations.Add(new DynReloc(p.Output, checked(p.Offset + (uint)r.Offset), r.Symbol, kind, false, addend));
+        dyn.Relocations.Add(new DynReloc(p.Output, checked(p.Offset + (uint)r.Offset), r.Symbol, kind, false, addend, metadata));
     }
 
     // ---- sizes, then addresses ------------------------------------------

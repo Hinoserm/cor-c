@@ -7,11 +7,13 @@
 // initialiser, which the link refuses where that allocates (2190). Each of
 // Tables' initialisers moves elements from one array into another, or within
 // one: a span's ToArray, Array.Copy of ints, longs, chars and strings, a
-// list's growth and its insert. The block moves (Span.Move) took the bytes
-// between the two arrays' addresses to tell an overlap, which the link's run
-// of an initialiser cannot (two objects' addresses are no number): the
-// initialiser was refused, the type made at run time, and the kernel's link
-// refused every handler that reached one.
+// list's growth and its insert. The block moves (Span.Move) once took the
+// bytes between the two arrays' addresses to tell an overlap, which the
+// link's run of an initialiser could not (two objects' addresses were no
+// number): the initialiser was refused, the type made at run time, and the
+// kernel's link refused every handler that reached one. Two arrays' bytes are
+// now moved without the test; memory no object owns is tested, as a distance
+// only that test reads (2747).
 
 using System;
 using System.Collections.Generic;

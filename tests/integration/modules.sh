@@ -123,9 +123,14 @@ for ko in "$work/sb16.ko" "$work/linked/sb16.ko" "$work/project/sb16.ko"; do
     if grep -q 'NEEDED\|TEXTREL' "$ko.dynamic"; then fail "$ko needs a library or relocates its text"; fi
     grep -q '(HASH)' "$ko.dynamic" || fail "$ko has no DT_HASH"
     grep -qi '0x60000c09' "$ko.dynamic" || fail "$ko has no DT_CORSAC_IMAGE"
-    # Only what a library has: no COPY, no PC32, no TLS -- and none in text.
+    # Only what a library has: no COPY, no TLS -- and none in text. And
+    # R_386_PC32 in its metadata (DescriptorLayout): a vtable slot naming a
+    # kernel function -- Sb16's slots Driver's methods fill -- which the
+    # binder writes in the RELRO data before the kernel seals it (checked
+    # inside the writable segment below; no TEXTREL above).
     readelf -r -W "$ko" | awk '/^[0-9a-f]+ / { print $3 }' | sort -u > "$ko.kinds"
-    if grep -v -x -e R_386_RELATIVE -e R_386_32 -e R_386_GLOB_DAT -e R_386_JMP_SLOT "$ko.kinds"; then fail "$ko has a relocation the binder does not apply"; fi
+    if grep -v -x -e R_386_RELATIVE -e R_386_32 -e R_386_GLOB_DAT -e R_386_JMP_SLOT -e R_386_PC32 "$ko.kinds"; then fail "$ko has a relocation the binder does not apply"; fi
+    case $ko in */sb16.ko) grep -q -x R_386_PC32 "$ko.kinds" || fail "$ko's slots naming the kernel's Driver methods are no metadata PC32" ;; esac
     writable=$(readelf -l -W "$ko" | awk '$1 == "LOAD" && $7 ~ /W/ { printf "%d %d\n", strtonum($3), strtonum($3) + strtonum($6) }')
     readelf -r -W "$ko" | awk -v range="$writable" 'BEGIN { split(range, r, " ") } /^[0-9a-f]+ / { at = strtonum("0x" $1); if (at < r[1] || at >= r[2]) bad = 1 } END { exit bad }' \
         || fail "$ko relocates outside its writable segment"

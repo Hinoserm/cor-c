@@ -109,7 +109,7 @@ internal static class ArgumentSummaryTests
         // CallParam(fp): fp called with one argument.
         (Function callParam, b) = Make(m, "CallParam", 1);
         CallThrough(b, callParam.Params[0], One);
-        // CallSlot(o): o's descriptor's word at 52 called on another object, dispatching on Op.
+        // CallSlot(o): the slot 52 bytes past o's vtable (a code field's LoadRef) called on another object, dispatching on Op.
         (Function callSlot, b) = Make(m, "CallSlot", 2);
         VReg method = Slot(b, callSlot, Load(b, callSlot, callSlot.Params[0], 0), 52);
         CallThrough(b, method, callSlot.Params[1]).DispatchType = "Op";
@@ -118,7 +118,7 @@ internal static class ArgumentSummaryTests
         (Function callMarked, b) = Make(m, "CallMarked", 2);
         VReg markedMethod = Slot(b, callMarked, Load(b, callMarked, callMarked.Params[0], 0), 52);
         CallThrough(b, markedMethod, callMarked.Params[1]).DispatchType = Devirtualize.NoTarget + ":Op";
-        // CallBoxed(p): Op's slot read out of a descriptor named, a boxed struct's.
+        // CallBoxed(p): Op's slot read out of a descriptor named at its anchor (start + 80), a boxed struct's.
         (Function callBoxed, b) = Make(m, "CallBoxed", 1);
         VReg boxed = callBoxed.NewReg(IrTypes.Word);
         b.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = boxed, Operands = { new SymOperand("b_Box", DescriptorLayout.HeadBytes) } });
