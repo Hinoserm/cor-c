@@ -36,6 +36,52 @@ public static class PeReader
         };
     }
 
+    /// <summary>
+    /// The `count` bytes at the address a DLL exports `name` at, from the
+    /// file; null when it exports no such name or the bytes are not in the file.
+    /// </summary>
+    public static byte[]? ExportedBytes(byte[] bytes, string name, int count)
+    {
+        if (!IsPe(bytes)) throw new InvalidDataException("not a PE image");
+        int pe = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0x3C));
+        int coff = pe + 4;
+        int sections = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(coff + 2));
+        int optionalBytes = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(coff + 16));
+        int optional = coff + PeFormat.CoffHeaderBytes;
+        int directories = WordBytes(bytes) == 8 ? 112 : 96;
+        uint exportRva = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(optional + directories));
+        if (exportRva == 0) return null;
+        int table = optional + optionalBytes;
+        int? FileOffset(uint rva, int length)
+        {
+            for (int i = 0; i < sections; i++)
+            {
+                int s = table + i * PeFormat.SectionHeaderBytes;
+                uint virtualSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(s + 8));
+                uint address = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(s + 12));
+                uint rawSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(s + 16));
+                uint raw = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(s + 20));
+                if (rva >= address && rva + (uint)length <= address + Math.Min(virtualSize, rawSize)) return checked((int)(raw + (rva - address)));
+            }
+            return null;
+        }
+        int directory = FileOffset(exportRva, 40) ?? throw new InvalidDataException("the export directory is in no section");
+        int count2 = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(directory + 24));
+        int functions = FileOffset(BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(directory + 28)), 4) ?? throw new InvalidDataException("the export address table is in no section");
+        int names = FileOffset(BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(directory + 32)), 4) ?? throw new InvalidDataException("the export name table is in no section");
+        int ordinals = FileOffset(BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(directory + 36)), 2) ?? throw new InvalidDataException("the export ordinal table is in no section");
+        for (int i = 0; i < count2; i++)
+        {
+            int at = FileOffset(BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(names + i * 4)), 1) ?? throw new InvalidDataException("an export's name is in no section");
+            int end = Array.IndexOf(bytes, (byte)0, at);
+            if (Encoding.ASCII.GetString(bytes, at, end - at) != name) continue;
+            int ordinal = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(ordinals + i * 2));
+            uint rva = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(functions + ordinal * 4));
+            return FileOffset(rva, count) is int where ? bytes.AsSpan(where, count).ToArray() : null;
+        }
+        return null;
+    }
+
     /// <summary>The names the DLL exports, in the export directory's order (sorted, as Windows wants).</summary>
     public static List<string> ExportsOf(byte[] bytes)
     {

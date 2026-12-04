@@ -30,6 +30,8 @@ public static class ElfReader
         public readonly List<(long Tag, ulong Value)> Entries = new();
         public ReadOnlyMemory<byte> Strings = ReadOnlyMemory<byte>.Empty;
         public ulong LowAddress = ulong.MaxValue;
+        /// <summary>Each PT_LOAD: its file offset, address and file size.</summary>
+        public readonly List<(ulong Offset, ulong Address, ulong FileSize)> Loads = new();
         public bool HasDynamic;
 
         public string Text(ulong at, string what) => StringTable.Read(Strings.Span, checked((uint)at), what);
@@ -60,6 +62,7 @@ public static class ElfReader
                 if (BinaryPrimitives.ReadUInt32LittleEndian(f[at..]) != Elf.PtLoad) continue;
                 ulong vaddr = wide ? Word(at + 16) : Word(at + 8);
                 view.LowAddress = Math.Min(view.LowAddress, vaddr);
+                view.Loads.Add((wide ? Word(at + 8) : Word(at + 4), vaddr, wide ? Word(at + 32) : Word(at + 16)));
             }
             if (view.LowAddress == ulong.MaxValue) view.LowAddress = 0;
 
@@ -169,6 +172,27 @@ public static class ElfReader
     public sealed record SharedImageInfo(string? Soname, List<string> Needed, uint Checksum, uint LowAddress, Dictionary<string, uint> Exports);
 
     public static SharedImageInfo ReadSharedImage(byte[] bytes) => Whole(() => SharedImageIn(bytes));
+
+    /// <summary>Whether a shared object is one this toolchain linked (DT_CORSAC_IMAGE).</summary>
+    public static bool IsCorsacImage(byte[] bytes) => Whole(() => DynamicView.Read(bytes).Entries.Any(e => e.Tag == Elf.DtCorsacImage));
+
+    /// <summary>
+    /// The `count` bytes at the address a shared object exports `name` at,
+    /// from the file (a PT_LOAD's bytes); null when it exports no such name
+    /// or the bytes are not in the file.
+    /// </summary>
+    public static byte[]? ExportedBytes(byte[] bytes, string name, int count) => Whole(() =>
+    {
+        DynamicView view = DynamicView.Read(bytes);
+        foreach ((string symbol, ushort shndx, ulong value) in view.Symbols)
+        {
+            if (symbol != name || shndx == Elf.ShnUndef) continue;
+            foreach ((ulong offset, ulong address, ulong size) in view.Loads)
+                if (value >= address && value + (ulong)count <= address + size)
+                    return bytes.AsSpan(checked((int)(offset + (value - address))), count).ToArray();
+        }
+        return (byte[]?)null;
+    });
 
     private static SharedImageInfo SharedImageIn(byte[] bytes)
     {

@@ -171,7 +171,7 @@ public static partial class Linker
         own.Sections.Add(ModuleInfo.Note(ModuleInfo.SectionName, entries));
 
         // Its exports its public surface, as a kernel's and a library's are.
-        Dyn dyn = new() { Shared = true, Soname = Path.GetFileName(fileName), DirectCalls = relocatedText, PageRelocations = true, Withheld = withheld };
+        Dyn dyn = new() { Shared = true, Soname = Path.GetFileName(fileName), DirectCalls = relocatedText, PageRelocations = true, Module = true, Withheld = withheld };
         foreach (string dependency in needed) dyn.Needed.Add(SoName(dependency));
         inputs.Add(("the module's link", own));
 

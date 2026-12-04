@@ -68,6 +68,7 @@ public static partial class Program
         Try("slot families beside calls nothing names", () => { ArgumentSolverTests.Run(); Check(true, "argument solver families"); });
         EscapeEngine();
         Try("image-wide managed metadata", () => { ManagedDirectoryTests.Run(); Check(true, "unit metadata directory"); });
+        Try("shared images' contracts and PE metadata over a runtime DLL", () => { LibraryContractTests.Run(); Check(true, "library contracts"); });
         Try("duplicate code cut under its stack maps", () => { DuplicateCutterTests.Run(); Check(true, "duplicate cutter"); });
         Try("linked with gcc object", LinkWithGcc);
         Try("shared object structure", SharedObjectStructure);

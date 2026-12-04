@@ -92,4 +92,19 @@ got=$(run "$work/dyn" host.exe exports.dll); for line in 'add sum 630' 'vertex 7
 got=$(run "$work/dyn" threads.exe threads.dll); for line in 'thread 0 ok' 'thread 1 ok' 'thread 2 ok' 'thread 3 ok' 'collected yes' 'null caught 3'; do want "$got" "$line"; done
 got=$(run "$work/dyn" keep.exe keep.dll); for line in 'filled 5000' 'collected yes' 'check 0'; do want "$got" "$line"; done
 got=$(run "$work/dyn" two.exe keep.dll exports.dll); want "$got" 'two: add sum 630, check 0'
+
+# THE OLD SLOT ENCODING (--absolute-slots): a runtime DLL built with it, a DLL
+# over it the same way -- its slots naming the runtime's functions machine
+# words the runtime fills at start (DataImports) -- run; and a DLL of
+# relative slots refused over it, by the runtime DLL's name (LibraryContract).
+mkdir "$work/abs"
+"$corc" compile $x64 --windows --shared --absolute-slots -o "$work/abs/corsacrt.dll" > "$work/abs-runtime.log" 2>&1 || { cat "$work/abs-runtime.log"; fail "the --absolute-slots runtime DLL"; }
+"$corc" compile $x64 --dll --dynamic --absolute-slots --libdir "$work/abs" tests/integration/windows-dll/Exports.cor -o "$work/abs/exports.dll" > "$work/abs-exports.log" 2>&1 \
+    || { cat "$work/abs-exports.log"; fail "Exports over the --absolute-slots runtime DLL"; }
+cp "$work/dyn/host.exe" "$work/abs/"
+got=$(run "$work/abs" host.exe exports.dll); for line in 'add sum 630' 'vertex 7.250' 'calls>0 1' 'free 1'; do want "$got" "$line"; done
+if "$corc" compile $x64 --dll --dynamic --libdir "$work/abs" tests/integration/windows-dll/Exports.cor -o "$work/abs/relative.dll" > "$work/abs-mixed.log" 2>&1; then
+    fail "a DLL of relative slots linked over an --absolute-slots runtime DLL"
+fi
+grep -q 'corsacrt.dll: its vtable slots are absolute' "$work/abs-mixed.log" || { cat "$work/abs-mixed.log"; fail "the mixed link's refusal does not name the runtime DLL"; }
 echo 'PASS windows-wine64'

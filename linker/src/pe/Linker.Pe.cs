@@ -68,6 +68,9 @@ public static partial class Linker
         /// its address filled at start from the import's slot (DataImports).
         /// </summary>
         public IReadOnlyDictionary<string, string>? RuntimeSymbols { get; init; }
+
+        /// <summary>The runtime DLLs' paths, each held to the objects' contract (LibraryContract).</summary>
+        public IReadOnlyList<string>? RuntimeLibraries { get; init; }
     }
 
     /// <summary>One section of the image: the link's output sections it holds, in address order.</summary>
@@ -118,7 +121,12 @@ public static partial class Linker
     {
         ArgumentNullException.ThrowIfNull(objects);
         ArgumentNullException.ThrowIfNull(options);
-        List<Input> inputs = objects.Select(o => new Input(o.Name, o.Object)).ToList();
+        // THE RUNTIME DLLS AGREE WITH THE OBJECTS (LibraryContract), and the
+        // runtime DLL exports its own contract.
+        List<(string Name, ObjectFile Object)> given = objects.ToList();
+        if (options.RuntimeLibraries is { Count: > 0 } runtimes) LibraryContract.Agree(given, runtimes, pe: true);
+        if (options.Dll && options.ExportAll && LibraryContract.Carrier(given) is { } carrier) given.Add(carrier);
+        List<Input> inputs = given.Select(o => new Input(o.Name, o.Object)).ToList();
         if (inputs.Count == 0)
         {
             throw new LinkException(new[] { "nothing to link" });
@@ -181,16 +189,20 @@ public static partial class Linker
         // thunk each, at the end of the code, and the symbol defined there, so
         // the relocation phase reaches it as it reaches any other function.
         List<PeImport> imports = PeImportsOf(inputs, layout, errors, options.RuntimeSymbols);
+        // A THUNK FOR WHAT IS CALLED OR ADDRESSED: an import every reference
+        // to which is a metadata identity field (a descriptor another image
+        // defines, read through its IAT slot) is never run, and has none.
+        List<PeImport> thunked = Thunked(inputs, imports);
         OutputSection? thunks = null;
-        if (imports.Count > 0)
+        if (thunked.Count > 0)
         {
-            thunks = new OutputSection(".text$imports", SectionKind.Code) { Align = 4, Size = (uint)(imports.Count * PeThunkBytes) };
+            thunks = new OutputSection(".text$imports", SectionKind.Code) { Align = 4, Size = (uint)(thunked.Count * PeThunkBytes) };
             thunks.Content = new byte[thunks.Size];
             layout.Executable.Insert(layout.Executable.IndexOf(layout.Text) + 1, thunks);
-            for (int i = 0; i < imports.Count; i++)
+            for (int i = 0; i < thunked.Count; i++)
             {
-                layout.Globals[imports[i].Symbol] = new Definition("the import directory", thunks, (ulong)(i * PeThunkBytes), null);
-                layout.GlobalOrder.Add(imports[i].Symbol);
+                layout.Globals[thunked[i].Symbol] = new Definition("the import directory", thunks, (ulong)(i * PeThunkBytes), null);
+                layout.GlobalOrder.Add(thunked[i].Symbol);
             }
         }
         List<(Input Input, string Export, string Symbol)> exports = options.ExportAll ? EveryGlobal(inputs, layout) : PeExportsOf(inputs, errors);
@@ -247,6 +259,7 @@ public static partial class Linker
         for (int n = 0; n < inputs.Count; n++)
         {
             Input input = inputs[n];
+            Dictionary<Section, Placed> placedOf = PlacedOf(input);
             foreach (Section section in input.Object.Sections)
             {
                 for (int i = 0; i < section.Relocs.Count; i++)
@@ -261,10 +274,16 @@ public static partial class Linker
                     if (r.Kind == RelocKind.MetaRef)
                     {
                         if (input.Locals.ContainsKey(r.Symbol) || !importSlots.TryGetValue(r.Symbol, out uint metaSlot)) continue;
-                        Placed? holder = input.Placed.FirstOrDefault(placed => placed.Section == section);
-                        int pending = holder is null ? 0 : holder.Bytes.ReadInt32(r.Offset);
+                        int pending = placedOf.TryGetValue(section, out Placed? holder) ? holder.Bytes.ReadInt32(r.Offset) : 0;
                         DescriptorLayout.FieldKind field = (DescriptorLayout.FieldKind)(pending & 3);
-                        if (field == DescriptorLayout.FieldKind.Identity && r.Addend == 0)
+                        // Named by its table: the symbol whose bytes hold the word.
+                        string table = input.Object.Symbols.FirstOrDefault(sym => sym.Section == section && sym.IsDefined && sym.Offset <= r.Offset && r.Offset < sym.Offset + Math.Max(1, sym.Size))?.Name
+                            ?? section.Name + "+0x" + r.Offset.ToString("x");
+                        if ((pending & 3) == 3)
+                        {
+                            errors.Add($"{input.Name}: a metadata word of no field kind in '{table}' (+0x{r.Offset:x}), naming '{r.Symbol}'");
+                        }
+                        else if (field == DescriptorLayout.FieldKind.Identity && r.Addend == 0)
                         {
                             string viaSlot = "got$" + r.Symbol;
                             layout.Globals[viaSlot] = new Definition("the import directory", importSection!, metaSlot, null);
@@ -272,7 +291,7 @@ public static partial class Linker
                         }
                         else if (field != DescriptorLayout.FieldKind.Code || r.Addend != 0)
                         {
-                            errors.Add($"{input.Name} ({section.Name}+0x{r.Offset:x}): '{r.Symbol}'{(r.Addend != 0 ? "+" + r.Addend : "")}, another image's, from a metadata field that cannot reach it");
+                            errors.Add($"{input.Name}: '{table}' names '{r.Symbol}'{(r.Addend != 0 ? "+" + r.Addend : "")}, another image's, from a {field} metadata field (+0x{r.Offset:x} of {section.Name}), which reaches only its own image's");
                         }
                         continue;
                     }
@@ -284,7 +303,7 @@ public static partial class Linker
                         slot = "got$" + r.Symbol;
                         layout.Globals[slot] = new Definition("the import directory", importSection!, offset, null);
                     }
-                    else if (longMode && input.Placed.FirstOrDefault(placed => placed.Section == section) is { } p && RelaxableLoad(p.Bytes, r))
+                    else if (longMode && placedOf.TryGetValue(section, out Placed? p) && RelaxableLoad(p.Bytes, r))
                     {
                         // mov r64, [rip + slot]  ->  lea r64, [rip + symbol],
                         // in the copy the link places (Merge's), as
@@ -406,9 +425,9 @@ public static partial class Linker
             }
         }
         Dictionary<string, ulong> slots = new(StringComparer.Ordinal);
-        if (thunks is not null && importSection is not null)
+        if (importSection is not null && imports.Count > 0)
         {
-            slots = FillImports(imports, importSection, thunks, imageBase, word);
+            slots = FillImports(imports, thunked, importSection, thunks, imageBase, word);
         }
         // Each word's place and its import's slot, as RVAs; the word itself
         // keeps only the addend, which the runtime adds the slot's value to.
@@ -456,7 +475,7 @@ public static partial class Linker
         // (A PE32+ thunk's field is RIP-relative, and moves with the image.)
         if (thunks is not null && !longMode)
         {
-            for (int i = 0; i < imports.Count; i++)
+            for (int i = 0; i < thunked.Count; i++)
             {
                 fixups.Add(checked((uint)(thunks.Addr - imageBase + (ulong)(i * PeThunkBytes) + 2)));
             }
@@ -517,6 +536,39 @@ public static partial class Linker
     /// uses and that is spelt `dll!export`, sorted by DLL and then by name so
     /// that the same objects make the same image.
     /// </summary>
+    /// <summary>
+    /// The imports that get a thunk, in the imports' order: every one but
+    /// those named only by metadata identity fields (DescriptorLayout), which
+    /// read the IAT slot and never run the import -- a descriptor another
+    /// image defines, which a display or an interface list names.
+    /// </summary>
+    private static List<PeImport> Thunked(List<Input> inputs, List<PeImport> imports)
+    {
+        HashSet<string> named = new(imports.Select(i => i.Symbol), StringComparer.Ordinal);
+        HashSet<string> used = new(StringComparer.Ordinal);
+        foreach (Input input in inputs)
+        {
+            Dictionary<Section, Placed> placedOf = PlacedOf(input);
+            foreach (Section section in input.Object.Sections)
+                foreach (Relocation r in section.Relocs)
+                {
+                    if (!named.Contains(r.Symbol) || input.Locals.ContainsKey(r.Symbol) || used.Contains(r.Symbol)) continue;
+                    bool identity = r.Kind == RelocKind.MetaRef && r.Addend == 0 && placedOf.TryGetValue(section, out Placed? holder)
+                        && (holder.Bytes.ReadInt32(r.Offset) & 3) == (int)DescriptorLayout.FieldKind.Identity;
+                    if (!identity) used.Add(r.Symbol);
+                }
+        }
+        return imports.Where(i => used.Contains(i.Symbol)).ToList();
+    }
+
+    /// <summary>An input's placed copy of each of its sections (Merge's), the first where a section is placed twice.</summary>
+    private static Dictionary<Section, Placed> PlacedOf(Input input)
+    {
+        Dictionary<Section, Placed> placedOf = new(ReferenceEqualityComparer.Instance);
+        foreach (Placed p in input.Placed) placedOf.TryAdd(p.Section, p);
+        return placedOf;
+    }
+
     private static List<PeImport> PeImportsOf(List<Input> inputs, Layout layout, List<string> errors, IReadOnlyDictionary<string, string>? runtime)
     {
         SortedDictionary<string, PeImport> found = new(StringComparer.Ordinal);
@@ -622,7 +674,7 @@ public static partial class Linker
     /// slot. Lookup and address entries are a word each: four bytes in PE32,
     /// eight in PE32+, whose import by ordinal is bit 63.
     /// </summary>
-    private static Dictionary<string, ulong> FillImports(List<PeImport> imports, OutputSection idata, OutputSection thunks, ulong imageBase, int word)
+    private static Dictionary<string, ulong> FillImports(List<PeImport> imports, List<PeImport> thunked, OutputSection idata, OutputSection? thunks, ulong imageBase, int word)
     {
         byte[] b = idata.Content!;
         uint rva = checked((uint)(idata.Addr - imageBase));
@@ -679,14 +731,14 @@ public static partial class Linker
             slot++; // the null entry ending this DLL's tables
         }
 
-        byte[] t = thunks.Content!;
-        for (int i = 0; i < imports.Count; i++)
+        byte[] t = thunks?.Content ?? Array.Empty<byte>();
+        for (int i = 0; i < thunked.Count; i++)
         {
             int at = i * PeThunkBytes;
             t[at] = 0xFF;      // jmp [disp32]: absolute in PE32, RIP-relative (from the thunk's end) in PE32+
             t[at + 1] = 0x25;
-            ulong slotAddress = idata.Addr + addresses + slotOf[imports[i].Symbol] * (uint)word;
-            uint field = word == 8 ? unchecked((uint)checked((int)((long)slotAddress - (long)(thunks.Addr + (ulong)at + PeThunkBytes))))
+            ulong slotAddress = idata.Addr + addresses + slotOf[thunked[i].Symbol] * (uint)word;
+            uint field = word == 8 ? unchecked((uint)checked((int)((long)slotAddress - (long)(thunks!.Addr + (ulong)at + PeThunkBytes))))
                                    : checked((uint)slotAddress);
             BinaryPrimitives.WriteUInt32LittleEndian(t.AsSpan(at + 2), field);
         }

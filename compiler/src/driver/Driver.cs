@@ -2158,6 +2158,7 @@ public static class Driver
                 Name = Path.GetFileName(output),
                 MapPath = Value(args, "--map"),
                 ExportAll = runtimeDll,
+                RuntimeLibraries = sharedLibs.Count == 0 ? null : sharedLibs.ToList(),
                 RuntimeSymbols = sharedLibs.Count == 0 ? null
                     : exports.SelectMany(lib => lib.Value.Select(symbol => (symbol, dll: Path.GetFileName(lib.Key))))
                         .GroupBy(e => e.symbol, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().dll, StringComparer.Ordinal),

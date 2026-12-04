@@ -149,6 +149,12 @@ public static partial class Linker
 
     private static byte[] LinkDynamic(IEnumerable<(string Name, ObjectFile Object)> objects, Dyn dyn, string? entrySymbol, ulong loadAddress, bool? longMode)
     {
+        // THE LIBRARIES AGREE WITH THE OBJECTS (LibraryContract): their
+        // layout and slot encoding; and a shared image exports its own.
+        List<(string Name, ObjectFile Object)> given = objects.ToList();
+        if (dyn.Libraries.Count > 0) LibraryContract.Agree(given, dyn.Libraries, pe: false);
+        if (dyn.Shared && !dyn.Module && LibraryContract.Carrier(given) is { } carrier) given.Add(carrier);
+        objects = given;
         List<Input> inputs = new();
         foreach ((string name, ObjectFile o) in objects)
         {
@@ -281,6 +287,12 @@ public static partial class Linker
         /// its code (the GUI module's 0.9 MB, the NT module's 1.5 MB).
         /// </summary>
         public bool PageRelocations { get; init; }
+        /// <summary>
+        /// A kernel module (Linker.LinkModule): it agrees with its kernel by
+        /// the kernel's exports (AgreeWithKernel) and exports no contract of
+        /// its own -- the kernel binds modules by their exported names.
+        /// </summary>
+        public bool Module { get; init; }
         public string? Soname { get; init; }
 
         /// <summary>

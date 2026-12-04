@@ -158,7 +158,13 @@ ON WINDOWS (made 2026-10-23):
 and the Windows platform library compiled as its own sources (as the kernel
 compiles them, whole), every global exported by its own name, functions and
 data alike -- 9,080 names -- and a DllMain that starts the runtime as a
-static DLL's does. 2.9 MB of code; built in 16 seconds.
+static DLL's does. 2.9 MB of code; built in 16 seconds. A shared image this toolchain links (a
+shared object, the runtime DLL; not a kernel module, which agrees with its
+kernel through the kernel's exports) exports its units' native ABI contract
+as `__corsac_abi` (LibraryContract), and a link over such a library refuses
+one whose metadata layout or slot encoding (`--absolute-slots`) is not its
+objects', or one of ours that carries no contract -- linked before the
+relative metadata -- naming the library.
 
 `--dynamic` on Windows reads the export directory of each DLL in the library
 directory (PeReader) and drops every definition one of them makes, as it
@@ -176,9 +182,9 @@ the runtime is imported from it:
   for it, and a descriptor's ancestor or interface another image defines is
   an identity field naming the import's IAT slot, plus 1 -- the reader goes
   through the slot. The metadata pages stay image-backed.
-- A WORD HOLDING an imported address outside the metadata -- a static's
-  initial pointer, a slot built with --absolute-slots -- has no relocation
-  Windows can apply. The link lists each, by RVA, with its import's slot
+- A WORD HOLDING an imported address -- a static's initial pointer, and in
+  the metadata only a vtable slot built with --absolute-slots, a machine
+  word -- has no relocation Windows can apply. The link lists each, by RVA, with its import's slot
   (DataImports); the word keeps the addend, and the image's DllMain has the
   runtime add the slot's value before anything else of the image runs
   (Win32.FillImports), each section made writable for the while and given

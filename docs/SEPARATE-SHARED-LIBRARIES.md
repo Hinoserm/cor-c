@@ -17,7 +17,13 @@ sets its SONAME. Needed shared libraries are selected from the offered
 PIC objects currently retain machine code rather than regeneratable LTO IR.
 `--no-undefined` requires every dynamic import to be supplied by the offered
 libraries before the output is written. The OS library build enables this to
-reject missing dependencies and dependency cycles without external scripts.
+reject missing dependencies and dependency cycles without external scripts. A shared image this toolchain links (a
+shared object, the runtime DLL; not a kernel module, which agrees with its
+kernel through the kernel's exports) exports its units' native ABI contract
+as `__corsac_abi` (LibraryContract), and a link over such a library refuses
+one whose metadata layout or slot encoding (`--absolute-slots`) is not its
+objects', or one of ours that carries no contract -- linked before the
+relative metadata -- naming the library.
 
 The CORSAC image builder uses this path for the runtime and class libraries.
 Its shared process budget bounds concurrent source compilers. Libraries remain
