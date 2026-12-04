@@ -199,6 +199,13 @@ public sealed class CardMarks : IModulePass
         }
         bool IsWordStore(Instr i) => i.Op == Opcode.Store && i.Operands.Count == 2 && i.Size == IrTypes.Word.Bytes();
         bool IsCardMark(Instr i) => i.Op == Opcode.Call && i.Dest is null && i.Callee == CardMark && i.Operands.Count == 1;
+        // A KEEPALIVE IS A USE AND NOTHING ELSE (`test r, r`): no call is made
+        // and nothing is stored. OwnedElements puts one after each instruction
+        // where an owner must outlive its elements, the barrier's report
+        // among them, and read as a call it kept every diamond in reach of
+        // one from being found (NtTcpip.Routes, 12-04) and stopped the card
+        // marks' search beside a store.
+        static bool IsKeepAlive(Instr i) => i.Op == Opcode.Call && i.Dest is null && i.Callee == Corsac.Lang.X86.MachineIntrinsics.KeepAlive;
 
         // The store as its sequence, in place, with the card marks for its
         // slot on either side of it that nothing else falls between.
@@ -210,13 +217,13 @@ public sealed class CardMarks : IModulePass
             {
                 Instr next = block.Instrs[k];
                 if (IsCardMark(next) && SameSlot(next.Operands[0], slot)) { block.Instrs.RemoveAt(k); break; }
-                if (next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy) break;
+                if (next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy && !IsKeepAlive(next)) break;
             }
             for (int k = at - 1; k >= 0; k--)
             {
                 Instr before = block.Instrs[k];
                 if (IsCardMark(before) && SameSlot(before.Operands[0], slot)) { block.Instrs.RemoveAt(k); at--; break; }
-                if (before.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy) break;
+                if (before.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy && !IsKeepAlive(before)) break;
             }
             Operand address = store.Operands[0];
             if (store.Offset != 0)
@@ -228,8 +235,6 @@ public sealed class CardMarks : IModulePass
             }
             block.Instrs[at] = new Instr { Op = Opcode.Call, Callee = sequence, Operands = { address, store.Operands[1] }, Line = store.Line };
         }
-
-        int unfused = 0, unfusedLine = 0;
 
         // 1. The barriers' diamonds: the report block, its test's branch,
         //    the store it guards.
@@ -251,7 +256,7 @@ public sealed class CardMarks : IModulePass
                 if (ReferenceEquals(report, stored) || gone.Contains(report) || arrivals.GetValueOrDefault(report) != 1 || report.IsLandingPad) continue;
                 if (report.Instrs.Count == 0 || report.Instrs[^1] is not { Op: Opcode.Jump } back || back.Targets.Count != 1 || !ReferenceEquals(back.Targets[0], stored)) continue;
                 Instr? call = report.Instrs.FirstOrDefault(i => i.Op == Opcode.Call && i.Callee == Barrier && i.Operands.Count == 2);
-                if (call is null || report.Instrs.Any(i => i.Op is Opcode.Store or Opcode.CallIndirect || i.Op == Opcode.Call && !ReferenceEquals(i, call))) continue;
+                if (call is null || report.Instrs.Any(i => i.Op is Opcode.Store or Opcode.CallIndirect || i.Op == Opcode.Call && !ReferenceEquals(i, call) && !IsKeepAlive(i))) continue;
                 (Operand Base, long Offset) slot = Canonical(Settled(call.Operands[0], report, report.Instrs.IndexOf(call)));
                 if (slot.Base is RegOperand) slot = (Settled(slot.Base, report, report.Instrs.IndexOf(call)), slot.Offset) is var settled
                     ? (Canonical(settled.Item1).Base, Canonical(settled.Item1).Offset + settled.Item2) : slot;
@@ -276,12 +281,12 @@ public sealed class CardMarks : IModulePass
                 // barrier's own rule, so the work stays where it is and the
                 // store becomes the sequence. Only a store not found in the
                 // join is left as it was.
-                if (at < 0)
-                {
-                    if (unfused == 0) unfusedLine = stored.Instrs.FirstOrDefault(IsWordStore)?.Line ?? call.Line;
-                    unfused++;
-                    break;
-                }
+                if (at < 0) break;
+                // The report block's keepalives go with it, and come back
+                // before the store, on every path: the owner they hold is
+                // then alive to the sequence, as it was to the report.
+                foreach (Instr keep in report.Instrs.Where(IsKeepAlive).ToList())
+                    stored.Instrs.Insert(at++, new Instr { Op = Opcode.Call, Callee = keep.Callee, Operands = { keep.Operands[0] }, Line = keep.Line });
                 Fuse(stored, at, RefStore);
                 // The test goes: the branch is a jump to the store, the
                 // report block nobody's.
@@ -303,18 +308,28 @@ public sealed class CardMarks : IModulePass
                 {
                     Instr next = block.Instrs[n];
                     if (IsCardMark(next) && SameSlot(next.Operands[0], slot)) { carded = true; break; }
-                    if (next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy) break;
+                    if (next.Op is Opcode.Store or Opcode.Call or Opcode.CallIndirect or Opcode.MemCopy && !IsKeepAlive(next)) break;
                 }
                 if (carded) Fuse(block, k, CardStore);
             }
 
-        // 3. AN ERROR, where a barrier's diamond kept its window. Sequences
-        //    are made only for an image whose threads are sent to the
-        //    collector's handshake at any instruction (--store-sequences),
-        //    and there a store left as a test, a barrier call and a card can
-        //    lose a reference to a concurrent mark: the heap corrupted later,
-        //    far from here. Every kernel, GUI and NT link
-        //    is clean of them, so one now stops the build where it is made.
+        // 3. AN ERROR, where any barrier call is left. Sequences are made
+        //    only for an image whose threads are sent to the collector's
+        //    handshake at any instruction (--store-sequences), and there a
+        //    store left as a test, a barrier call and a card can lose a
+        //    reference to a concurrent mark: the heap corrupted later, far
+        //    from here. Counted as the calls that remain, not as the diamonds
+        //    step 1 gave up on: a diamond whose shape step 1 passed over
+        //    without a word (NtTcpip.Routes' thirteen, 12-04) is caught all
+        //    the same, and the next shape nobody foresaw stops the build
+        //    rather than shipping.
+        int unfused = 0, unfusedLine = 0;
+        foreach (Block block in f.Blocks)
+            foreach (Instr i in block.Instrs)
+                if (i.Op == Opcode.Call && i.Callee == Barrier)
+                {
+                    if (unfused++ == 0) unfusedLine = i.Line;
+                }
         if (unfused > 0)
             throw new CompileError(f.SourceFile ?? f.Name, unfusedLine > 0 ? unfusedLine : f.Line, 0,
                 f.Name + ": " + unfused + " reference store(s) not made one sequence; a thread stopped between the barrier's test and the store can lose a reference to a concurrent mark");

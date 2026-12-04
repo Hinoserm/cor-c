@@ -1,0 +1,66 @@
+// test: a new object's field initializers and an object initializer's stores, in a loop with a list, are each one sequence
+// flags: --store-sequences
+// expect-no-asm-x86: Routes: __corsac_barrier
+// expect-no-asm-x86-64: Routes: __corsac_barrier
+// expect-exit: 0
+// expect-output:
+// routes 3 first 10 last 127
+//
+// The NT module's route table (NtTcpip.Routes): `new NtRoute()` runs the
+// field initializers `Destination = new byte[4], ...` inlined where it is
+// made, the loop stores more into it, and an object initializer adds one
+// more. Each reference store there kept its barrier's test apart from the
+// store, outside the kernel's store sequences, and no error said so.
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+class Route
+{
+    public byte[] Destination = new byte[4], Mask = new byte[4], Gateway = new byte[4];
+    public long Index, Metric;
+    public bool Direct;
+}
+
+static class Program
+{
+    static byte[] Bytes(long a)
+    {
+        byte[] b = new byte[4];
+        b[0] = (byte)(a >> 24); b[1] = (byte)(a >> 16); b[2] = (byte)(a >> 8); b[3] = (byte)a;
+        return b;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static List<Route> Routes(int count, List<long> indexes)
+    {
+        List<Route> routes = new List<Route>();
+        for (int slot = 0; slot < count; slot++)
+        {
+            Route r = new Route();
+            foreach (long i in indexes) if (i == slot + 1) r.Index = i;
+            if (r.Index == 0) continue;
+            r.Destination = Bytes(0x0A000000 + slot); r.Gateway = Bytes(0); r.Mask = Bytes(0xFF000000);
+            r.Metric = slot + 1;
+            r.Direct = r.Gateway[0] == 0 && r.Gateway[3] == 0;
+            if (r.Direct) foreach (long i in indexes) if (i == r.Index) r.Gateway = (byte[])r.Mask.Clone();
+            routes.Add(r);
+        }
+        bool loop = false;
+        foreach (Route r in routes) if (r.Destination[0] == 127) loop = true;
+        if (!loop)
+            routes.Add(new Route { Destination = new byte[] { 127, 0, 0, 0 }, Mask = new byte[] { 255, 0, 0, 0 }, Gateway = new byte[] { 127, 0, 0, 1 }, Index = 9, Metric = 1, Direct = true });
+        return routes;
+    }
+
+    static int Main()
+    {
+        Host.Start(16 * 1024 * 1024);
+        List<long> indexes = new List<long> { 1, 2 };
+        List<Route> routes = Routes(4, indexes);
+        Host.Line("routes " + routes.Count + " first " + routes[0].Destination[0] + " last " + routes[routes.Count - 1].Destination[0]);
+        Host.Done(0);
+        return 0;
+    }
+}
