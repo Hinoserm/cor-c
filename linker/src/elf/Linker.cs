@@ -1084,6 +1084,7 @@ public static partial class Linker
     private static readonly string[] LinkerSymbols =
     {
         "__text_start", "_etext", "__data_start", "_edata", "__bss_start", "_end",
+        "__start_rodata", "__end_rodata", "_sdata",
     };
 
     /// <summary>
@@ -1122,6 +1123,27 @@ public static partial class Linker
         ulong dataEnd = layout.Data.Size != 0 ? layout.Data.Addr + layout.Data.Size : dataStart;
         ulong bssStart = layout.Bss.Size != 0 ? layout.Bss.Addr : dataEnd;
         ulong end = layout.Bss.Size != 0 ? layout.Bss.Addr + layout.Bss.Size : dataEnd;
+        // THE CLASSES' BOUNDS, for a kernel that maps each with its own
+        // rights (W^X): the read-only class's first byte and the byte past
+        // its last, the writable class's first byte -- Linux's names
+        // (include/asm-generic/sections.h: [__start_rodata, __end_rodata)
+        // the read-only data, _sdata the start of data). __data_start is
+        // not the writable class's start: the image's objects and numbers
+        // come first, outside the statics range. A class with nothing in it
+        // is empty where the next begins: no read-only class is
+        // [_sdata, _sdata), no writable one begins at _end.
+        ulong writableStart = end;
+        foreach (OutputSection o in layout.Writable)
+            if (o.Size != 0 && o.Addr < writableStart) writableStart = o.Addr;
+        ulong readOnlyStart = writableStart, readOnlyEnd = writableStart;
+        bool anyReadOnly = false;
+        foreach (OutputSection o in layout.ReadOnly)
+        {
+            if (o.Size == 0) continue;
+            if (!anyReadOnly || o.Addr < readOnlyStart) readOnlyStart = o.Addr;
+            if (!anyReadOnly || o.Addr + o.Size > readOnlyEnd) readOnlyEnd = o.Addr + o.Size;
+            anyReadOnly = true;
+        }
         (string Name, ulong Value)[] provided =
         {
             ("__text_start", textStart),
@@ -1130,6 +1152,9 @@ public static partial class Linker
             ("_edata", dataEnd),
             ("__bss_start", bssStart),
             ("_end", end),
+            ("__start_rodata", readOnlyStart),
+            ("__end_rodata", readOnlyEnd),
+            ("_sdata", writableStart),
         };
         foreach ((string name, ulong value) in provided)
         {

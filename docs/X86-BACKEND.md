@@ -448,10 +448,14 @@ library's `.plt` is empty and its `.rel.plt` absent.
 **Symbols.** `.dynsym` holds what the image exports and what it imports,
 all `STB_GLOBAL`, typed `STT_FUNC` or `STT_OBJECT` where the definition
 says so and `STT_NOTYPE` otherwise, with `st_shndx` `SHN_UNDEF` for an
-import. A library exports every global it defines EXCEPT the six names
-the linker itself provides -- `__text_start`, `_etext`, `__data_start`,
-`_edata`, `__bss_start`, `_end` -- which describe one image each and must
-never be resolved from another. An executable exports nothing.
+import. A library exports every global it defines EXCEPT the names the
+linker itself provides -- `__text_start`, `_etext`, `__data_start`,
+`_edata`, `__bss_start`, `_end`, and the classes' bounds `__start_rodata`,
+`__end_rodata` (the read-only class, `[start, end)`) and `_sdata` (the
+writable class's first byte, before the image's objects and numbers that
+`__data_start` leaves out), Linux's names for the same -- which describe one
+image each and must never be resolved from another. A class with nothing in
+it is empty where the next begins. An executable exports nothing.
 
 **DT_INIT, and what a library does with it.** Every COR-C# shared object
 has one, pointing at a generated function called `__corsac_init`. It

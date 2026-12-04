@@ -326,6 +326,17 @@ public static partial class Program
                     Check(vaddr % 0x200000 == 0 && paddr % 0x200000 == 0, $"a kernel class at 0x{vaddr:x8} (physical 0x{paddr:x8}) begins on --class-align", classes);
             }
             Check(seen == 3, $"text, read-only data and writable data are three PT_LOADs, not {seen}", classes);
+            // The classes' bounds by name, for the kernel to map each with
+            // its own rights: the R and RW PT_LOADs' addresses.
+            MatchCollection loadsAt = Regex.Matches(classes, @"LOAD\s+0x\w+ 0x(\w+) 0x\w+ 0x(\w+) 0x(\w+) (R E|R  |RW )");
+            (_, string bounds) = Run("nm", aligned);
+            uint roStart = Address(bounds, "A", "__start_rodata"), roEnd = Address(bounds, "A", "__end_rodata"), rwStart = Address(bounds, "A", "_sdata");
+            foreach (Match m in loadsAt)
+            {
+                uint at = Convert.ToUInt32(m.Groups[1].Value, 16), memsz = Convert.ToUInt32(m.Groups[3].Value, 16);
+                if (m.Groups[4].Value == "R  ") Check(roStart == at && roEnd == at + memsz, $"[__start_rodata, __end_rodata) = [0x{roStart:x}, 0x{roEnd:x}) is the R PT_LOAD", classes + bounds);
+                if (m.Groups[4].Value == "RW ") Check(rwStart == at, $"_sdata 0x{rwStart:x} is the RW PT_LOAD's start", classes + bounds);
+            }
             // A base and a physical address not a multiple of it apart: no
             // class could be on the boundary in both, and the link says so.
             bool refused = false;
