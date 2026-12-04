@@ -4923,7 +4923,6 @@ public static class Gc
         if (tb == 0 || at == 0 || length <= 0 || length > 0x7FFFFFFF) return false;
         nuint open = Sys.ReadAddress(tb + Tls.RegionOpen);
         if (open == 0) return false;
-        const int w = WordSize.Bytes;
         nuint last = Sys.ReadAddress(tb + Tls.RegionEnd);
         nuint top = Sys.ReadAddress(tb + Tls.RegionAt);
         nuint start = ChunkStart(last);
@@ -10455,12 +10454,16 @@ public static class Gc
 
     static nuint _revokeLow, _revokeHigh, _revokedTable, _revokedSlots, _revokeSlots, _revokedCount;
     static bool _revokeCountOnly;
+    // Whether the Revoked table could not be made (RevokedVtable): Revoke answers -1.
+    static bool _revokeUnmade;
     const int RevokedSlotsLeast = 1024;
     // The class display's length: deeper than any class chain is.
     const int RevokedDepth = 256;
 
     /// Every object whose vtable is in [low, high) tombstoned; how many, or
-    /// -1 when no collection could be made (CollectMade): nothing was.
+    /// -1 when no collection could be made (CollectMade) or no Revoked table
+    /// (RevokedVtable: no memory, or none within a relative slot's reach of
+    /// the Revoked stub): nothing was, and the module must stay.
     /// Runs a full collection to do it.
     public static long Revoke(nuint low, nuint high)
     {
@@ -10476,13 +10479,14 @@ public static class Gc
     {
         if (high <= low) return 0;
         _revokedCount = 0;
+        _revokeUnmade = false;
         _revokeSlots = slots;
         _revokeLow = low;
         _revokeHigh = high;
         bool made = CollectMade();
         _revokeLow = 0;
         _revokeHigh = 0;
-        return made ? (long)_revokedCount : -1;
+        return made && !_revokeUnmade ? (long)_revokedCount : -1;
     }
 
     /// How many objects not yet freed have their vtable in [low, high),
@@ -10520,10 +10524,16 @@ public static class Gc
         if (table == 0) return _revokedTable != 0 && _revokedSlots >= slots ? _revokedTable + Meta.HeadBytes : 0;
         nuint anchor = table + Meta.HeadBytes;
         nuint stub = Sys.AddressOf(Revoked);
-#if !ABSOLUTE_SLOTS
-        // Out of a relative slot's reach: none is made (the module stays).
-        nint reach = (nint)(stub - anchor);
-        if (reach > 0x7FFFFFFF || reach < -0x7FFFFFFF) return 0;
+#if !ABSOLUTE_SLOTS && TARGET_64BIT
+        // Out of a relative slot's reach: none is made, the mapping given
+        // back, and Revoke answers -1 (the module stays). On i386 every
+        // address is in reach (32-bit references wrap).
+        long reach = (long)stub - (long)anchor;
+        if (reach > 0x7FFFFFFF || reach < -0x7FFFFFFF)
+        {
+            UnmapChecked(table, bytes);
+            return 0;
+        }
 #endif
         Sys.MemorySet(table, 0, bytes);
         // No type: as deep in a class chain as any type can be, so the
@@ -10596,7 +10606,11 @@ public static class Gc
         if (!_visiting && _revokeHigh != 0 && !_revokeCountOnly)
         {
             vtable = RevokedVtable(_revokeSlots);
-            if (vtable == 0) return;
+            if (vtable == 0)
+            {
+                _revokeUnmade = true;
+                return;
+            }
         }
         _heapCheckTable = GcThreads.Sized(_heapCheckTable, ref _heapCheckTableFor);
         if (_heapCheckTable == 0) return;
@@ -11301,7 +11315,10 @@ public static class Gc
     /// an object's fields its descriptor's map names, an array's elements
     /// when they are references; every word of a block no descriptor
     /// describes, and of an object whose vtable is quarantined -- a forced-out
-    /// module's own type, read word by word, as the marker reads it.
+    /// module's own type, read word by word, as the marker reads it. And one
+    /// word the marker does not read: an exception's throw site, a name
+    /// blob's address in the image that threw (Exception._siteName), counted
+    /// and cut as a reference is, since a module's metadata goes with it.
     static long BlockReferencesInto(nuint block, nuint size, bool paged, nuint low, nuint high, long max, long found)
     {
         const int w = WordSize.Bytes;
@@ -11342,11 +11359,13 @@ public static class Gc
         // it, and a trace read after would spell freed pages.
         nuint siteAt = Runtime.ExceptionSiteAt;
         if (siteAt != 0 && payload + siteAt + w <= end && Runtime.DescribedAs(desc, Runtime.ExceptionDescriptor))
-            found = BlockWordInto(payload, size, payload + siteAt, low, high, max, found, true);
+            found = BlockWordInto(payload, size, payload + siteAt, low, high, max, found, true, literals: false);
         return found;
     }
 
-    static long BlockWordInto(nuint payload, nuint size, nuint q, nuint low, nuint high, long max, long found, bool described)
+    // `literals`: whether the word may be a string of the range's own, to be
+    // given a copy; never for a throw site, which is no object.
+    static long BlockWordInto(nuint payload, nuint size, nuint q, nuint low, nuint high, long max, long found, bool described, bool literals = true)
     {
         nuint word = Sys.ReadAddress(q);
         if (word < low || word >= high) return found;
@@ -11372,7 +11391,7 @@ public static class Gc
             // Compared by what is left of the range, so a stray count cannot
             // wrap the sum; the characters begin StringHeader bytes in (16 on
             // i386, the header padded, 24 on x86-64).
-            bool literal = moving != null && word + (nuint)WordSize.Bytes <= high && Sys.ReadAddress(word) == state.StringVt
+            bool literal = literals && moving != null && word + (nuint)WordSize.Bytes <= high && Sys.ReadAddress(word) == state.StringVt
                 && state.StringHeader <= high - word
                 && (Sys.ReadAddress(word + (nuint)ArrayCountAt) & 0x7FFFFFFF) <= (high - word - state.StringHeader) / 2;
             if (literal)
@@ -11419,12 +11438,11 @@ public static class Gc
     }
 
     /// The type of the object at `payload`, said, when its first word is a
-    /// vtable whose descriptor names itself: its name's bytes as they lie
-    /// (Lowering.InternNameBytes: UTF-8, its token bytes left as they are),
-    /// or a string's units' low bytes. Nothing is made.
+    /// descriptor whose mark says it is one: its name blob's bytes as they lie
+    /// (Lowering.InternNameBytes: UTF-8, its token bytes left as they are).
+    /// Nothing is made.
     static void SayHolderType(nuint payload)
     {
-        const int w = WordSize.Bytes;
         nuint vt = Sys.ReadAddress(payload);
         nuint desc = vt - Meta.HeadBytes;
         if (vt < 4096 || !Meta.Marked(desc))
@@ -12024,7 +12042,6 @@ public static class Gc
     /// one, CensusLeaf, CensusNoVtable, or CensusUntyped plus its size.
     static nuint CensusKey(nuint block, nuint size)
     {
-        const int w = WordSize.Bytes;
         nuint kind = Sys.ReadAddress(block + KindAt);
         nuint key;
         if (kind == KindLeaf)
@@ -13827,7 +13844,6 @@ public static class Gc
     /// Whether a block is an array of numbers: one the marker never scans.
     static bool NumbersOnly(nuint block)
     {
-        const int w = WordSize.Bytes;
         nuint payload = block + HeaderBytes;
         if (Sys.ReadAddress(block + KindAt) != KindObject) return false;
         nuint vt = Sys.ReadAddress(payload);

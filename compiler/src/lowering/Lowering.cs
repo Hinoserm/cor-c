@@ -731,6 +731,39 @@ public sealed partial class Lowering
         return (int)bound;
     }
 
+    /// <summary>
+    /// THE RUNTIME'S METADATA CONSTANTS (gc.cor's Meta) CHECKED AGAINST THE
+    /// LAYOUT THIS COMPILER WRITES (DescriptorLayout), where the runtime is
+    /// compiled: its head, header start, inline display, mark and header
+    /// word numbers, and its slot width as this compile's encoding has it
+    /// (--absolute-slots). A drift is every type test and every collection
+    /// reading the wrong words, refused here instead.
+    /// </summary>
+    void CheckMetaLayout(TypeSymbol runtime)
+    {
+        string file = runtime.Decl?.File ?? _in;
+        if (!_b.Types.TryGetValue("Meta", out TypeSymbol? meta))
+        {
+            Errors.Add(new CompileError(file, 0, 0, $"the runtime declares no Meta, its reader of the metadata's layout (DescriptorLayout): the unit that owns {RuntimeType} must hold Meta"));
+            return;
+        }
+        file = meta.Decl?.File ?? file;
+        (string Name, long Value)[] wanted =
+        {
+            ("HeadBytes", DescriptorLayout.HeadBytes), ("HeaderStart", DescriptorLayout.HeaderStart),
+            ("InlineDisplay", DescriptorLayout.InlineDisplay), ("MarkValue", DescriptorLayout.MarkValue),
+            ("NameWord", DescriptorLayout.Name), ("SizeWord", DescriptorLayout.Size), ("DepthWord", DescriptorLayout.Depth),
+            ("DeepDisplayWord", DescriptorLayout.DeepDisplay), ("InterfacesWord", DescriptorLayout.Interfaces), ("MarkWord", DescriptorLayout.Mark),
+            ("FlagsWord", DescriptorLayout.Flags), ("PayloadWord", DescriptorLayout.Payload), ("RefMapWord", DescriptorLayout.RefMap),
+            ("GcFlagsWord", DescriptorLayout.GcFlags), ("ElementWord", DescriptorLayout.Element), ("OwnedMapWord", DescriptorLayout.OwnedMap),
+            ("ShapeWord", DescriptorLayout.Shape), ("TypeContextWord", DescriptorLayout.TypeContext), ("VarianceWord", DescriptorLayout.Variance),
+            ("SlotBytes", SlotBytes),
+        };
+        foreach ((string name, long value) in wanted)
+            if (!_b.Constants.TryGetValue((meta, name), out long bound) || bound != value)
+                Errors.Add(new CompileError(file, 0, 0, $"the runtime's Meta.{name} ({(_b.Constants.ContainsKey((meta, name)) ? bound.ToString() : "not bound")}) is not the metadata layout's {value} (DescriptorLayout)"));
+    }
+
     /// <summary>The type the runtime library provides its hooks in.</summary>
     public const string RuntimeType = "Runtime";
 
@@ -913,6 +946,7 @@ public sealed partial class Lowering
             // and a program carrying a second one would have a handler chain
             // and an allocation buffer nothing else could see.
             _m.Data.Add(new DataItem(ThreadBlock0, new byte[ThreadBlockBytes(ownsRuntime ? runtimeOwner : null)]) { Zero = true, Align = _t.WordSize, FromLibrary = true });
+            if (ownsRuntime) CheckMetaLayout(runtimeOwner!);
             _m.Data.Add(new DataItem(ThreadBlockSelf, new byte[_t.WordSize]) { Zero = true, Align = _t.WordSize, FromLibrary = true });
             // Windows: the TLS slot's number, which every read of the block
             // names (Selector.TlsBaseSymbol) and the runtime fills from TlsAlloc.
@@ -1193,9 +1227,10 @@ public sealed partial class Lowering
     }
 
     /// <summary>
-    /// A DESCRIPTOR'S NAME AS THE DATA HOLDS IT, and a throw's site: a byte
-    /// array, not a string, spelt out (String.NameText$) when it is asked
-    /// for -- a name the first time, and kept (String.TypeFullName).
+    /// A DESCRIPTOR'S NAME AS THE DATA HOLDS IT, and a throw's site: a name
+    /// blob (a byte count and the bytes, read-only metadata), not a string,
+    /// spelt out (String.NameText$) when it is asked for -- a name the first
+    /// time, and kept (String.TypeFullName).
     /// UTF-16, every type's name was two bytes a letter, 400 KB of the GUI
     /// module, most of it generic instantiations spelling
     /// "System.Collections.Generic." over and over. Here a name is UTF-8 with

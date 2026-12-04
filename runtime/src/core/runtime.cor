@@ -2613,7 +2613,7 @@ public static partial class Runtime
     {
         nuint vtable = Sys.ReadAddress(at);
         if (vtable == 0) return;
-        // The descriptor is twelve words before the vtable; its GC flags the tenth.
+        // The descriptor starts Meta.HeadBytes before the vtable; its GC flags are header word 9.
         if ((Meta.Word(vtable - Meta.HeadBytes, Meta.GcFlagsWord) & OwnsStorageFlag) == 0) return;
         if (Sys.ObjectAt(at) is IOwnsStorage owner) owner.FreeStorage();
     }
@@ -5548,7 +5548,6 @@ public static partial class Runtime
     /// size of object, its table, the integer in its payload.
     public static object NewIntegerBox(nuint desc, long bits)
     {
-        const int w = WordSize.Bytes;
         int kind = (int)((Meta.Word(desc, Meta.FlagsWord) >> 12) & 0xFF);
         // Only an enum's or an integer's of a fixed width (BoxKind 1-8),
         // refused before anything is made.
@@ -5570,7 +5569,6 @@ public static partial class Runtime
     /// The integer kind of a box's descriptor (BoxKind of a box of it).
     public static int DescriptorBoxKind(nuint desc)
     {
-        const int w = WordSize.Bytes;
         return (int)((Meta.Word(desc, Meta.FlagsWord) >> 12) & 0xFF);
     }
 
@@ -5579,7 +5577,6 @@ public static partial class Runtime
     /// itself, 1 sbyte to 8 ulong, 9 and 10 the native integers.
     public static int BoxKind(object value)
     {
-        const int w = WordSize.Bytes;
         nuint desc = (Sys.ReadAddress(Sys.ObjectAddress(value))) - Meta.HeadBytes;
         return (int)((Meta.Word(desc, Meta.FlagsWord) >> 12) & 0xFF);
     }
@@ -5592,7 +5589,6 @@ public static partial class Runtime
         {
             return;
         }
-        const int w = WordSize.Bytes;
         nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
         nuint element = Meta.HeadIdentity(desc, Meta.ElementWord);
         if (element == 0)
@@ -5646,7 +5642,6 @@ public static partial class Runtime
         {
             return;
         }
-        const int w = WordSize.Bytes;
         nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
         nuint element = Meta.HeadIdentity(desc, Meta.ElementWord);
         if (element == 0)
@@ -5687,7 +5682,6 @@ public static partial class Runtime
         {
             return false;
         }
-        const int w = WordSize.Bytes;
         nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
         if ((Meta.Word(desc, Meta.FlagsWord) & 3) != 1)
         {
@@ -5803,7 +5797,6 @@ public static partial class Runtime
     /// own, the descriptor its word 10 names.
     static bool BoxedFace(nuint desc, nuint want, nuint wantFlags)
     {
-        const int w = WordSize.Bytes;
         nuint flags = Meta.Word(desc, Meta.FlagsWord);
         nuint named = Meta.HeadIdentity(want, Meta.ElementWord);
         if ((wantFlags & FaceOfFlag) != 0)
@@ -5927,7 +5920,6 @@ public static partial class Runtime
         {
             return false;
         }
-        const int w = WordSize.Bytes;
         nuint desc = (Sys.ReadAddress(obj)) - Meta.HeadBytes;
         // A GENERIC CLASS (ShapeClass), at its depth in every chain it is in
         // (shape's high bits): the ancestor at that depth is the class of that

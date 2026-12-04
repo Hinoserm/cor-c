@@ -19,9 +19,11 @@ namespace Corsac.Lang.Ir;
 /// All little-endian; offsets are from the table's first byte.
 ///
 ///   header, 36 bytes:
-///     +0  'CSM1'            +4  0 (the version)
+///     +0  'CSM2'            +4  0 (the version)
 ///     +8  function count    +12 call-site count
-///     +16 the BASE, relocated: the address code offsets count from
+///     +16 the BASE: the address code offsets count from, as its signed
+///         distance from the table's start (a metadata reference,
+///         DescriptorLayout: no loader's write)
 ///     +20 checkpoint count  +24 the span: code bytes from the base the
 ///                               table covers (one past its last return address)
 ///     +28 the stream's offset             +32 the bitmap pool's offset
@@ -79,11 +81,12 @@ namespace Corsac.Lang.Ir;
 /// other target writes VERSION 1, which says its own shape in its header:
 ///
 ///   header, 56 bytes:
-///     +0  'CSM1'            +4  1 (the version)
+///     +0  'CSM2'            +4  1 (the version)
 ///     +8  function count    +12 call-site count
-///     +16 the BASE as the signed 32-bit distance from this word to it
-///         (PC32), +20 zero: an image loaded anywhere describes itself
-///         without the loader, and the table is read-only in a shared object
+///     +16 the BASE as its signed distance from the table's start (a
+///         metadata reference, as version 0's), +20 zero: an image loaded
+///         anywhere describes itself without the loader, and the table is
+///         read-only in a shared object
 ///     +24 checkpoint count  +28 the span
 ///     +32 the stream's offset             +36 the bitmap pool's offset
 ///     +40 the word's bytes (4 or 8)       +41 R, how many registers a map names

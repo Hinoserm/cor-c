@@ -459,6 +459,18 @@ public sealed class PreinitMachine : Preinit.IMachine
                 case (Opcode.Sub, Ptr p, Num n): return p with { Offset = p.Offset - n.Bits };
                 case (Opcode.Add, Code c, Num n): return c with { Offset = c.Offset + n.Bits };
                 case (Opcode.Sub, Ptr p, Ptr q) when ReferenceEquals(p.Region, q.Region): return new Num(p.Offset - q.Offset);
+                // TWO REGIONS' ADDRESSES TAKEN APART: the distance of a layout
+                // that puts one region wholly after the other, 16 bytes
+                // between, in the order Compare gives them (by when each was
+                // made) -- one a real run could see, and never an overlap.
+                // What asks is a move telling an overlap (Lowering.MoveBytes:
+                // `into - from` below the count), as a span over memory no
+                // object holds -- a "text"u8 literal's bytes -- copies into a
+                // new array (ReadOnlySpan.ToArray).
+                case (Opcode.Sub, Ptr p, Ptr q):
+                    return new Num(p.Region.Serial > q.Region.Serial
+                        ? q.Region.Bytes.Length - q.Offset + 16 + p.Offset
+                        : -(p.Region.Bytes.Length - p.Offset + 16 + q.Offset));
                 // An alignment test or a rounding, within what the region's start is aligned to.
                 case (Opcode.And, Ptr p, Num n) when n.Bits >= 0 && n.Bits < Aligned(p): return new Num(p.Offset & n.Bits);
                 case (Opcode.And, Ptr p, Num n) when n.Bits < 0 && ~n.Bits < Aligned(p): return p with { Offset = p.Offset & n.Bits };

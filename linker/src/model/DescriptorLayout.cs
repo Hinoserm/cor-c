@@ -32,8 +32,9 @@ namespace Corsac.Lang.Ir;
 /// bits (Pending): the link writes S + A + distance - P.
 ///
 /// Read by the compiler (lowering, the optimizers), the linker (the packer,
-/// the link-time analyses) and, through constants of its own checked equal to
-/// these, the runtime. Design: ~/projects/corc-relative-references-design.md.
+/// the link-time analyses) and, through constants of its own (gc.cor's Meta)
+/// checked equal to these where the runtime is compiled
+/// (Lowering.CheckMetaLayout), the runtime. Design: ~/projects/corc-relative-references-design.md.
 /// </summary>
 public static class DescriptorLayout
 {

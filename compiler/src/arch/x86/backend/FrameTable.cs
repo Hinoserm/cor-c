@@ -27,7 +27,7 @@ namespace Corsac.Lang.X86;
 /// Nothing can binary-search it, and nothing needs to: the only reader is a
 /// fault, and a fault can afford a walk.
 ///
-/// The layout ('CFR5') is FrameTableFormat's, in the linker's object model,
+/// The layout ('CFR7') is FrameTableFormat's, in the linker's object model,
 /// which the link shares when it rewrites the table; the strings follow the
 /// line programs, each ending in a zero byte.
 /// </summary>

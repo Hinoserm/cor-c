@@ -404,17 +404,6 @@ public static class Platform
         return at;
     }
 
-    /// Fresh, zeroed, page-aligned memory of `bytes`, or 0 when there is
-    /// none: the region's given back (Unmap) first, then the kernel's once
-    /// it has installed MapHook, and the bump region's until then -- every
-    /// piece of the region whole pages (RegionPage). Given back whole.
-    ///
-    /// EACH CALLS THE HOOK ITSELF (Map, MapPieces), never one through the
-    /// other: the kernel names who asked for a range by counting frames up
-    /// from its hook, and a frame between them would name this one. NOT
-    /// INLINED, nor is MapPieces: the kernel's record of a range names two
-    /// callers counted in frames up from its hook -- the return into this,
-    /// and the return into whoever asked.
     /// MEMORY A RELATIVE REFERENCE FROM THE IMAGE'S CODE REACHES (Meta): within
     /// 2 GiB of it, as the revoked descriptor's slots must reach the runtime's
     /// Revoked (Gc.RevokedVtable). The kernel's hook allocates in its module
@@ -429,6 +418,17 @@ public static class Platform
         return Map(bytes);
     }
 
+    /// Fresh, zeroed, page-aligned memory of `bytes`, or 0 when there is
+    /// none: the region's given back (Unmap) first, then the kernel's once
+    /// it has installed MapHook, and the bump region's until then -- every
+    /// piece of the region whole pages (RegionPage). Given back whole.
+    ///
+    /// EACH CALLS THE HOOK ITSELF (Map, MapPieces), never one through the
+    /// other: the kernel names who asked for a range by counting frames up
+    /// from its hook, and a frame between them would name this one. NOT
+    /// INLINED, nor is MapPieces: the kernel's record of a range names two
+    /// callers counted in frames up from its hook -- the return into this,
+    /// and the return into whoever asked.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static nuint Map(nuint bytes)
     {
