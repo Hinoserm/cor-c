@@ -1063,26 +1063,47 @@ public static class RegionEscapeTests
 
     /// <summary>
     /// ONLY THE TYPES AN IMAGE MAKES (VirtualTargets.Made), over objects
-    /// laid out as Lowering lays them (word 4, twelve words before the
-    /// method table at 48): Base, and Made, Never and Static deriving from
-    /// it, each overriding slot 0 with a Run of its own. Main's code stamps
-    /// a Made (a relocation to it at 48); a static object in data is a
-    /// Static, stamped in data; nothing names Never but its own self word
-    /// and its display, and nothing names Base but the displays and its
-    /// self word. A call on a Base runs Made's Run and Static's, and neither
+    /// laid out as Lowering lays them (DescriptorLayout: an 80-byte head,
+    /// its inline display, then the method table): Base, and Made, Never
+    /// and Static deriving from it, each overriding slot 0 with a Run of its
+    /// own. Main's code stamps a Made (a relocation to it at 80); a static
+    /// object in data is a Static, stamped in data; nothing names Never but
+    /// its own display, and nothing names Base but the displays. A call on a Base runs Made's Run and Static's, and neither
     /// Base's nor Never's: no object of theirs exists. Without the set, all
     /// four. And a unit whose IR still makes a Never -- a function naming
     /// it, which a late pass took out of the object -- makes it again.
     /// </summary>
     private static void MadeTypes()
     {
-        const int w = 4, table = 48;
+        const int w = DescriptorLayout.WordBytes, table = DescriptorLayout.HeadBytes;
+        // A 32-bit word, little-endian.
+        void Put(Section into, int at, uint value) { for (int b = 0; b < 4; b++) into.Bytes[at + b] = (byte)(value >> (8 * b)); }
+        // A METADATA REFERENCE as the compiler writes one (DescriptorLayout):
+        // its pending word (its distance past its anchor, its field's kind)
+        // and a MetaRef relocation.
+        void MetaRef(Section into, int at, int anchor, string target, DescriptorLayout.FieldKind kind)
+        {
+            Put(into, at, (uint)DescriptorLayout.Pending(at - anchor, kind));
+            into.Relocs.Add(new Relocation(at, target, 0, RelocKind.MetaRef));
+        }
+        // A descriptor (DescriptorLayout): its head -- the inline display, the
+        // mark -- then its slots, each a code field from the anchor.
+        void Descriptor(Section data, ObjectFile o, string type, string[] chain, string[] slots)
+        {
+            int at = data.Bytes.Count, anchor = at + table;
+            data.Bytes.AddRange(new byte[table + Math.Max(1, slots.Length) * w]);
+            Put(data, at + DescriptorLayout.HeaderWordOffset(DescriptorLayout.Mark), DescriptorLayout.MarkValue);
+            for (int i = 0; i < chain.Length; i++) MetaRef(data, at + DescriptorLayout.DisplayEntryOffset(i), anchor, chain[i], DescriptorLayout.FieldKind.Identity);
+            for (int k = 0; k < slots.Length; k++) MetaRef(data, anchor + k * w, anchor, slots[k], DescriptorLayout.FieldKind.Code);
+            o.Symbols.Add(new Symbol { Name = "t_" + type, Section = data, Offset = at, Size = table + Math.Max(1, slots.Length) * w });
+        }
         List<(string Name, ObjectFile Object)> Image(bool archived)
         {
             ObjectFile o = new();
             Section text = new(".text", SectionKind.Code);
+            Section meta = new(DescriptorLayout.TypesSection, SectionKind.ReadOnlyData) { Align = 8 };
             Section data = new(".data.rel.ro", SectionKind.ReadOnlyData);
-            o.Sections.Add(text); o.Sections.Add(data);
+            o.Sections.Add(text); o.Sections.Add(meta); o.Sections.Add(data);
             string[] types = { "Base", "Made", "Never", "Static" };
             foreach (string type in types)
             {
@@ -1097,15 +1118,7 @@ public static class RegionEscapeTests
             {
                 // Its display: Base, then itself.
                 string[] chain = type == "Base" ? new[] { "t_Base" } : new[] { "t_Base", "t_" + type };
-                int displayAt = data.Bytes.Count;
-                for (int i = 0; i < chain.Length; i++) { data.Relocs.Add(new Relocation(displayAt + i * w, chain[i], 0, RelocKind.Abs32)); data.Bytes.AddRange(new byte[w]); }
-                o.Symbols.Add(new Symbol { Name = "d_" + type, Section = data, Offset = displayAt, Size = chain.Length * w, Global = false });
-                int at = data.Bytes.Count;
-                data.Bytes.AddRange(new byte[table + w]);
-                data.Relocs.Add(new Relocation(at + 3 * w, "d_" + type, 0, RelocKind.Abs32));
-                data.Relocs.Add(new Relocation(at + 5 * w, "t_" + type, 0, RelocKind.Abs32));
-                data.Relocs.Add(new Relocation(at + table, "m_" + type + "_Run", 0, RelocKind.Abs32));
-                o.Symbols.Add(new Symbol { Name = "t_" + type, Section = data, Offset = at, Size = table + w });
+                Descriptor(meta, o, type, chain, new[] { "m_" + type + "_Run" });
             }
             // A static Static laid down whole: its stamp a data relocation.
             int stat = data.Bytes.Count;
@@ -1120,7 +1133,7 @@ public static class RegionEscapeTests
 
         var inputs = Image(archived: false);
         VirtualTargets.Made made = VirtualTargets.MadeIn(inputs, new Dictionary<ObjectFile, IrArchive>(), null);
-        Check(made.Descriptors.SetEquals(new[] { "t_Made", "t_Static" }), "made: what code and data stamp, not what a self word or a display names: " + string.Join(",", made.Descriptors));
+        Check(made.Descriptors.SetEquals(new[] { "t_Made", "t_Static" }), "made: what code and data stamp, not what a display names: " + string.Join(",", made.Descriptors));
         string[] all = VirtualTargets.Resolve(inputs, new[] { call })[call];
         Check(all.SequenceEqual(new[] { "m_Base_Run", "m_Made_Run", "m_Never_Run", "m_Static_Run" }), "every type's override without the set: " + string.Join(",", all));
         string[] runs = VirtualTargets.Resolve(inputs, new[] { call }, made)[call];

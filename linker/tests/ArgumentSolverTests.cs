@@ -199,31 +199,43 @@ public static class ArgumentSolverTests
     private static void Holders()
     {
         void Check(bool value, string message) { if (!value) throw new Exception(message); }
-        const int w = 4, table = 48;
+        const int w = DescriptorLayout.WordBytes, table = DescriptorLayout.HeadBytes;
         ObjectFile o = new();
         Section text = new(".text", SectionKind.Code);
-        Section data = new(".data.rel.ro", SectionKind.ReadOnlyData);
+        Section data = new(DescriptorLayout.TypesSection, SectionKind.ReadOnlyData) { Align = 8 };
         o.Sections.Add(text); o.Sections.Add(data);
+        // A 32-bit word, little-endian.
+        void Put(Section into, int at, uint value) { for (int b = 0; b < 4; b++) into.Bytes[at + b] = (byte)(value >> (8 * b)); }
+        // A METADATA REFERENCE as the compiler writes one (DescriptorLayout):
+        // its pending word (its distance past its anchor, its field's kind)
+        // and a MetaRef relocation.
+        void MetaRef(Section into, int at, int anchor, string target, DescriptorLayout.FieldKind kind)
+        {
+            Put(into, at, (uint)DescriptorLayout.Pending(at - anchor, kind));
+            into.Relocs.Add(new Relocation(at, target, 0, RelocKind.MetaRef));
+        }
+        // A descriptor (DescriptorLayout): its head -- the inline display, the
+        // mark -- then its slots, each a code field from the anchor.
+        void Descriptor(Section data, ObjectFile o, string type, string[] chain, string[] slots)
+        {
+            int at = data.Bytes.Count, anchor = at + table;
+            data.Bytes.AddRange(new byte[table + Math.Max(1, slots.Length) * w]);
+            Put(data, at + DescriptorLayout.HeaderWordOffset(DescriptorLayout.Mark), DescriptorLayout.MarkValue);
+            for (int i = 0; i < chain.Length; i++) MetaRef(data, at + DescriptorLayout.DisplayEntryOffset(i), anchor, chain[i], DescriptorLayout.FieldKind.Identity);
+            for (int k = 0; k < slots.Length; k++) MetaRef(data, anchor + k * w, anchor, slots[k], DescriptorLayout.FieldKind.Code);
+            o.Symbols.Add(new Symbol { Name = "t_" + type, Section = data, Offset = at, Size = table + Math.Max(1, slots.Length) * w });
+        }
         foreach (string function in new[] { "m_Drv_Own", "m_Own_Run" })
         {
             text.Bytes.Add(0xc3);
             o.Symbols.Add(new Symbol { Name = function, Section = text, Offset = text.Bytes.Count - 1, Size = 1, IsFunction = true });
         }
-        void Descriptor(string type, string[] chain, string[] slots)
-        {
-            int displayAt = data.Bytes.Count;
-            for (int i = 0; i < chain.Length; i++) { data.Relocs.Add(new Relocation(displayAt + i * w, chain[i], 0, RelocKind.Abs32)); data.Bytes.AddRange(new byte[w]); }
-            o.Symbols.Add(new Symbol { Name = "d_" + type, Section = data, Offset = displayAt, Size = chain.Length * w, Global = false });
-            int at = data.Bytes.Count;
-            data.Bytes.AddRange(new byte[table + slots.Length * w]);
-            data.Relocs.Add(new Relocation(at + 3 * w, "d_" + type, 0, RelocKind.Abs32));
-            data.Relocs.Add(new Relocation(at + 5 * w, "t_" + type, 0, RelocKind.Abs32));
-            for (int k = 0; k < slots.Length; k++) data.Relocs.Add(new Relocation(at + table + k * w, slots[k], 0, RelocKind.Abs32));
-            o.Symbols.Add(new Symbol { Name = "t_" + type, Section = data, Offset = at, Size = table + slots.Length * w });
-        }
         // Drv : Kern (the kernel's), inheriting Kern's Run at slot 0 and adding Own at 4; Own, the module's alone.
-        Descriptor("Drv", new[] { "t_Kern", "t_Drv" }, new[] { "m_Kern_Run", "m_Drv_Own" });
-        Descriptor("Own", new[] { "t_Own" }, new[] { "m_Own_Run" });
+        Descriptor(data, o, "Drv", new[] { "t_Kern", "t_Drv" }, new[] { "m_Kern_Run", "m_Drv_Own" });
+        Descriptor(data, o, "Own", new[] { "t_Own" }, new[] { "m_Own_Run" });
+        // The objects in a section of their own: object words are absolute.
+        data = new Section(".data.rel.ro", SectionKind.ReadOnlyData);
+        o.Sections.Add(data);
         // An object of each, laid down whole: its stamp where its table begins,
         // which is where every slot is counted from (VirtualTargets' bases).
         foreach (string made in new[] { "t_Drv", "t_Own" })
