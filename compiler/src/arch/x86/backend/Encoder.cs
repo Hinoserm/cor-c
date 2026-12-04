@@ -84,7 +84,7 @@ internal sealed partial class Encoder
     public void ReleaseFunction()
     {
         _m = null!;
-        _long.Clear(); Tables.Clear(); CallSites.Clear(); Lines.Clear(); _pending.Clear();
+        _long.Clear(); Tables.Clear(); _relativeTables.Clear(); CallSites.Clear(); Lines.Clear(); _pending.Clear();
         _short.Clear(); _loopHeads.Clear(); _ripLabels.Clear(); _ripRelocs.Clear();
     }
 
@@ -217,6 +217,7 @@ internal sealed partial class Encoder
     {
         bool grew = false;
         Tables.Clear();
+        _relativeTables.Clear();   // each pass encodes every table again
         CallSites.Clear();
         Lines.Clear();
         _short.Clear();
