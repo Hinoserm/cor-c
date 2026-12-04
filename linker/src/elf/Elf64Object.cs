@@ -42,6 +42,8 @@ internal static class Elf64Object
         RelocKind.Abs32 => R32,
         RelocKind.GotPcRel => RexGotPcRelX,
         RelocKind.Abs32S => R32S,
+        // R_X86_64_PC32 in a metadata section (DescriptorLayout).
+        RelocKind.MetaRef => Pc32,
         _ => throw new ElfFormatException($"{kind} has no x86-64 relocation in a static object"),
     };
 
@@ -501,6 +503,9 @@ internal static class Elf64Object
                 int width = kind == RelocKind.Abs64 ? 8 : 4;
                 if (offset + (ulong)width > (ulong)target.Size)
                     throw new ElfFormatException($"relocation at 0x{offset:x} is outside '{target.Name}' ({target.Size} bytes)");
+                // A PC-relative word in a metadata section is a metadata
+                // reference, its addend's low bits its field's kind (DescriptorLayout).
+                if (kind == RelocKind.Rel32 && DescriptorLayout.IsMetadataSection(target.Name)) kind = RelocKind.MetaRef;
                 target.Relocs.Add(Relocation.Read(offset, symbol, addend, kind, target.Name));
             }
         }

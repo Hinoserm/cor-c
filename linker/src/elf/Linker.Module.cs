@@ -71,9 +71,9 @@ public static partial class Linker
             Section? contract = obj.Sections.FirstOrDefault(section => section.Name == TargetContract.SectionName);
             if (contract is null || kernel.Abi is null) continue;
             byte[] mine = contract.Content(), theirs = kernel.Abi;
-            if (mine.Length != TargetContract.Size || theirs.Length != TargetContract.Size || !theirs.AsSpan(0, 4).SequenceEqual("CABI"u8)
-                || BinaryPrimitives.ReadUInt32LittleEndian(theirs.AsSpan(4)) != 0)
+            if (mine.Length != TargetContract.Size || theirs.Length != TargetContract.Size || !theirs.AsSpan(0, 4).SequenceEqual("CABI"u8))
                 throw new ElfFormatException(name + ": unsupported native ABI contract");
+            if (TargetContract.VersionFault(theirs) is string old) throw new ElfFormatException(kernel.Name + "'s exports: " + old);
             if (!mine.AsSpan(8, 12).SequenceEqual(theirs.AsSpan(8, 12)))
                 errors.Add(name + ": not built for the kernel's machine (" + kernel.Name + ")");
             uint tls = BinaryPrimitives.ReadUInt32LittleEndian(mine.AsSpan(20)), kernelTls = BinaryPrimitives.ReadUInt32LittleEndian(theirs.AsSpan(20));
@@ -82,6 +82,11 @@ public static partial class Linker
             if (tls != TargetContract.NoTlsClaim && kernelTls != TargetContract.NoTlsClaim && TargetContract.MadeWithStoreSequences(mine) != TargetContract.MadeWithStoreSequences(theirs))
                 errors.Add(name + ": stores references " + (TargetContract.MadeWithStoreSequences(mine) ? "through" : "without") + " the store sequences, which "
                     + kernel.Name + " does " + (TargetContract.MadeWithStoreSequences(theirs) ? "through" : "without") + " (compile it as the kernel was: --store-sequences or not)");
+            // The kernel dispatches through a module's slots and the module
+            // through the kernel's: one encoding (DescriptorLayout.SlotBytes).
+            if (tls != TargetContract.NoTlsClaim && kernelTls != TargetContract.NoTlsClaim && TargetContract.MadeWithAbsoluteSlots(mine) != TargetContract.MadeWithAbsoluteSlots(theirs))
+                errors.Add(name + ": its vtable slots are " + (TargetContract.MadeWithAbsoluteSlots(mine) ? "absolute" : "relative") + ", and "
+                    + kernel.Name + "'s " + (TargetContract.MadeWithAbsoluteSlots(theirs) ? "absolute" : "relative") + " (compile it as the kernel was: --absolute-slots or not)");
         }
         if (errors.Count != 0) throw new LinkException(errors);
         if (kernel.Contract is { } target) X86CodeGenerationContract.ValidateTarget(inputs, target);

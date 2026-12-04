@@ -22,7 +22,7 @@ internal static class DuplicateCutter
 {
     const string CodeBase = "__corsac_code_base";
     const string FramesBase = "__corsac_frames_base";
-    const uint FrameMagic = FrameTableFormat.Local;     // 'CFR5'
+    const uint FrameMagic = FrameTableFormat.Local;     // 'CFR7'
     const string FrameSymbol = "__corsac_frames";
     const string StackMapStart = "__corsac_stackmaps";
     const string StackMapEnd = "__corsac_stackmaps_end";

@@ -135,6 +135,11 @@ public static class ElfWriter
         // keeps them in the section's bytes), never into the object's own
         // bytes and never into a copy of them.
         ChunkedList<(int Offset, uint Addend)>[] addends = new ChunkedList<(int, uint)>[obj.Sections.Count];
+        // A METADATA SECTION'S RELOCATIONS ARE RELA (DescriptorLayout): its
+        // words hold their distances past their anchors until the link, so
+        // the addend goes in the entry, as ELF32 allows, and the word is left
+        // as it is.
+        bool[] rela = new bool[obj.Sections.Count];
         ChunkedList<(uint Offset, uint Info)>[] rels = new ChunkedList<(uint, uint)>[obj.Sections.Count];
         for (int i = 0; i < obj.Sections.Count; i++)
         {
@@ -142,6 +147,7 @@ public static class ElfWriter
             int length = s.Size;
             addends[i] = new ChunkedList<(int, uint)>();
             rels[i] = new ChunkedList<(uint, uint)>();
+            rela[i] = DescriptorLayout.IsMetadataSection(s.Name);
             foreach (Relocation r in s.Relocs)
             {
                 if (s.Kind == SectionKind.Uninitialised)
@@ -191,7 +197,7 @@ public static class ElfWriter
             sectionName[i] = shstrtab.Add(obj.Sections[i].Name);
             if (rels[i].Count != 0)
             {
-                relName[i] = shstrtab.Add(".rel" + obj.Sections[i].Name);
+                relName[i] = shstrtab.Add((rela[i] ? ".rela" : ".rel") + obj.Sections[i].Name);
             }
         }
         uint gnuStackName = shstrtab.Add(Elf.GnuStackNote);
@@ -249,9 +255,12 @@ public static class ElfWriter
                         b.Share(array, length);
                     }
                 }
-                foreach ((int offset, uint addend) in addends[i])
+                if (!rela[i])
                 {
-                    b.PatchU32(checked((int)at + offset), addend);
+                    foreach ((int offset, uint addend) in addends[i])
+                    {
+                        b.PatchU32(checked((int)at + offset), addend);
+                    }
                 }
             }
             headers.Add(new SectionHeader(sectionName[i], type, flags, 0, at, (uint)s.Size, 0, 0, align, 0));
@@ -265,6 +274,18 @@ public static class ElfWriter
                 continue;
             }
             uint at = b.AlignTo(4);
+            if (rela[i])
+            {
+                int k = 0;
+                foreach ((uint offset, uint info) in rels[i])
+                {
+                    b.U32(offset);
+                    b.U32(info);
+                    b.U32(addends[i][k++].Addend);
+                }
+                headers.Add(new SectionHeader(relName[i], Elf.ShtRela, Elf.ShfInfoLink, 0, at, (uint)(rels[i].Count * Elf.RelaSize), (uint)symtabIndex, (uint)(i + 1), 4, Elf.RelaSize));
+                continue;
+            }
             foreach ((uint offset, uint info) in rels[i])
             {
                 b.U32(offset);

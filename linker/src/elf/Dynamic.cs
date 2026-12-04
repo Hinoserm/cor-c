@@ -522,6 +522,11 @@ public static partial class Linker
                         AddDynSymbol(dyn, r.Symbol, null);
                     }
                     string where = $"{input.Name} ({p.Section.Name}+0x{r.Offset:x})";
+                    if (r.Kind == RelocKind.MetaRef)
+                    {
+                        ScanMetaRef(dyn, p, r, d, where, errors);
+                        continue;
+                    }
                     if (dyn.LongMode)
                     {
                         ScanLongMode(dyn, p, r, d, where, errors);
@@ -578,6 +583,53 @@ public static partial class Linker
                     }
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// A METADATA REFERENCE (RelocKind.MetaRef), both targets. A name this
+    /// link defines is a constant distance, the loader's business never. One
+    /// it does not: an identity field reaches it through its GOT slot (the
+    /// reference then says so, bit 0), a code field through its PLT entry,
+    /// and a same-image field is the compiler's mistake. An image whose
+    /// binder writes its words where they lie (DirectCalls: a kernel
+    /// module, its kernel within the module window) has neither GOT nor PLT
+    /// for the kernel: the binder writes the distance, a PC-relative word
+    /// whose addend is the word's distance past its anchor, so every field
+    /// to the kernel is direct.
+    /// </summary>
+    private static void ScanMetaRef(Dyn dyn, Placed p, Relocation r, Definition? d, string where, List<string> errors)
+    {
+        if (d is not null) return;
+        int pending = p.Bytes.ReadInt32(r.Offset);
+        if ((pending & 3) == 3)
+        {
+            errors.Add($"a metadata word of no field kind at {where}");
+            return;
+        }
+        if (dyn.DirectCalls)
+        {
+            // RELA: the entry's addend is the target's offset plus the word's
+            // distance; REL keeps the same sum in the word (DynamicValue).
+            NeedDynReloc(dyn, p, r, RelocKind.Rel32, where, r.Addend + DescriptorLayout.DistanceOf(pending));
+            return;
+        }
+        if (r.Addend != 0)
+        {
+            errors.Add($"'{r.Symbol}'+{r.Addend} is named from {where}: an imported name is reached through its slot or stub, which holds the name alone");
+            return;
+        }
+        switch (DescriptorLayout.KindOf(pending))
+        {
+            case DescriptorLayout.FieldKind.Identity:
+                NeedGot(dyn, r.Symbol, null);
+                break;
+            case DescriptorLayout.FieldKind.Code:
+                NeedPlt(dyn, r.Symbol);
+                break;
+            default:
+                errors.Add($"'{r.Symbol}' is named from {where}, a metadata field whose target is always its own image's, and this link does not define it");
+                break;
         }
     }
 
@@ -846,7 +898,7 @@ public static partial class Linker
     /// </summary>
     private static bool NeedsLoaderWrite(Dyn dyn, RelocKind kind, bool defined)
         => kind == (dyn.LongMode ? RelocKind.Abs64 : RelocKind.Abs32) ? !defined || dyn.Shared
-         : kind is RelocKind.Rel32 or RelocKind.Plt32 && !defined && dyn.DirectCalls;
+         : kind is RelocKind.Rel32 or RelocKind.Plt32 or RelocKind.MetaRef && !defined && dyn.DirectCalls;
 
     private static void NeedDynReloc(Dyn dyn, Placed p, Relocation r, RelocKind kind, string where, long addend = 0)
     {
@@ -1047,6 +1099,32 @@ public static partial class Linker
                 }
                 value = (long)PltAddress(dyn, r.Symbol) + r.Addend - place;
                 return true;
+            case RelocKind.MetaRef:
+            {
+                // The target's (or its slot's, or its stub's) address less
+                // the word's anchor (Linker.MetaValue).
+                int pending = p.Bytes.ReadInt32(r.Offset);
+                if (d is null && dyn.DirectCalls)
+                {
+                    // The binder adds the kernel's name less the place: REL
+                    // keeps the target's offset and the word's distance in
+                    // the word, RELA in the entry (ScanMetaRef).
+                    value = dyn.LongMode ? 0 : r.Addend + DescriptorLayout.DistanceOf(pending);
+                    return true;
+                }
+                long target;
+                if (d is not null) target = (long)d.Value.Address + r.Addend;
+                else if ((pending & 3) == (int)DescriptorLayout.FieldKind.Identity) target = (long)GotAddress(dyn, r.Symbol) + 1;
+                else if ((pending & 3) == (int)DescriptorLayout.FieldKind.Code) target = (long)PltAddress(dyn, r.Symbol);
+                else
+                {
+                    errors.Add($"undefined symbol '{r.Symbol}' referenced from {where}");
+                    return false;
+                }
+                if (!MetaValue(p, r, target, place, dyn.LongMode, where, errors, out int meant)) return false;
+                value = meant;
+                return true;
+            }
             case RelocKind.Got32:
                 // The slot's offset from the GOT base: what GOT-relative code adds.
                 value = (ReservedGotWords + dyn.GotSlot[r.Symbol]) * dyn.Word + r.Addend;

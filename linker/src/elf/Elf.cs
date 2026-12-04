@@ -26,6 +26,8 @@ internal static class Elf
     public const int SectionHeaderSize = 40;
     public const int SymbolSize = 16;
     public const int RelSize = 8;
+    /// <summary>An ELF32 RELA entry: a metadata section's (DescriptorLayout), whose words hold their distances.</summary>
+    public const int RelaSize = 12;
 
     public static ReadOnlySpan<byte> Magic => "ELF"u8;
 
@@ -295,6 +297,8 @@ internal static class Elf
             case RelocKind.Abs32:
                 return 1;
             case RelocKind.Rel32:
+            // A metadata reference is R_386_PC32 in a metadata section (DescriptorLayout).
+            case RelocKind.MetaRef:
                 return 2;
             case RelocKind.Got32:
                 return 3;

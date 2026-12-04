@@ -8,10 +8,11 @@ namespace Corsac.Lang.Lto;
 /// (FrameTable in the compiler) carries the names and files of its functions,
 /// and every unit compiled on its own carries the generic bodies it uses: the
 /// compiler's 376 tables spelled 4.6 MB of names, of which 2.2 MB were
-/// different. At the link each table becomes 'CFR6', whose word at +12 is not
-/// the offset of its own strings but the address of the image's pool
-/// (__corsac_frame_pool), relocated, and whose names and files are names in
-/// it; the strings leave the table, and the section closes up behind it.
+/// different. At the link each table becomes 'CFR8', whose word at +12 is not
+/// the offset of its own strings but the image's pool's (__corsac_frame_pool)
+/// distance from the table's start, a metadata reference (DescriptorLayout),
+/// and whose names and files are names in it; the strings leave the table,
+/// and the section closes up behind it.
 ///
 /// AND EVERY LINE PROGRAM MORE THAN ONE FUNCTION CARRIES, once: the same
 /// generic body compiled into forty units has forty copies of one program,
@@ -31,9 +32,9 @@ public static class FramePool
 
     /// <summary>
     /// Pools the tables of <paramref name="inputs"/>. <paramref name="longMode"/>
-    /// is the image's, as the link read it before the target notes went:
-    /// they are gone by now, and a long-mode table's +12 is the distance to
-    /// the pool (Runtime.TableAddress), not its address.
+    /// is the image's, as the link read it before the target notes went. A
+    /// table's +12 is the pool's distance from the table's start on both
+    /// targets (Runtime.TableAddress), as its +8 is the base's.
     /// </summary>
     public static void Run(List<(string Name, ObjectFile Object)> inputs, bool longMode)
     {
@@ -87,7 +88,11 @@ public static class FramePool
             if (made.Length > size) continue;
             for (int i = 0; i < 4; i++) made[FrameTableFormat.BaseOffset + i] = b[at + FrameTableFormat.BaseOffset + i];
             for (int i = 0; i < size; i++) b[at + i] = i < made.Length ? made[i] : (byte)0;
-            section.Relocs.Add(new Relocation(at + FrameTableFormat.PoolOffset, PoolSymbol, 0, longMode ? RelocKind.Rel32 : RelocKind.Abs32));
+            // The pool's distance from the table's start, pending until the
+            // link (DescriptorLayout), as the base's at +8 is.
+            int pending = DescriptorLayout.Pending(FrameTableFormat.PoolOffset, DescriptorLayout.FieldKind.Same);
+            for (int i = 0; i < 4; i++) b[at + FrameTableFormat.PoolOffset + i] = (byte)(pending >> (8 * i));
+            section.Relocs.Add(new Relocation(at + FrameTableFormat.PoolOffset, PoolSymbol, 0, RelocKind.MetaRef));
             // The table's symbols shrink to it; what follows moves down by
             // whole alignment units, the rest of the old bytes left as zeros.
             int spare = (size - made.Length) / section.Align * section.Align;

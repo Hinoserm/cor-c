@@ -13,12 +13,14 @@ namespace Corsac.Lang.Ir;
 /// field is a delta from the entry before it and nothing is indexed.
 ///
 ///   header, 24 bytes:
-///     +0  'CFR5' (names in the table) or 'CFR6' (names in the pool)
+///     +0  'CFR7' (names in the table) or 'CFR8' (names in the pool)
 ///     +4  entry count
-///     +8  the BASE, relocated: the first function's address
-///     +12 'CFR5': the strings' offset; 'CFR6': the pool's address, relocated
+///     +8  the BASE: the first function's distance from the table's start,
+///         a metadata reference (DescriptorLayout), on both targets
+///     +12 'CFR7': the strings' offset; 'CFR8': the pool's distance from the
+///         table's start, a metadata reference
 ///     +16 the table's own line programs' offset
-///     +20 the shared line programs' offset: 'CFR5' from the table, 'CFR6'
+///     +20 the shared line programs' offset: 'CFR7' from the table, 'CFR8'
 ///         from the pool
 ///   entries, in address order, each a LEAD BYTE and then its fields:
 ///     lead  bits 0-2  start - the end of the entry before (start + size),
@@ -37,9 +39,9 @@ namespace Corsac.Lang.Ir;
 ///             before any); own programs follow one another in entry order
 ///             from +16, so where one starts is the sum of the lengths before
 ///     shared: uleb where it starts among the shared programs
-///   own line programs, then (in 'CFR5') the shared ones, then ('CFR5' only)
+///   own line programs, then (in 'CFR7') the shared ones, then ('CFR7' only)
 ///   the strings, each ending in a zero byte; a name or file is the offset of
-///   one. In 'CFR6' it is the offset of a name in the pool.
+///   one. In 'CFR8' it is the offset of a name in the pool.
 ///
 /// A LINE PROGRAM is the (code offset, line) pairs of one function, a pair
 /// for each place the line changes, the line of a byte being that of the
@@ -75,7 +77,7 @@ namespace Corsac.Lang.Ir;
 ///       token i + 1 starts
 ///   the tokens' bytes, then the names: uleb token count, then each token's
 ///   index as a uleb; then the image's shared line programs, where every
-///   'CFR6' table's +20 says
+///   'CFR8' table's +20 says
 ///
 /// NAMES ARE SPELLED IN TOKENS because they repeat in pieces, not whole:
 /// `Dictionary$KeyCollection$Corsac$Lang$Opt$...` and a hundred generic
@@ -85,8 +87,13 @@ namespace Corsac.Lang.Ir;
 /// </summary>
 public static class FrameTableFormat
 {
-    public const uint Local = 0x35524643;           // 'CFR5'
-    public const uint Pooled = 0x36524643;          // 'CFR6'
+    // The tables before these held the base and the pool as addresses on i386 and as
+    // distances from the field in long mode; 'CFR7'/'CFR8' hold distances
+    // from the table's start on both (the table lies in .rodata.corsac.meta.frames).
+    public const uint Local = 0x37524643;           // 'CFR7'
+    public const uint Pooled = 0x38524643;          // 'CFR8'
+    /// <summary>The frame table's section: a metadata section (DescriptorLayout).</summary>
+    public const string SectionName = DescriptorLayout.SectionPrefix + ".frames";
     public const uint PoolMagic = 0x32504643;       // 'CFP2'
     public const int HeaderBytes = 24;
     public const int BaseOffset = 8;
@@ -239,9 +246,9 @@ public static class FrameTableFormat
 
     /// <summary>
     /// A table's bytes, its base (and a pool's address) zero for the caller to
-    /// relocate. A 'CFR5' table (<paramref name="strings"/> given) shares its
+    /// relocate. A 'CFR7' table (<paramref name="strings"/> given) shares its
     /// programs among its own entries and carries the shared ones itself; a
-    /// 'CFR6' one refers to <paramref name="shared"/>, sealed, whose bytes lie
+    /// 'CFR8' one refers to <paramref name="shared"/>, sealed, whose bytes lie
     /// <paramref name="sharedAt"/> into the pool.
     /// </summary>
     public static byte[] Build(uint magic, IReadOnlyList<Entry> entries, IReadOnlyList<byte>? strings, LinePrograms? shared = null, int sharedAt = 0)
@@ -315,7 +322,7 @@ public static class FrameTableFormat
     }
 
     /// <summary>
-    /// The entries of the 'CFR5' table at <paramref name="at"/>, their line
+    /// The entries of the 'CFR7' table at <paramref name="at"/>, their line
     /// programs decoded; null when it is not such a table or does not read
     /// to its strings.
     /// </summary>

@@ -60,4 +60,19 @@ public enum RelocKind : byte
     /// (0xFFFFFFFF80000000 and up) from code that is not RIP-relative.
     /// </summary>
     Abs32S,
+
+    /// <summary>
+    /// A METADATA REFERENCE (DescriptorLayout): the 32-bit word gets its
+    /// target's distance from the ANCHOR of the record holding it. Until the
+    /// link the word is PENDING -- its own distance past its anchor, with its
+    /// field's kind in the low two bits (DescriptorLayout.Pending) -- and the
+    /// addend means what an addend always does; the link writes Symbol plus
+    /// Addend plus that distance minus the word's address. An identity field
+    /// naming another image's record gets its loader slot's distance plus 1, a
+    /// code field naming another image's function its own stub's. In an
+    /// object, R_386_PC32 / R_X86_64_PC32 in a metadata section
+    /// (DescriptorLayout.IsMetadataSection), RELA on both targets, where the
+    /// readers make it this and the writers write it so; nowhere else.
+    /// </summary>
+    MetaRef,
 }

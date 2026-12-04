@@ -23,20 +23,27 @@ namespace Corsac.Lang.Lto;
 /// and packed, those would be its neighbours' too, other in every unit. Once
 /// the copies are chosen nothing is compared any more.
 ///
-/// A DESCRIPTOR is a symbol whose SelfWord is a relocation to itself, whole
-/// words, longer than its header, with no other symbol inside it but one at
-/// its start no longer than it (an alias). Each section's are taken out --
-/// a cut rounded down to the section's alignment, so what follows keeps
-/// its own, the few bytes left over dead and their relocations dropped --
-/// and laid packed at the section's end, the first place that fits among
-/// the last Window words, the densest first; the same input lays the same
-/// bytes. Not a section any relocation names by the section's own name: an
-/// offset into it would no longer say what it said.
+/// A DESCRIPTOR is a symbol in the descriptors' section
+/// (DescriptorLayout.TypesSection) whose word 5 of its header holds the MARK,
+/// in whole 4-byte words (DescriptorLayout.WordBytes, both targets), at
+/// least DescriptorLayout.LeastBytes long, with no other symbol inside it but
+/// one at its start no longer than it (an alias). Its DENSE words are its
+/// header's twelve, and every other word -- display entry or slot -- that is
+/// relocated or not zero; the rest are holes: display entries past its depth
+/// and slots no code reads. Each section's are taken out -- a cut rounded
+/// down to the section's alignment, so what follows keeps its own, the few
+/// bytes left over dead and their relocations dropped -- and laid packed at
+/// the section's end, each start 8-aligned (so an anchor is, and an absolute
+/// slot), the first place that fits among the last Window words, the densest
+/// first; the same input lays the same bytes. A metadata reference's word
+/// holds its distance past its anchor until the link (DescriptorLayout), so
+/// a descriptor moved whole keeps it. Not a section any relocation names by
+/// the section's own name: an offset into it would no longer say what it said.
 /// </summary>
 public static class DescriptorPacker
 {
-    public const int HeaderWords = 12, SelfWord = 5;
     private const int Window = 4096;
+    private const int Unit = DescriptorLayout.WordBytes;
 
     public static void Run(IEnumerable<ObjectFile> objects)
     {
@@ -56,7 +63,6 @@ public static class DescriptorPacker
 
     private static void Pack(ObjectFile obj)
     {
-        int w = TargetContract.IsLongMode(obj) ? 8 : 4;
         HashSet<string> sectionNames = new(obj.Sections.Select(s => s.Name), StringComparer.Ordinal);
         HashSet<string> named = new(StringComparer.Ordinal);
         foreach (Section s in obj.Sections)
@@ -64,26 +70,29 @@ public static class DescriptorPacker
                 if (sectionNames.Contains(r.Symbol)) named.Add(r.Symbol);
         foreach (Section s in obj.Sections)
         {
-            if (s.Kind is not (SectionKind.ReadOnlyData or SectionKind.Data) || named.Contains(s.Name) || s.HandedOver is not null) continue;
-            if (!obj.Symbols.Any(x => x.Section == s && x.Size > HeaderWords * w)) continue;
+            if (s.Name != DescriptorLayout.TypesSection || named.Contains(s.Name) || s.HandedOver is not null) continue;
+            if (!obj.Symbols.Any(x => x.Section == s && x.Size >= DescriptorLayout.LeastBytes)) continue;
             s.Load();
-            PackSection(obj, s, w);
+            PackSection(obj, s);
         }
     }
 
-    private static void PackSection(ObjectFile obj, Section s, int w)
+    private static void PackSection(ObjectFile obj, Section s)
     {
         List<Symbol> here = obj.Symbols.Where(x => x.Section == s).OrderBy(x => x.Offset).ThenByDescending(x => x.Size).ToList();
         Relocation[] relocs = s.Relocs.ToArray();
         Array.Sort(relocs, (a, b) => a.Offset.CompareTo(b.Offset));
         int[] offsets = relocs.Select(r => r.Offset).ToArray();
+        int markAt = DescriptorLayout.HeaderWordOffset(DescriptorLayout.Mark);
+        int headerFrom = DescriptorLayout.HeaderStart / Unit, headerTo = DescriptorLayout.HeadBytes / Unit;
 
         List<Item> items = new();
         for (int i = 0; i < here.Count; i++)
         {
             Symbol d = here[i];
             long start = d.Offset, end = d.Offset + d.Size;
-            if (d.Size <= HeaderWords * w || d.Size % w != 0 || start % w != 0 || end > s.Length) continue;
+            if (d.Size < DescriptorLayout.LeastBytes || d.Size % Unit != 0 || start % 8 != 0 || end > s.Length) continue;
+            if (s.Bytes.ReadUInt32((int)start + markAt) != DescriptorLayout.MarkValue) continue;
             // Nothing else inside it but aliases at its start.
             List<Symbol> aliases = new();
             bool alone = true;
@@ -96,41 +105,45 @@ public static class DescriptorPacker
             if (!alone) continue;
             int from = LowerBound(offsets, (int)start), to = LowerBound(offsets, (int)end);
             List<Relocation> mine = new();
-            bool self = false, whole = true;
+            bool whole = true;
             for (int k = from; k < to; k++)
             {
                 Relocation r = relocs[k];
-                if ((r.Offset - start) % w != 0) { whole = false; break; }
-                if (r.Offset - start == SelfWord * w && r.Symbol == d.Name && r.Addend == 0) self = true;
+                if ((r.Offset - start) % Unit != 0) { whole = false; break; }
                 mine.Add(r);
             }
-            if (!self || !whole) continue;
+            if (!whole) continue;
             if (items.Count > 0 && items[^1].Symbol.Offset + items[^1].Symbol.Size > start) continue;
-            int words = (int)(d.Size / w);
-            uint[] values = new uint[words * (w / 4)];
-            for (int k = 0; k < values.Length; k++) values[k] = s.Bytes.ReadUInt32((int)start + k * 4);
-            HashSet<int> relocated = new(mine.Select(r => (int)((r.Offset - start) / w)));
+            int words = (int)(d.Size / Unit);
+            uint[] values = new uint[words];
+            for (int k = 0; k < values.Length; k++) values[k] = s.Bytes.ReadUInt32((int)start + k * Unit);
+            // Every unit a relocation covers: an absolute slot of a long-mode
+            // image (--absolute-slots) is two.
+            HashSet<int> relocated = new();
+            foreach (Relocation r in mine)
+            {
+                int first = (int)((r.Offset - start) / Unit);
+                relocated.Add(first);
+                if (r.Kind == RelocKind.Abs64) relocated.Add(first + 1);
+            }
             List<int> dense = new();
             for (int k = 0; k < words; k++)
-            {
-                bool nonzero = false;
-                for (int q = 0; q < w / 4; q++) nonzero |= values[k * (w / 4) + q] != 0;
-                if (k < HeaderWords || relocated.Contains(k) || nonzero) dense.Add(k);
-            }
+                if (k >= headerFrom && k < headerTo || relocated.Contains(k) || values[k] != 0) dense.Add(k);
             items.Add(new Item { Symbol = d, Aliases = aliases, Relocs = mine, Words = values, Dense = dense.ToArray(), Index = items.Count });
         }
         if (items.Count < 2) return;
 
-        // The block: densest first, each where its dense words meet none.
+        // The block: densest first, each where its dense words meet none, at
+        // an even unit, so every start stays 8-aligned.
         List<Item> order = items.OrderByDescending(x => x.Dense.Length).ThenBy(x => x.Index).ToList();
         List<bool> taken = new();
         List<uint> block = new();
-        int top = 0, per = w / 4;
+        int top = 0;
         foreach (Item it in order)
         {
-            int words = it.Words.Length / per;
-            int at = Math.Max(0, top - Window);
-            for (; at < top; at++)
+            int words = it.Words.Length;
+            int at = Math.Max(0, top - Window) & ~1;
+            for (; at < top; at += 2)
             {
                 bool fits = true;
                 foreach (int k in it.Dense)
@@ -138,16 +151,16 @@ public static class DescriptorPacker
                 if (fits) break;
             }
             while (taken.Count < at + words) taken.Add(false);
-            while (block.Count < (at + words) * per) block.Add(0);
+            while (block.Count < at + words) block.Add(0);
             foreach (int k in it.Dense)
             {
                 taken[at + k] = true;
-                for (int q = 0; q < per; q++) block[(at + k) * per + q] = it.Words[k * per + q];
+                block[at + k] = it.Words[k];
             }
             top = Math.Max(top, at + words);
             it.At = at;
         }
-        int packedBytes = top * w;
+        int packedBytes = top * Unit;
         long before = items.Sum(x => x.Symbol.Size);
         if (packedBytes >= before) return;
 
@@ -180,8 +193,8 @@ public static class DescriptorPacker
         obj.Symbols.RemoveAll(x => moving.Contains(x));
         DuplicateCutter.Splice(obj, s, cuts, new HashSet<Symbol>(ReferenceEqualityComparer.Instance));
 
-        // The block at the end, aligned as the widest of them.
-        int blockAlign = Math.Max(w, 8);
+        // The block at the end, 8-aligned.
+        const int blockAlign = 8;
         while (s.Bytes.Count % blockAlign != 0) s.Bytes.Add(0);
         s.Align = Math.Max(s.Align, blockAlign);
         int baseAt = s.Bytes.Count;
@@ -191,7 +204,7 @@ public static class DescriptorPacker
         }
         foreach (Item it in items)
         {
-            long now = baseAt + (long)it.At * w;
+            long now = baseAt + (long)it.At * Unit;
             long was = it.Symbol.Offset;
             foreach (Relocation r in it.Relocs) s.Relocs.Add(r with { Offset = (int)(now + (r.Offset - was)) });
             foreach (Symbol x in held.Where(x => ReferenceEquals(x, it.Symbol) || it.Aliases.Contains(x)))

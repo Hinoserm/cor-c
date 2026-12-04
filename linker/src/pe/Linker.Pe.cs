@@ -251,6 +251,30 @@ public static partial class Linker
                 for (int i = 0; i < section.Relocs.Count; i++)
                 {
                     Relocation r = section.Relocs[i];
+                    // AN IDENTITY FIELD NAMING AN IMPORT reads the import's IAT
+                    // slot, which Windows fills: the reference is the slot's
+                    // distance plus 1, the slot named with addend 1. A code
+                    // field naming one reaches the import's thunk, which the
+                    // import's own name is defined as. A same-image field
+                    // naming one is the compiler's mistake.
+                    if (r.Kind == RelocKind.MetaRef)
+                    {
+                        if (input.Locals.ContainsKey(r.Symbol) || !importSlots.TryGetValue(r.Symbol, out uint metaSlot)) continue;
+                        Placed? holder = input.Placed.FirstOrDefault(placed => placed.Section == section);
+                        int pending = holder is null ? 0 : holder.Bytes.ReadInt32(r.Offset);
+                        DescriptorLayout.FieldKind field = (DescriptorLayout.FieldKind)(pending & 3);
+                        if (field == DescriptorLayout.FieldKind.Identity && r.Addend == 0)
+                        {
+                            string viaSlot = "got$" + r.Symbol;
+                            layout.Globals[viaSlot] = new Definition("the import directory", importSection!, metaSlot, null);
+                            section.Relocs[i] = r with { Symbol = viaSlot, Addend = 1 };
+                        }
+                        else if (field != DescriptorLayout.FieldKind.Code || r.Addend != 0)
+                        {
+                            errors.Add($"{input.Name} ({section.Name}+0x{r.Offset:x}): '{r.Symbol}'{(r.Addend != 0 ? "+" + r.Addend : "")}, another image's, from a metadata field that cannot reach it");
+                        }
+                        continue;
+                    }
                     if (r.Kind != (longMode ? RelocKind.GotPcRel : RelocKind.GotAddr)) continue;
                     bool local = input.Locals.ContainsKey(r.Symbol);
                     string slot;

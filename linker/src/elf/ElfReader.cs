@@ -627,11 +627,12 @@ public static class ElfReader
         for (int i = 1; i < shnum; i++)
         {
             SectionHeader h = sh[i];
-            if (h.Type == Elf.ShtRela)
-            {
-                throw new ElfFormatException($"section '{names[i]}' is RELA; i386 objects use REL");
-            }
-            if (h.Type != Elf.ShtRel)
+            // RELA ONLY FOR A METADATA SECTION (DescriptorLayout), whose
+            // words hold their distances past their anchors until the link
+            // and so cannot hold an addend as well; every other i386
+            // relocation is REL.
+            bool rela = h.Type == Elf.ShtRela;
+            if (!rela && h.Type != Elf.ShtRel)
             {
                 continue;
             }
@@ -655,17 +656,22 @@ public static class ElfReader
             {
                 throw new ElfFormatException($"'{names[i]}' uses symbol table {h.Link}, not the object's");
             }
-            if (h.EntSize != Elf.RelSize)
+            if (rela && !DescriptorLayout.IsMetadataSection(target.Name))
             {
-                throw new ElfFormatException($"'{names[i]}' has entry size {h.EntSize}, expected {Elf.RelSize}");
+                throw new ElfFormatException($"section '{names[i]}' is RELA; i386 objects use REL but for metadata sections");
+            }
+            int entrySize = rela ? Elf.RelaSize : Elf.RelSize;
+            if (h.EntSize != entrySize)
+            {
+                throw new ElfFormatException($"'{names[i]}' has entry size {h.EntSize}, expected {entrySize}");
             }
             if (target.Kind == SectionKind.Uninitialised)
             {
                 throw new ElfFormatException($"'{names[i]}' relocates '{target.Name}', which has no contents");
             }
             src.Check(h.Offset, h.Size, $"'{names[i]}'");
-            int count = (int)(h.Size / Elf.RelSize);
-            int perPiece = TablePiece / Elf.RelSize, pieceAt = -1;
+            int count = (int)(h.Size / entrySize);
+            int perPiece = TablePiece / entrySize, pieceAt = -1;
             ReadOnlySpan<byte> table = default;
             // Sized once from the table: a link reads every object's relocations
             // and keeps them, and grown by doubling they kept up to twice their size.
@@ -696,9 +702,9 @@ public static class ElfReader
                 {
                     pieceAt = j / perPiece;
                     int first = pieceAt * perPiece, n = Math.Min(perPiece, count - first);
-                    table = src.Read(h.Offset + (uint)(first * Elf.RelSize), (uint)(n * Elf.RelSize), $"'{names[i]}'");
+                    table = src.Read(h.Offset + (uint)(first * entrySize), (uint)(n * entrySize), $"'{names[i]}'");
                 }
-                int entry = (j - pieceAt * perPiece) * Elf.RelSize;
+                int entry = (j - pieceAt * perPiece) * entrySize;
                 uint offset = BinaryPrimitives.ReadUInt32LittleEndian(table[entry..]);
                 uint info = BinaryPrimitives.ReadUInt32LittleEndian(table[(entry + 4)..]);
                 int symIdx = (int)(info >> 8);
@@ -738,8 +744,10 @@ public static class ElfReader
                         throw new ElfFormatException($"relocation in '{target.Name}' at 0x{offset:x} is against an unnamed symbol");
                     }
                 }
-                // REL: the addend is whatever sits in the word.
-                int addend = window is not null ? At(offset) | At(offset + 1) << 8 | At(offset + 2) << 16 | At(offset + 3) << 24 : target.Bytes.ReadInt32((int)offset);
+                // REL: the addend is whatever sits in the word; RELA (a
+                // metadata section's): the entry's, the word pending.
+                int addend = rela ? BinaryPrimitives.ReadInt32LittleEndian(table[(entry + 8)..])
+                    : window is not null ? At(offset) | At(offset + 1) << 8 | At(offset + 2) << 16 | At(offset + 3) << 24 : target.Bytes.ReadInt32((int)offset);
                 // R_386_GOT32X IS GotAddr ONLY WITH NO BASE REGISTER: a ModRM
                 // of mod 00, rm 101 before the word (an absolute disp32).
                 // With a base -- `call *foo@GOT(%ebx)`, what an assembler
@@ -753,6 +761,14 @@ public static class ElfReader
                 {
                     kind = RelocKind.Got32;
                 }
+                // A PC-relative word in a metadata section is a metadata
+                // reference, its addend's low bits its field's kind (DescriptorLayout).
+                if (kind == RelocKind.Rel32 && DescriptorLayout.IsMetadataSection(target.Name))
+                {
+                    if (!rela) throw new ElfFormatException($"metadata reference in '{target.Name}' at 0x{offset:x} in a REL table: a metadata section's are RELA");
+                    kind = RelocKind.MetaRef;
+                }
+
                 target.Relocs.Add(Relocation.Read(offset, symbol, addend, kind.Value, target.Name));
             }
         }

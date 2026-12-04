@@ -27,6 +27,20 @@ public sealed class TargetContract
     /// </summary>
     public bool StoreSequences { get; }
     /// <summary>
+    /// The vtable slots are absolute machine words (--absolute-slots), not
+    /// relative references (DescriptorLayout.SlotBytes): code dispatches
+    /// through other images' slots, so every unit of a world agrees, a module
+    /// with its kernel. Relative is the default.
+    /// </summary>
+    public bool AbsoluteSlots { get; }
+    /// <summary>
+    /// THE CONTRACT'S VERSION. 1: the metadata is relative (DescriptorLayout:
+    /// 32-bit references from each record's anchor, the 80-byte descriptor
+    /// head); an object of version 0 holds absolute metadata and is rebuilt,
+    /// never translated.
+    /// </summary>
+    public const uint Version = 1;
+    /// <summary>
     /// i386's convention as these objects have it: 4, a function's first
     /// three machine words in EAX, EDX and ECX however it is called and
     /// every other argument on the stack, the caller taking them off; x87
@@ -53,10 +67,11 @@ public sealed class TargetContract
     /// </summary>
     public const uint WindowsTlsSlot = 4;
     public const uint Amd64Machine = 0x8664, Amd64Convention = 2;
-    public TargetContract(uint tlsModel, bool requiresManagedLayouts = false, bool requiresCodeGenerationContract = false, bool longMode = false, bool storeSequences = false)
+    public TargetContract(uint tlsModel, bool requiresManagedLayouts = false, bool requiresCodeGenerationContract = false, bool longMode = false, bool storeSequences = false, bool absoluteSlots = false)
     {
         LongMode = longMode;
         StoreSequences = storeSequences;
+        AbsoluteSlots = absoluteSlots;
         if (tlsModel > WindowsTlsSlot) throw new ElfFormatException("unsupported TLS/platform contract");
         TlsModel = tlsModel;
         RequiresManagedLayouts = requiresManagedLayouts;
@@ -67,15 +82,16 @@ public sealed class TargetContract
         if (obj.Sections.Any(s => s.Name == SectionName)) throw new ElfFormatException("duplicate target contract");
         byte[] bytes = new byte[Size];
         "CABI"u8.CopyTo(bytes);
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), Version);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8), LongMode ? 8u : 4u); // Pointer bytes.
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(12), LongMode ? Amd64Machine : I386Machine);
         // i386's (I386Convention) with x87 floating results, or System V AMD64 with SSE ones.
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16), LongMode ? Amd64Convention : I386Convention);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(20), TlsModel);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(24), (RequiresManagedLayouts ? 1u : 0u) | (RequiresCodeGenerationContract ? 2u : 0u));
-        // How its code was made: its reference stores through the store sequences.
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(28), StoreSequences ? 1u : 0u);
+        // How its code was made: its reference stores through the store
+        // sequences (1); its vtable slots absolute (2).
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(28), (StoreSequences ? 1u : 0u) | (AbsoluteSlots ? 2u : 0u));
         Section section = new(SectionName, SectionKind.Note);
         section.Bytes.AddRange(bytes);
         obj.Sections.Add(section);
@@ -111,12 +127,32 @@ public sealed class TargetContract
     /// <summary>Whether a contract's code was made with the store sequences.</summary>
     public static bool MadeWithStoreSequences(byte[] contract) => (BinaryPrimitives.ReadUInt32LittleEndian(contract.AsSpan(28)) & 1) != 0;
 
+    /// <summary>Whether a contract's vtable slots are absolute (--absolute-slots).</summary>
+    public static bool MadeWithAbsoluteSlots(byte[] contract) => (BinaryPrimitives.ReadUInt32LittleEndian(contract.AsSpan(28)) & 2) != 0;
+
+    /// <summary>Whether a contract is of this version, and if it is of an older one, what to say.</summary>
+    public static string? VersionFault(byte[] contract)
+    {
+        uint version = BinaryPrimitives.ReadUInt32LittleEndian(contract.AsSpan(4));
+        if (version == Version) return null;
+        return version == 0 ? "made before the relative metadata (contract version 0): compile it again" : "unsupported native ABI contract";
+    }
+
+    /// <summary>Whether an object's units say their vtable slots are absolute; false for none that says.</summary>
+    public static bool AbsoluteSlotsOf(ObjectFile obj)
+    {
+        foreach (Section s in obj.Sections)
+            if (s.Name == SectionName && s.Bytes.Count == Size)
+                return MadeWithAbsoluteSlots(s.Bytes.ToArray());
+        return false;
+    }
+
     public static void Validate(IEnumerable<(string Name, ObjectFile Object)> inputs)
     {
         uint? model = null;
         uint? pointer = null;
-        bool? sequences = null;
-        string owner = "", pointerOwner = "", sequencesOwner = "";
+        bool? sequences = null, absolute = null;
+        string owner = "", pointerOwner = "", sequencesOwner = "", absoluteOwner = "";
         foreach (var input in inputs)
         {
             _ = X86CodeGenerationContract.Read(input.Object);
@@ -124,9 +160,9 @@ public sealed class TargetContract
             if (contracts.Length == 0) continue; // Neutral native/assembly objects.
             if (contracts.Length != 1) throw new ElfFormatException(input.Name + ": duplicate target contract");
             byte[] bytes = contracts[0].Bytes.ToArray();
-            if (bytes.Length != Size || !bytes.AsSpan(0, 4).SequenceEqual("CABI"u8)
-                || BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) != 0)
+            if (bytes.Length != Size || !bytes.AsSpan(0, 4).SequenceEqual("CABI"u8))
                 throw new ElfFormatException(input.Name + ": unsupported native ABI contract");
+            if (VersionFault(bytes) is string old) throw new ElfFormatException(input.Name + ": " + old);
             uint bytesPerPointer = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8));
             uint machine = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(12));
             uint convention = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(16));
@@ -146,7 +182,7 @@ public sealed class TargetContract
             if ((required & 1) != 0 && !input.Object.Sections.Any(section => section.Name == ManagedLayoutContract.SectionName))
                 throw new ElfFormatException(input.Name + ": required managed layout contract is missing");
             if (current > WindowsTlsSlot) throw new ElfFormatException(input.Name + ": unsupported TLS/platform contract");
-            if ((BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(28)) & ~1u) != 0) throw new ElfFormatException(input.Name + ": unknown code flags in its native ABI contract");
+            if ((BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(28)) & ~3u) != 0) throw new ElfFormatException(input.Name + ": unknown code flags in its native ABI contract");
             // Assembly makes no claim: it stores through no barrier of the compiler's.
             if (current == NoTlsClaim) continue;
             bool made = MadeWithStoreSequences(bytes);
@@ -155,6 +191,12 @@ public sealed class TargetContract
                     + sequencesOwner + "'s " + (made ? "without" : "through") + " them (compile every unit with --store-sequences, or none)" });
             sequences = made;
             sequencesOwner = input.Name;
+            bool slots = MadeWithAbsoluteSlots(bytes);
+            if (absolute is not null && slots != absolute)
+                throw new LinkException(new[] { input.Name + ": its vtable slots are " + (slots ? "absolute" : "relative") + ", and "
+                    + absoluteOwner + "'s " + (slots ? "relative" : "absolute") + " (compile every unit with --absolute-slots, or none)" });
+            absolute = slots;
+            absoluteOwner = input.Name;
             if (model is not null && current != model)
                 throw new LinkException(new[] { input.Name + ": TLS/platform contract conflicts with " + owner });
             model = current;

@@ -1205,6 +1205,22 @@ public static partial class Linker
                     }
                     long value;
                     long place = (long)(p.Output.Addr + p.Offset + (uint)r.Offset);
+                    if (r.Kind == RelocKind.MetaRef && layout.Dyn is null)
+                    {
+                        // A METADATA REFERENCE in an image of one: its target is
+                        // here or nowhere (DescriptorLayout), its distance from
+                        // the word's anchor, which is the place less the word's
+                        // pending distance past it.
+                        Definition? meta = Lookup(input, layout, r.Symbol);
+                        if (meta is null)
+                        {
+                            errors.Add($"undefined symbol '{r.Symbol}' referenced from {where}");
+                            continue;
+                        }
+                        if (!MetaValue(p, r, (long)meta.Value.Address + r.Addend, place, layout.LongMode, where, errors, out int meant)) continue;
+                        p.Bytes.WriteInt32(r.Offset, meant);
+                        continue;
+                    }
                     if (layout.Dyn is not null)
                     {
                         if (!DynamicValue(input, layout, p, r, place, where, errors, out value))
@@ -1335,6 +1351,38 @@ public static partial class Linker
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// A METADATA REFERENCE'S VALUE: `target` (the symbol plus its addend, or
+    /// the slot or stub that stands for it, plus 1 for a slot) less the
+    /// word's anchor, which is the place less the word's pending distance
+    /// past it (DescriptorLayout.Pending). An i386 image wraps, as the add
+    /// that reads it does; a long-mode one refuses what a 32-bit word cannot
+    /// reach.
+    /// </summary>
+    private static bool MetaValue(Placed p, Relocation r, long target, long place, bool longMode, string where, List<string> errors, out int meant)
+    {
+        meant = 0;
+        int pending = p.Bytes.ReadInt32(r.Offset);
+        if ((pending & 3) == 3)
+        {
+            errors.Add($"a metadata word of no field kind at {where}");
+            return false;
+        }
+        long value = target + DescriptorLayout.DistanceOf(pending) - place;
+        if (!longMode)
+        {
+            meant = unchecked((int)value);
+            return true;
+        }
+        if (value < int.MinValue || value > int.MaxValue)
+        {
+            errors.Add($"relocation overflow: '{r.Symbol}' is out of a 32-bit metadata reference's reach of {where}");
+            return false;
+        }
+        meant = (int)value;
+        return true;
     }
 
     // ---- Phase 5: emit ---------------------------------------------------

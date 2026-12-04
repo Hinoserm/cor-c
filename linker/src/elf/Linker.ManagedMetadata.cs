@@ -20,7 +20,9 @@ public static partial class Linker
         if (inputs.Any(input => input.Object.Symbols.Any(symbol => symbol.Name == ManagedDirectory.Symbol && symbol.IsDefined)))
         { errors.Add("'" + ManagedDirectory.Symbol + "' is reserved for the image metadata directory"); return; }
         ObjectFile directory = new();
-        Section data = new(".data.rel.ro.corsac.units", SectionKind.Data) { Align = 4 };
+        // A METADATA SECTION (DescriptorLayout): each table field the table's
+        // distance from the directory's start, a word no loader writes.
+        Section data = new(ManagedDirectory.SectionName, SectionKind.ReadOnlyData) { Align = 4 };
         byte[] bytes = new byte[checked(ManagedDirectory.HeaderBytes + units.Count * ManagedDirectory.RecordBytes)];
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, ManagedDirectory.Magic);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), ManagedDirectory.Version);
@@ -40,9 +42,11 @@ public static partial class Linker
                 { errors.Add("Reserved metadata alias collision: " + alias); return; }
                 int offset = ManagedDirectory.HeaderBytes + i * ManagedDirectory.RecordBytes + member;
                 BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset + 4), checked((uint)symbol.Size));
-                // In long mode the distance from the word to the table: an
-                // image loaded anywhere describes itself without the loader.
-                data.Relocs.Add(new(offset, alias, 0, layout.LongMode ? RelocKind.Rel32 : RelocKind.Abs32));
+                // The table's distance from the directory's start, on both
+                // targets: an image loaded anywhere describes itself without
+                // the loader. The word pending until the link (DescriptorLayout).
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset), DescriptorLayout.Pending(offset, DescriptorLayout.FieldKind.Same));
+                data.Relocs.Add(new(offset, alias, 0, RelocKind.MetaRef));
                 layout.MetadataBindings.Add((unit.Input, alias, symbol));
                 layout.NotExported.Add(alias);
             }
