@@ -454,8 +454,12 @@ linker itself provides -- `__text_start`, `_etext`, `__data_start`,
 `__end_rodata` (the read-only class, `[start, end)`) and `_sdata` (the
 writable class's first byte, before the image's objects and numbers that
 `__data_start` leaves out), Linux's names for the same -- which describe one
-image each and must never be resolved from another. A class with nothing in
-it is empty where the next begins. An executable exports nothing.
+image each and must never be resolved from another. They bound sections:
+`__text_start`..`_etext` the executable class whole (a dynamic image's
+`.plt` too); in an image that is no kernel the R `PT_LOAD` begins with the
+headers below `__start_rodata`, and a program's resources lie above `_end`.
+A class with nothing in it is empty where the next begins. An executable
+exports nothing.
 
 **DT_INIT, and what a library does with it.** Every COR-C# shared object
 has one, pointing at a generated function called `__corsac_init`. It

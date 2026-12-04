@@ -1069,14 +1069,12 @@ public static partial class Linker
     }
 
     /// <summary>
-    /// The symbols ld provides and the runtime relies on: the collector
-    /// scans statics from __data_start to _end, the heap starts at _end.
-    /// Only when no object defined them, so a program can still override.
-    /// Each is absolute rather than section-relative because the section
-    /// it names may be empty and therefore not emitted at all.
-    /// </summary>
-    /// <summary>
-    /// The names of those, before any address exists. A dynamic link has to
+    /// The symbols the linker provides, before any address exists
+    /// (DefineLinkerSymbols gives their values): the collector scans statics
+    /// from __data_start to _end; a kernel maps its classes by
+    /// [__text_start, _etext), [__start_rodata, __end_rodata) and
+    /// [_sdata, _end). Each is absolute rather than section-relative because
+    /// the section it names may be empty and not emitted at all. A dynamic link has to
     /// know that this object will define them before it decides what the
     /// loader must resolve, and that decision is made two phases earlier
     /// than their values are.
@@ -1108,8 +1106,19 @@ public static partial class Linker
 
     private static void DefineLinkerSymbols(Layout layout)
     {
+        // THE EXECUTABLE CLASS WHOLE: .text, and a dynamic image's .plt
+        // before it, which a mapping by [__text_start, _etext) left in no
+        // range of rights at all.
         ulong textStart = layout.Text.Size != 0 ? layout.Text.Addr : layout.LoadAddress;
         ulong textEnd = textStart + layout.Text.Size;
+        bool anyText = false;
+        foreach (OutputSection o in layout.Executable)
+        {
+            if (o.Size == 0) continue;
+            if (!anyText || o.Addr < textStart) textStart = o.Addr;
+            if (!anyText || o.Addr + o.Size > textEnd) textEnd = o.Addr + o.Size;
+            anyText = true;
+        }
         // With no .data, the RW segment begins at .bss; with neither, the
         // statics range is empty and the collector scans nothing -- empty AT
         // THE IMAGE'S END, which _end is: the last loaded byte, past the
@@ -1124,8 +1133,10 @@ public static partial class Linker
         ulong bssStart = layout.Bss.Size != 0 ? layout.Bss.Addr : dataEnd;
         ulong end = layout.Bss.Size != 0 ? layout.Bss.Addr + layout.Bss.Size : dataEnd;
         // THE CLASSES' BOUNDS, for a kernel that maps each with its own
-        // rights (W^X): the read-only class's first byte and the byte past
-        // its last, the writable class's first byte -- Linux's names
+        // rights (W^X): the read-only class's first section's byte and the
+        // byte past its last, the writable class's first byte. They bound
+        // the sections: in an image that is no kernel, the R PT_LOAD begins
+        // with the ELF and program headers, below __start_rodata -- Linux's names
         // (include/asm-generic/sections.h: [__start_rodata, __end_rodata)
         // the read-only data, _sdata the start of data). __data_start is
         // not the writable class's start: the image's objects and numbers

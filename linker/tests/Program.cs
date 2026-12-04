@@ -331,12 +331,14 @@ public static partial class Program
             MatchCollection loadsAt = Regex.Matches(classes, @"LOAD\s+0x\w+ 0x(\w+) 0x\w+ 0x(\w+) 0x(\w+) (R E|R  |RW )");
             (_, string bounds) = Run("nm", aligned);
             uint roStart = Address(bounds, "A", "__start_rodata"), roEnd = Address(bounds, "A", "__end_rodata"), rwStart = Address(bounds, "A", "_sdata");
+            bool sawR = false, sawRw = false;
             foreach (Match m in loadsAt)
             {
                 uint at = Convert.ToUInt32(m.Groups[1].Value, 16), memsz = Convert.ToUInt32(m.Groups[3].Value, 16);
-                if (m.Groups[4].Value == "R  ") Check(roStart == at && roEnd == at + memsz, $"[__start_rodata, __end_rodata) = [0x{roStart:x}, 0x{roEnd:x}) is the R PT_LOAD", classes + bounds);
-                if (m.Groups[4].Value == "RW ") Check(rwStart == at, $"_sdata 0x{rwStart:x} is the RW PT_LOAD's start", classes + bounds);
+                if (m.Groups[4].Value == "R  ") { sawR = true; Check(roStart == at && roEnd == at + memsz, $"[__start_rodata, __end_rodata) = [0x{roStart:x}, 0x{roEnd:x}) is the R PT_LOAD", classes + bounds); }
+                if (m.Groups[4].Value == "RW ") { sawRw = true; Check(rwStart == at, $"_sdata 0x{rwStart:x} is the RW PT_LOAD's start", classes + bounds); }
             }
+            Check(sawR && sawRw, "the kernel has an R and an RW PT_LOAD to bound", classes);
             // A base and a physical address not a multiple of it apart: no
             // class could be on the boundary in both, and the link says so.
             bool refused = false;

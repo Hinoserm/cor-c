@@ -74,6 +74,7 @@ public sealed class KernelExports
     private static readonly HashSet<string> NeverExported = new(StringComparer.Ordinal)
     {
         "__text_start", "_etext", "__data_start", "_edata", "__bss_start", "_end",
+        "__start_rodata", "__end_rodata", "_sdata",
         "_DYNAMIC", "_GLOBAL_OFFSET_TABLE_", "_start", Elf.SharedInitName,
         // The kernel's own: a module asks the kernel, never binds to it.
         LinkIdSymbol,
