@@ -649,8 +649,8 @@ public static class Gc
     // others are left as they are.
     //
     // A MAJOR collection trusts no chunk's marks but its own: a chunk's bits
-    // are cleared at its first mark of the cycle (Gc.EnsureMarks, by its
-    // stamp), and the cycle then runs as a whole-heap one always has; its
+    // are cleared before the cycle's first mark (Gc.ResetUntrustedMarks, by
+    // its stamp), and the cycle then runs as a whole-heap one always has; its
     // survivors keep their marks and are old. One runs when the live heap has grown by the pacing's
     // measure since the last (NextIsMinor), first of all, when asked for
     // (GC.Collect), when memory ran out, and after anything that makes the
@@ -666,7 +666,8 @@ public static class Gc
     // NO MARK CROSSES INTO A CYCLE THAT IS NOT MINOR, by construction: marks
     // are side bitmaps stamped with the cycle that wrote them (MarksValid,
     // EnsureMarks), and a major cycle believes no stamp but its own -- a
-    // chunk's bits are cleared lazily, at the cycle's first mark into it. The
+    // chunk's bits are cleared before the cycle's first mark (ResetUntrustedMarks,
+    // and StampFresh for a chunk laid out during it). The
     // header marks they replace were cleared by walks (the snapshot's, and a
     // given-up cycle's ClearMarks), and a block no walk saw -- listed mid-stop
     // in a chunk with no start table, a dedicated array, a chunk mapped for
@@ -8942,6 +8943,9 @@ public static class Gc
         SayNumber("gc: majors asked ", MajorsAsked);
         SayNumber("gc: concurrent cycles ", ConcurrentCycles);
         SayNumber("gc: given up ", Aborted);
+        // Never above 0 (ResetUntrustedMarks, StampFresh): a chunk a marker
+        // had to make ready itself, the claim others wait out.
+        SayNumber("gc: chunks made ready by a marker ", LazyClaims);
         SayNumber("gc: given up, no snapshot ", GaveUpNoSnapshot);
         SayNumber("gc: given up, stop list overflowed ", GaveUpStopList);
         SayNumber("gc: given up, walk incomplete ", GaveUpWalk);
@@ -13167,7 +13171,8 @@ public static class Gc
     /// allocated (an audio mixer woken 120-195 ms late, at 32 MB live on a
     /// K6-III). Called with 0 between OwnListStep links of a counter's read
     /// of the thread's own lists (OwnListBytes), between MarkBetweenYields
-    /// blocks marked and between SweepBetweenYields chunks swept; it may
+    /// blocks marked, between SweepBetweenYields chunks swept and between
+    /// sixty-four chunks whose marks are made ready (ResetUntrustedMarks); it may
     /// give the processor to a thread that is ready, and must not allocate.
     /// The heap lock is let go there, but for a collection made alone
     /// (CollectAlone), whose marking holds it throughout: there the platform
@@ -13976,7 +13981,6 @@ public static class Gc
     /// </summary>
     static void ResetUntrustedMarks(bool snapshot)
     {
-        HeapChunks.FreshStamp = _cycle;
         bool yields = YieldHook != 0 && !GcLock.HeldByMe();
         long since = 0;
         nuint which = 0;
@@ -14005,7 +14009,7 @@ public static class Gc
 
     /// Chunks a marker found not made ready (EnsureMarks' claim): none, when
     /// ResetUntrustedMarks and StampFresh cover every chunk, as they should.
-    public static long LazyClaims;
+    public static nuint LazyClaims;
 
     /// <summary>
     /// `chunk`'s mark bits made this cycle's before a mark goes in: left as
@@ -14031,8 +14035,11 @@ public static class Gc
                     // A CHUNK NOT MADE READY BEFORE THE MARK (ResetUntrustedMarks,
                     // StampFresh): never, by design; counted, and said under
                     // the checks, should one be missed.
-                    LazyClaims = LazyClaims + 1;
-                    if (Checking() && LazyClaims <= 8)
+                    Sys.AtomicAdd(Sys.AddressOf(ref LazyClaims), 1u);
+                    nuint tb = Sys.ThreadBlock();
+                    // Not said from inside a barrier or an allocation (an
+                    // interrupt's handler among them): only counted there.
+                    if (Checking() && LazyClaims <= 8 && tb != 0 && Sys.ReadAddress(tb + Tls.InAlloc) == 0)
                     {
                         SayNumber("gc verify: a chunk made ready by a marker, not before the mark ", chunk);
                         SayNumber("gc verify:   its stamp was ", stamp);
@@ -14851,6 +14858,9 @@ public static class Gc
         {
             // A step that threw leaves no stop open: refills would stay off.
             _stopOpen = false;
+            // Nor a cycle's stamp for chunks laid out after it (FinishCycle
+            // and GiveUp reset it on the paths that end).
+            HeapChunks.FreshStamp = HeapChunks.NoCycle;
             if (_heapCheck)
             {
                 CheckHeap(1);
@@ -17135,7 +17145,8 @@ public static class Gc
             if (IsOldIn(chunk, oldMarks, block, header)) OldCards(block, size);
             // A MAJOR CYCLE MAKES EVERY BLOCK YOUNG AGAIN with nothing
             // written here: its marks are no longer this cycle's
-            // (MarksValid), and the first mark into the chunk clears them.
+            // (MarksValid), and they are cleared before its first mark
+            // (ResetUntrustedMarks).
             block = block + size;
         }
         _walkBlock = 0;
@@ -17781,8 +17792,8 @@ public static class HeapChunks
     const int ChunkHeap = 14 * WordSize.Bytes;
     // THE CYCLE ITS MARK BITS ARE OF (MarkCycle): the side bitmap after its
     // start bits holds that cycle's marks, and no other cycle's reader
-    // trusts it (Gc.MarksValid) -- NoCycle for a chunk never marked,
-    // Claiming while one thread resets it for the cycle under way.
+    // trusts it (Gc.MarksValid) -- NoCycle for a chunk never marked;
+    // Claiming only in EnsureMarks' fallback, which no marker should reach.
     const int ChunkMarkCycle = 15 * WordSize.Bytes;
     // WHERE ITS MARK BITS ARE (MarksOf), worked out once when its table is
     // set (SetAnchors): the marker asks on every reference it follows, and
@@ -18082,9 +18093,10 @@ public static class HeapChunks
     // A SIDE BITMAP, NOT A HEADER FLAG (G1's one bitmap, ZGC's livemap, Go's
     // span marks, JSC's block marks): one mark bit for every eight bytes of
     // the chunk, at the start bits' index, after them in the same table.
-    // Running threads never write it, so a cycle resets a chunk's lazily, at
-    // its first mark (Gc.EnsureMarks), by its stamp (ChunkMarkCycle), and a
-    // cycle given up leaves nothing to clear: its stamps are no later cycle's.
+    // Running threads never write it, so a cycle resets a chunk's by its
+    // stamp (ChunkMarkCycle) before its first mark (Gc.ResetUntrustedMarks;
+    // a chunk laid out during it is born reset, StampFresh), and a cycle
+    // given up leaves nothing to clear: its stamps are no later cycle's.
     // The scan flag stays in the block's header, written fresh by the thread
     // whose mark is the cycle's first (Gc.MarkBlock) and trusted only beside
     // a valid mark -- so a stale one is never read, and its claim stays the
@@ -18141,8 +18153,6 @@ public static class HeapChunks
 
     /// The chunk's mark bits no cycle's (a page laid out anew): the next mark
     /// into it resets them first.
-    public static void ForgetMarks(nuint chunk) { Sys.AtomicSwap(chunk + ChunkMarkCycle, NoCycle); }
-
     /// <summary>
     /// The stamp a chunk laid out now is born with: the cycle under way
     /// once its marks have been made ready (Gc.ResetUntrustedMarks), else
@@ -18216,7 +18226,9 @@ public static class HeapChunks
     /// (Gc.EnsureMarks): the words over its blocks, [first, end), and for a
     /// dedicated chunk its one word. Above the end there is no set bit to
     /// clear: an end lowered clears the bits above it (SetEnd), and nothing
-    /// marks a block above the end. The caller holds the claim.
+    /// marks a block above the end. No marker is in the chunk: it is made
+    /// ready before the cycle's first mark (Gc.ResetUntrustedMarks), or as it
+    /// is laid out (StampFresh), or under EnsureMarks' claim (the fallback).
     /// </summary>
     public static void ResetMarkBits(nuint chunk)
     {
