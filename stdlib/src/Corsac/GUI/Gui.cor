@@ -183,6 +183,12 @@ public enum SeatIoctl : long
     // seat answers with the tree's Command (seataccelerators.cor).
     MenuEnd = 0x47550202,
     MenuKeys = 0x47550206,
+    // A SOUND (MessageBeep, a message box's PlayEventSound): the argument is
+    // the MB_ sound -- 0 the default, 0x10 hand, 0x20 question, 0x30
+    // exclamation, 0x40 asterisk, 0xFFFFFFFF the plain beep. Nothing waits
+    // for it; a seat with nothing to play it on refuses it, and nothing
+    // depends on the answer.
+    Beep = 0x47550C00,
     KeyboardList = 0x47550101,
     KeyboardInstalled = 0x47550102,
     KeyboardName = 0x47550103,
@@ -2426,6 +2432,15 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
 
     /// The answer to MenuPopup when nothing changed.
     public void MenuReady() { Flush(); Ioctl(SeatIoctl.MenuReady, 0); }
+
+    /// <summary>
+    /// A sound, as MessageBeep plays one: `sound` the MB_ type (0 the
+    /// default, 0x10 hand, 0x20 question, 0x30 exclamation, 0x40 asterisk,
+    /// -1 the plain beep). Nothing is drawn first or waited for, and a seat
+    /// that cannot play it says so to nobody (MessageBeep's answer is
+    /// ignored by every caller user32 has).
+    /// </summary>
+    public void Beep(int sound) { Ioctl(SeatIoctl.Beep, (long)(uint)sound); }
 
     /// <summary>
     /// A POPUP'S ITEMS ASKED FOR AT ONCE, where the seat runs its menus in a

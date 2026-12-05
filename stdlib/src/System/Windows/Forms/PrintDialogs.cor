@@ -293,3 +293,33 @@ namespace System.Windows.Forms
         }
     }
 }
+
+// .NET's System.Media sounds, here for this library's block namespaces.
+
+namespace System.Media
+{
+    /// <summary>
+    /// .NET's SystemSound: one of Windows' system sounds, played as
+    /// MessageBeep plays it (its MB_ type) -- on the seat, which plays it
+    /// where it can (Corsac.GUI's Seat.Beep), asynchronously.
+    /// </summary>
+    public class SystemSound
+    {
+        readonly int _type;
+        internal SystemSound(int type) { _type = type; }
+        public void Play() { System.Windows.Forms.SystemMenus.Sound(_type); }
+    }
+
+    /// .NET's SystemSounds: Asterisk (MB_ICONASTERISK), Beep (MB_OK),
+    /// Exclamation (MB_ICONEXCLAMATION), Hand (MB_ICONHAND) and Question
+    /// (MB_ICONQUESTION), as .NET's are made from those types.
+    public static class SystemSounds
+    {
+        static SystemSound? _asterisk, _beep, _exclamation, _hand, _question;
+        public static SystemSound Asterisk => _asterisk ??= new SystemSound(0x40);
+        public static SystemSound Beep => _beep ??= new SystemSound(0);
+        public static SystemSound Exclamation => _exclamation ??= new SystemSound(0x30);
+        public static SystemSound Hand => _hand ??= new SystemSound(0x10);
+        public static SystemSound Question => _question ??= new SystemSound(0x20);
+    }
+}

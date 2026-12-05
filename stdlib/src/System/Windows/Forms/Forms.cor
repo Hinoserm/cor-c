@@ -3123,6 +3123,11 @@ public static class MessageBox
     public static DialogResult Show(IWin32Window? owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
     {
         Form box = Build(text, caption, buttons, icon, _open);
+        // ITS ICON'S SOUND, laid out and not yet shown, as SoftModalMessageBox
+        // plays it (0x77E2BB18: PlayEventSound with the style's icon nibble,
+        // the default sound for none; MB_USERICON, which this has not, plays
+        // nothing).
+        SystemMenus.Sound((int)icon);
         _open++;
         try { return box.ShowDialog(owner); }
         finally { _open--; }
@@ -4874,6 +4879,9 @@ public class TextBox : Control
         string put = text.Length > room ? text.Substring(0, room) : text;
         // Nothing to delete and nothing to put in: no change, and the undo
         // level kept (EDIT_EM_ReplaceSel returns first).
+        // NO ROOM FOR A TYPED CHARACTER: the edit control's beep (MessageBeep(0),
+        // user32 0x77E51723), with nothing changed.
+        if (typing && text.Length > 0 && put.Length == 0) { SystemMenus.Sound(0); }
         if (SelectionLength == 0 && put.Length == 0) { return; }
         Remember(typing);
         DeleteSelection();
@@ -6823,6 +6831,13 @@ internal static class SystemMenus
     // The seat's question of a popup about to open, where it cannot wait for
     // an event (Seat.MenuPopupHook, WinSeat): answered as MenuPopup is.
     static SystemMenus() { Seat.MenuPopupHook = Popup; }
+
+    /// A sound on the seat (Seat.Beep), the MB_ type: nothing where there is
+    /// no seat or it cannot play one.
+    internal static void Sound(int type)
+    {
+        try { Seat.Current.Beep(type); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
     static readonly Dictionary<int, MenuSource> _roots = new Dictionary<int, MenuSource>();
 
     /// A new id: a tree's, or an item's (which is its submenu's too).

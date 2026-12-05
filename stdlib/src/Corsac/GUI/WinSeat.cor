@@ -148,6 +148,7 @@ static class WinSeat
     [DllImport("user32")] static extern int DestroyAcceleratorTable(nuint table);
     [DllImport("user32")] static extern int TranslateAcceleratorW(nuint hwnd, nuint table, nuint msg);
     [DllImport("user32")] static extern nuint GetForegroundWindow();
+    [DllImport("user32")] static extern int MessageBeep(int type);
 
     [DllImport("gdi32")] static extern nuint CreateCompatibleDC(nuint dc);
     [DllImport("gdi32")] static extern nuint CreateDIBSection(nuint dc, nuint info, int usage, nuint bits, nuint section, int offset);
@@ -2066,6 +2067,7 @@ static class WinSeat
             case SeatIoctl.MenuDelete: MenuDelete((int)arg); return 0;
             case SeatIoctl.MenuEnd: EndMenu(); return 0;
             case SeatIoctl.MenuKeys: return MenuKeys(block);
+            case SeatIoctl.Beep: return MessageBeep((int)arg) != 0 ? 0 : -Inval;
             case SeatIoctl.Cursor:
             {
                 int shape = (int)arg;

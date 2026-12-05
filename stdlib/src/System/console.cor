@@ -401,6 +401,37 @@ public static class Console
 
     public static void Clear() { Escape("\u001b[H\u001b[2J"); }
 
+#if TARGET_WINDOWS
+    [System.Runtime.InteropServices.DllImport("kernel32")] static extern int Beep(uint frequency, uint duration);
+
+    /// .NET's Console.Beep on Windows: kernel32's Beep, 800 Hz for 200 ms
+    /// (ConsolePal.Windows).
+    public static void Beep() { Beep(800u, 200u); }
+
+    /// A tone of `frequency` hertz for `duration` milliseconds (kernel32's
+    /// Beep), the arguments checked as .NET's are.
+    public static void Beep(int frequency, int duration)
+    {
+        if (frequency < 37 || frequency > 32767)
+            throw new ArgumentOutOfRangeException("frequency", frequency, "Console.Beep's frequency must be between 37 and 32767.");
+        if (duration <= 0)
+            throw new ArgumentOutOfRangeException("duration", duration, "Positive number required.");
+        Beep((uint)frequency, (uint)duration);
+    }
+#else
+    /// .NET's Console.Beep on Unix: the terminal's bell, written to a
+    /// terminal and not into a redirected output (ConsolePal.Unix).
+    public static void Beep()
+    {
+        if (IsOutputRedirected) return;
+        Out.Write('\a');
+        Out.Flush();
+    }
+
+    /// A tone is Windows' alone: on Unix, .NET's PlatformNotSupportedException.
+    public static void Beep(int frequency, int duration) { throw new PlatformNotSupportedException(); }
+#endif
+
     public static void SetCursorPosition(int left, int top)
     {
         if (left < 0 || left >= short.MaxValue) throw new ArgumentOutOfRangeException("left", left, "The value must be greater than or equal to zero and less than the console's buffer size in that dimension.");
