@@ -20,8 +20,19 @@ namespace System.Windows.Forms
         public object? Tag { get; set; }
         public abstract void Reset();
         protected abstract bool RunDialog(nint hwndOwner);
-        public DialogResult ShowDialog() { return RunDialog(IntPtr.Zero) ? DialogResult.OK : DialogResult.Cancel; }
-        public DialogResult ShowDialog(IWin32Window? owner) { return ShowDialog(); }
+        public DialogResult ShowDialog() { return ShowDialog(null); }
+
+        /// Run modally for `owner`'s form (none: the active form), as the
+        /// form each dialog is made of is shown.
+        public DialogResult ShowDialog(IWin32Window? owner)
+        {
+            Owner = owner;
+            try { return RunDialog(IntPtr.Zero) ? DialogResult.OK : DialogResult.Cancel; }
+            finally { Owner = null; }
+        }
+
+        /// The window the dialog is being shown for, while it is.
+        internal IWin32Window? Owner;
     }
 
     /// The forms both dialogs are made of.
@@ -183,7 +194,7 @@ namespace System.Windows.Forms
 
             PrintDialogLayout.Buttons(f);
             if (names.SelectedIndex < 0) f.AcceptButton!.Enabled = false;
-            if (f.ShowDialog() != DialogResult.OK) return false;
+            if (f.ShowDialog(Owner) != DialogResult.OK) return false;
 
             int pick = names.SelectedIndex;
             if (pick < 0 || pick >= all.Count) return false;
@@ -275,7 +286,7 @@ namespace System.Windows.Forms
             left.Enabled = AllowMargins; right.Enabled = AllowMargins; top.Enabled = AllowMargins; bottom.Enabled = AllowMargins;
 
             PrintDialogLayout.Buttons(f);
-            if (f.ShowDialog() != DialogResult.OK) return false;
+            if (f.ShowDialog(Owner) != DialogResult.OK) return false;
             page.Landscape = landscape.Checked;
             page.Margins = new Margins(left.Value, right.Value, top.Value, bottom.Value);
             return true;

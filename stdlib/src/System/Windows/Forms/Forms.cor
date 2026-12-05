@@ -1549,6 +1549,8 @@ public class Form : ScrollableControl
     // closes -- let the others in and activate its owner.
     internal int ModalBlocks;
     internal Action? ModalEnd;
+    /// The form this one was shown modally for: where the focus goes back.
+    internal Form? ModalOwner;
 
     /// Shut out by a dialog: no mouse, and a press brings the dialog up.
     internal bool ModalBlocked { get { return ModalBlocks > 0; } }
@@ -2021,6 +2023,13 @@ public class Form : ScrollableControl
     public new void Hide()
     {
         if (!_shown || _hidden || _closed) { if (!_shown) _hidden = true; return; }
+        // A dialog hidden ends its modal loop, answering Cancel unless it
+        // said otherwise (.NET); its owner is let in first, as at a close.
+        if (ModalEnd != null)
+        {
+            if (DialogResult == DialogResult.None) DialogResult = DialogResult.Cancel;
+            EndModal();
+        }
         _hidden = true;
         if (_handle != 0) Seat.Current.HideWindow(_handle);
         base.Visible = false;
@@ -2126,18 +2135,37 @@ public class Form : ScrollableControl
         FormClosingEventArgs e = new FormClosingEventArgs();
         OnFormClosing(e);
         if (e.Cancel) return;
+        Finish();
+    }
+
+    /// The form gone, asked or not: what Close does once FormClosing let it,
+    /// and what a modal loop left with its dialog up does unasked (DialogBox2
+    /// destroys the dialog however its loop ends).
+    internal void Finish()
+    {
+        if (_closed) return;
+        // A dialog lets its owner in and activates it BEFORE its own window
+        // goes, so the focus never lands anywhere else (EndDialog's order),
+        // and while it is still the active form, which says whether it was.
+        EndModal();
         _closed = true;
         Application.Unregister(this);
         if (_dropRegistered) { Action<Form>? revoke = DragDrop_.ComRevoke; if (revoke != null) { try { revoke(this); } catch (Exception) { } } }
-        // A dialog lets its owner in and activates it BEFORE its own window
-        // goes, so the focus never lands anywhere else (EndDialog's order).
+        try { if (_handle != 0) Seat.Current.DestroyWindow(_handle); }
+        finally
+        {
+            _handle = 0;
+            if (_systemMenu != null) SystemMenus.Unregister(_systemMenu);
+            OnFormClosed(EventArgs.Empty);
+        }
+    }
+
+    /// The modal end, once: the others let in and the owner activated.
+    internal void EndModal()
+    {
         Action? end = ModalEnd;
         ModalEnd = null;
         if (end != null) end();
-        if (_handle != 0) Seat.Current.DestroyWindow(_handle);
-        _handle = 0;
-        if (_systemMenu != null) SystemMenus.Unregister(_systemMenu);
-        OnFormClosed(EventArgs.Empty);
     }
 
     public void Activate() { if (_handle != 0) { Seat.Current.RaiseWindow(_handle); Seat.Current.FocusWindow(_handle); } }
@@ -3319,8 +3347,8 @@ public static class TextRenderer
     }
 }
 
-/// A window handle, as .NET names an owner. Nothing here needs one; the
-/// overloads that take it exist so a call written for Windows compiles.
+/// A window, as .NET names an owner: every Control is one, and a modal
+/// dialog shown for one (ShowDialog, MessageBox.Show) is shown for its form.
 public interface IWin32Window { }
 
 /// The four pictures a message box can carry, drawn: a red disc with a
@@ -7788,7 +7816,6 @@ public static class Application
         _running = false;
     }
 
-    /// Runs the loop until `dialog` closes, and answers what it said.
     /// The loop run until `done` says so, or the program exits: a modal
     /// wait that keeps the program's windows answering (DoDragDrop's).
     internal static void RunUntil(Func<bool> done)
@@ -7805,6 +7832,18 @@ public static class Application
 
     internal static DialogResult RunModal(Form dialog) { return RunModal(dialog, null); }
 
+    /// <summary>
+    /// `dialog` run modally for `owner` (null: the active form) until it
+    /// closes or hides; what it answered. Every other form is shut out
+    /// meanwhile (ModalBlocks); the mouse capture and a held button are let
+    /// go first, as DialogBox2 sends WM_CANCELMODE to the capture and
+    /// EnableWindow(FALSE) drops it. At the end -- as the dialog closes or
+    /// hides, or here if the loop left another way -- the others are let in;
+    /// if the dialog was the active form, its owner (or the nearest of its
+    /// owners still open) is activated and its focused control given back,
+    /// as EndDialog activates the owner and DefDlgProc restores its focus.
+    /// A dialog still up when the loop leaves (the seat gone) is destroyed.
+    /// </summary>
     internal static DialogResult RunModal(Form dialog, Form? owner)
     {
         if (owner == null)
@@ -7812,28 +7851,32 @@ public static class Application
             Form? active = _active;
             if (active != null && active != dialog && active.Visible && !active.IsClosed) owner = active;
         }
-        // Every other window of the program shut out while the dialog runs.
+        dialog.ModalOwner = owner;
+        Control? held = CaptureOwner;
+        if (held != null) LetCaptureGo(held);
+        Captured = null;
+        ButtonHeld = false;
+        if (PanScroll.Active) PanScroll.End();
+        Control? focused = _focus;
         List<Form> shut = new List<Form>();
         foreach (Form other in _forms) { if (other != dialog && !other.IsClosed) { other.ModalBlocks++; shut.Add(other); } }
-        Form? back = owner;
         dialog.ModalEnd = () =>
         {
+            bool wasActive = _active == dialog;
             foreach (Form other in shut) other.ModalBlocks--;
             shut.Clear();
-            if (back != null && back.Visible && !back.IsClosed && !back.ModalBlocked)
-            {
-                _active = back;
-                back.Activate();
-            }
+            Form? back = dialog.ModalOwner;
+            while (back != null && back.IsClosed) back = back.ModalOwner;
+            if (!wasActive || back == null || !back.Visible || back.ModalBlocked || back.WindowState == FormWindowState.Minimized) return;
+            _active = back;
+            try { back.Activate(); } catch (IOException) { }
+            if (focused != null && focused.FindForm() == back) SetFocus(focused);
         };
         try { return Loop(dialog); }
         finally
         {
-            // The loop left without the dialog closing (the seat gone, Exit):
-            // the others let in all the same.
-            Action? end = dialog.ModalEnd;
-            dialog.ModalEnd = null;
-            if (end != null) end();
+            dialog.EndModal();
+            if (!dialog.IsClosed && dialog.Visible) dialog.Finish();
         }
     }
 
@@ -7841,10 +7884,12 @@ public static class Application
     /// press on a window it shuts out brings up.
     static Form? TopModal()
     {
-        for (int i = _forms.Count - 1; i >= 0; i--) { Form d = _forms[i]; if (d.ModalEnd != null && !d.ModalBlocked && !d.IsClosed) return d; }
+        for (int i = _forms.Count - 1; i >= 0; i--) { Form d = _forms[i]; if (d.ModalEnd != null && !d.ModalBlocked && !d.IsClosed && d.Visible) return d; }
         return null;
     }
 
+    /// The loop run until `dialog` closes or hides, or the program exits;
+    /// what the dialog answered.
     static DialogResult Loop(Form dialog)
     {
         dialog.Show();
@@ -7857,11 +7902,12 @@ public static class Application
         Seat seat = Seat.Current;
         bool was = _running;
         _running = true;
-        while (_running && !dialog.IsClosed)
+        while (_running && !dialog.IsClosed && dialog.Visible)
         {
             if (!Iterate(seat)) break;
         }
-        _running = was;
+        // Exit asked for while the dialog ran ends the program's loop too.
+        _running = was && _running;
         return dialog.DialogResult;
     }
 
@@ -7974,6 +8020,23 @@ public static class Application
                 return;
             }
             if (m.Kind == 3 || m.Kind == 5 || m.Kind == 6 || m.Kind == 7 || m.Kind == 22 || m.Kind == Seat.ScrollEvent || m.Kind == Seat.CursorSet) return;
+            // Back from the taskbar, it comes back, and the dialog comes up.
+            if (m.Kind == 18) { f.RestoreFromTaskbar(); Form? up = TopModal(); if (up != null) up.Activate(); return; }
+            // Nothing is dropped on it.
+            if (m.Kind >= Seat.DragEnterEvent && m.Kind <= Seat.DragDropEvent)
+            {
+                if (m.Kind == Seat.DragDropEvent) Seat.Current.DropDone(0);
+                else if (m.Kind != Seat.DragLeaveEvent) Seat.Current.AnswerDrag(0);
+                return;
+            }
+        }
+        // Keys for a control of a form shut out: none (a disabled window has
+        // no focus to take them).
+        if (m.Kind == 1 || m.Kind == Seat.KeyChar)
+        {
+            Control? keyed = _focus ?? _active;
+            Form? keyedForm = keyed == null ? null : keyed.FindForm();
+            if (keyedForm != null && keyedForm.ModalBlocked) return;
         }
         // A step of a scroll bar the seat tracks for one of this program's
         // controls (ScrollWidgets).
