@@ -2363,7 +2363,10 @@ public class Form : ScrollableControl
     void FrameChanged() { SendFrame(); }
 
     /// The title, kept by the seat too once the window exists.
-    public override string Text { get { return base.Text; } set { base.Text = value; if (_handle != 0) Seat.Current.SetTitle(_handle, value); FrameChanged(); } }
+    // THE TITLE THE TEXT ENDS AS: a TextChanged handler that set Text again
+    // has its own text sent, never the one it replaced; the same text again
+    // sends nothing (Control.Text changes nothing then).
+    public override string Text { get { return base.Text; } set { string was = base.Text; base.Text = value; if (base.Text == was) return; if (_handle != 0) Seat.Current.SetTitle(_handle, base.Text); FrameChanged(); } }
 
     /// Paint the window: its client tree. The frame is the seat's.
     internal void PaintWindow(Rectangle clip, bool force)
@@ -4893,7 +4896,11 @@ public class TextBox : Control
         if (typing && text.Length > 0 && put.Length == 0) { SystemMenus.Sound(0); }
         if (SelectionLength == 0 && put.Length == 0) { return; }
         Remember(typing);
+        // A HANDLER THAT TOOK THE DELETION OVER has its text and caret: the
+        // insertion is not laid over them.
+        _takenOver = false;
         DeleteSelection();
+        if (_takenOver) { _typedTo = -1; Invalidate(); return; }
         if (put.Length > 0)
         {
             int after = _caret + put.Length;
@@ -4954,10 +4961,16 @@ public class TextBox : Control
     /// caller's caret for its own edit is not laid over it.
     bool Own(string text)
     {
+        _takenOver = false;
         _owning = true;
         try { Text = text; } finally { _owning = false; }
-        return Text == text;
+        return !_takenOver;
     }
+
+    /// A Text the program set since it was last cleared (OnTextChanged):
+    /// Own's answer, exact where a comparison of the texts is not -- a
+    /// handler may set Text away and back.
+    bool _takenOver;
     bool _owning;
 
     /// Nothing left to undo (EM_EMPTYUNDOBUFFER).
@@ -5075,7 +5088,7 @@ public class TextBox : Control
     int Settle(string shown, int at, int end, int room)
     {
         at = WholeRune(shown, at);
-        while (at < end && Font.TextWidth(shown, at, end - at) > room) at = WholeRune(shown, at + 1) == at && at + 2 <= end ? at + 2 : at + 1;
+        while (at < end && Font.TextWidth(shown, at, end - at) > room) { bool pair = WholeRune(shown, at + 1) == at; at = pair && at + 2 <= end ? at + 2 : at + 1; }
         while (at > 0)
         {
             int before = WholeRune(shown, at - 1);
@@ -5260,7 +5273,7 @@ public class TextBox : Control
         // A Text the program set shows from its start, the caret there, as
         // WM_SETTEXT leaves the edit control (Wine's EDIT_WM_SetText: the
         // scroll 0, the selection 0, 0).
-        if (!own) { ClearUndo(); _first = 0; _caret = 0; _anchor = 0; }
+        if (!own) { ClearUndo(); _first = 0; _caret = 0; _anchor = 0; _takenOver = true; }
         _caret = Clamp(_caret); _anchor = Clamp(_anchor);
         base.OnTextChanged(e);
     }
@@ -6469,6 +6482,7 @@ public class StatusBar : Control
         get { return _panels.Count > 0 ? _panels[0].Text : base.Text; }
         set
         {
+            value ??= "";
             if (_panels.Count == 0) { StatusBarPanel only = AddPanel(value); only.AutoSize = StatusBarPanelAutoSize.Spring; }
             else _panels[0].Text = value;
             Invalidate();
