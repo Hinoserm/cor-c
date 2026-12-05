@@ -24426,7 +24426,6 @@ public sealed partial class Binder
                 // extension of the name: `u.Log2()` of the program's own
                 // `Log2(this uint)` called uint.Log2.
                 if (!InstanceOfPrimitive(target.Prim, m.Name)) onString.Clear();
-                if (onString.Count > 0) Use(str);
 
                 // NOT WHERE NONE OF THEM TAKES THE CALL (C# 12.8.10.3): the
                 // extensions are tried then, as for a class's methods --
@@ -24444,6 +24443,7 @@ public sealed partial class Binder
 
                 if (onString.Count > 0)
                 {
+                    Use(str);                                           // taken: a method of it is bound
                     _r.Resolved[m] = new MethodGroupSym(onString);
                     _r.Receivers[m] = true;
                     return Type.Void;
@@ -24490,7 +24490,8 @@ public sealed partial class Binder
                 return extendedValue;
             }
 
-            // (Asked of the index above already, the same key: a test only.)
+            // (Asked of the index above already, the same key: a test that
+            // only refuses -- nothing of it is taken, nothing marked.)
             if (Alias(unmarked.ToString()) is { } staticsName && TypeCandidate(staticsName, out TypeSymbol? statics, use: false) && statics is not null
                 && statics.FindMethods(m.Name).Any(x => x.Static) && !InstanceOfPrimitive(target.Prim, m.Name))
             {
