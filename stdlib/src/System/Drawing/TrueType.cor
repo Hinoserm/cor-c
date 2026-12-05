@@ -3232,13 +3232,15 @@ public class TrueTypeSize : SizedFace
     public override int PixelsPerEm { get { return _ppem; } }
 
     /// tmAveCharWidth at this size: OS/2's xAvgCharWidth scaled to the em
-    /// and rounded; 0 where the face states none.
+    /// and rounded, as Wine's GetTextMetrics makes it (win32u freetype.c,
+    /// SCALE_X(pOS2->xAvgCharWidth), FT_MulFix rounding); 0 where the face
+    /// states none. Not checked against Windows' TrueType driver itself.
     public int AverageWidth
     {
         get
         {
             int units = _face.AverageCharWidth, upem = _face.UnitsPerEm;
-            return units > 0 && upem > 0 ? (units * _ppem + upem / 2) / upem : 0;
+            return units > 0 && upem > 0 ? (int)(((long)units * _ppem + upem / 2) / upem) : 0;
         }
     }
 

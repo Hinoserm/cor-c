@@ -2994,8 +2994,11 @@ public static class TextRenderer
     /// piece wider than the line alone is broken after the last character
     /// that fits, at least one, under TextBoxControl without WordEllipsis
     /// (0x77E2574F, the edit control's way and .NET's Label's), and
-    /// otherwise left whole to run past the edge. With ExpandTabs a tab reaches the next stop,
-    /// every eight average character widths from the line's start.
+    /// otherwise left whole to run past the edge; a line break right after
+    /// such a whole word then makes an empty line, except under WordEllipsis,
+    /// where it is the word's own (0x77E25784, 0x77E2578F). With ExpandTabs
+    /// a tab reaches the next stop, every eight average character widths
+    /// from the line's start.
     /// </summary>
     internal static int[] Lines(string text, Font font, int width, TextFormatFlags flags)
     {
@@ -3045,12 +3048,13 @@ public static class TextRenderer
                     {
                         // The most characters that fit, at least one, found
                         // by halving (as 0x77E372E0 does).
-                        int fit = 1, over = pieceEnd - i;
+                        int fit = 0, over = pieceEnd - i;
                         while (over - fit > 1)
                         {
-                            int mid = (fit + over) / 2;
+                            int mid = fit + (over - fit) / 2;
                             if (PieceWidth(text, i, mid, font, 0, stop) <= width) { fit = mid; } else { over = mid; }
                         }
+                        if (fit == 0) { fit = 1; }
                         x = PieceWidth(text, i, fit, font, 0, stop);
                         end = i + fit;
                         next = end;

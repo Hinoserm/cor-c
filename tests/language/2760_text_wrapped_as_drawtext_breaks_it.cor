@@ -17,7 +17,8 @@
 // counts in its width; a centred line drops it. Under TextBoxControl (the
 // edit control's way, a message box's and .NET Label's) a word too long
 // for a line is broken at the edge, otherwise it runs past it (and a
-// line break right after it then makes an empty line). CR, LF, CR
+// line break right after it then makes an empty line, except under
+// WordEllipsis, where the break is the word's own). CR, LF, CR
 // LF and LF CR each end a line once; a last line break adds no empty line.
 // Tabs reach every eight average widths under ExpandTabs. The System face
 // is eight pixels a character and sixteen rows.
