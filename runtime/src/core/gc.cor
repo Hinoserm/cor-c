@@ -781,11 +781,11 @@ public static class Gc
     /// kernel sets it from its command line (gc.walkpages=1).
     public static bool WalkPages;
 
-    /// At every minor cycle that leaves the pages unwalked, every young
-    /// page walked anyway and each old block's cards looked up in _oldCards:
-    /// a card set there for none is a store into an old block the cycle
-    /// would not read (CheckOldCardsOf). A kernel sets it from its command
-    /// line (gc.checkoldcards=1).
+    /// At every minor cycle that leaves the pages unwalked, each unwalked
+    /// young page's blocks stepped through, and every old block (marked and
+    /// scanned, not a leaf) whose card _oldCards does not hold said: a store
+    /// into it the cycle would not read (CheckOldCardsOf). A kernel sets it
+    /// from its command line (gc.checkoldcards=1).
     public static bool CheckOldCards;
 
     // THE FREE JOURNAL (gc.freejournal=1): every block a sweep frees, and
@@ -862,36 +862,7 @@ public static class Gc
     }
     static long _oldCardsReports;
     static long _aloneSaid;
-    static long _staleSaid;
 
-    /// <summary>
-    /// A WORD THAT NAMES A BLOCK FREED BY HAND, laid out again since: what
-    /// compiled code frees itself (Runtime.Free, an owned field, FreeHeld)
-    /// it proved no live slot will read, and a slot it left behind -- a dead
-    /// local in an async machine's frame, a field of an object already
-    /// garbage -- still names the address, where the next block of that size
-    /// now lies, young and unmarked. A verifier's report, not a lost mark.
-    /// Told by the free journal (gc.freejournal=1): said on a line of its
-    /// own, a few, counted apart from the reports. False, and nothing said,
-    /// when the journal is off or names no free by hand of that address.
-    /// </summary>
-    public static long StaleWords;
-    static bool SayStale(nuint holder, nuint at, nuint target)
-    {
-        long freed = FreedAt(target + HeaderBytes);
-        if (freed < 0 || (freed & 4) == 0) return false;
-        StaleWords = StaleWords + 1;
-        if (_staleSaid < 8)
-        {
-            _staleSaid = _staleSaid + 1;
-            SayNumber("gc verify stale: a word naming a block freed by hand and laid out again, holder ", holder);
-            SayNumber("gc verify stale:   offset ", at - holder);
-            SayNumber("gc verify stale:   holder's vtable ", Sys.ReadAddress(holder + HeaderBytes));
-            SayNumber("gc verify stale:   block ", target);
-            SayNumber("gc verify stale:   journal word ", freed);
-        }
-        return true;
-    }
 
     /// Corsac.GC.Verify: after a minor cycle has marked, every old block is
     /// read word by word, and a word that lands on a young block this cycle
@@ -926,8 +897,7 @@ public static class Gc
                         {
                             nuint seen = Sys.ReadAddress(target);
                             nuint home = HeapChunks.OfSnapshot(target + HeaderBytes);
-                            if ((seen & FlagFree) == 0 && home != 0 && !IsMarked(home, target) && !Newcomer(home, target, seen)
-                                && !SayStale(block, p, target))
+                            if ((seen & FlagFree) == 0 && home != 0 && !IsMarked(home, target) && !Newcomer(home, target, seen))
                             {
                                 SayNumber("gc verify: old block ", block);
                                 SayNumber("gc verify:   kind ", Sys.ReadAddress(block + KindAt));
@@ -1011,8 +981,7 @@ public static class Gc
                                 // the marker rightly never reads it, and forty such
                                 // reports in one int[] were all the verifier said.
                                 && !NumbersOnly(block)
-                                && (reads || _verifyUnread < 8)
-                                && !(reads && SayStale(block, p, target)))
+                                && (reads || _verifyUnread < 8))
                             {
                                 if (!reads) _verifyUnread = _verifyUnread + 1;
                                 SayNumber("gc verify major: marked block ", block);
@@ -7280,6 +7249,7 @@ public static class Gc
                         continue;
                     }
                     Forget(block);
+                    NoteFreed(block, 1);
                     ZeroWords(block + HeaderBytes, block + size);
                     StampClass(block, size, FlagFree);
                 }
@@ -9796,6 +9766,11 @@ public static class Gc
             FreesDroppedMarking = FreesDroppedMarking + 1;
             return;
         }
+        // THE FREE JOURNAL HEARS EVERY FREE BY HAND from here, whichever way
+        // it goes below (the buffer's top, in place, a page, a merge): a
+        // free that refuses the block after this leaves a word the checks
+        // read as a free, which they print and never act on.
+        NoteFreed(at - HeaderBytes, 2);
 
         nuint tb = Sys.ThreadBlock();
 
@@ -10184,6 +10159,7 @@ public static class Gc
         ZeroWords(block + HeaderBytes, block + size);
         Sys.WriteAddress(block, size | FlagFree);
         Unmark(page, block);
+        NoteFreed(block, 2);
         Sys.WriteAddress(block + KindAt, Sys.ReadAddress(slot + WordSize.Bytes));
         Sys.WriteAddress(slot + WordSize.Bytes, block);
         Frees = Frees + 1;
@@ -17660,6 +17636,8 @@ public static class Gc
                         deadBlocks = deadBlocks + 1;
                         deadSize = deadSize + size;
                         if ((word & FlagFree) == 0) CollectedBytes = CollectedBytes + (long)size;
+                        // Journaled as a class page's dead run is (ClearDeadRun).
+                        if ((word & FlagFree) == 0) NoteFreed(block, 1);
                         if (AllocSamples.Tracking && (word & FlagFree) == 0) AllocSamples.Collected(block + HeaderBytes);
                         if (_heapCheck) Forget(block);
                         if (_deadCensus && (word & FlagFree) == 0)

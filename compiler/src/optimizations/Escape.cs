@@ -6191,6 +6191,15 @@ continue;
             };
             AppendElementFree(f, releaseExit, alloc, p, exitLine);
             record.Frees.Add((b, AppendFree(f, releaseExit, p, exitLine, OnceFreer(record)), p));
+            // AN ASYNC BODY'S SLOT EMPTIED TOO, as the lap's is: its frame is
+            // a field of the heap's machine (AsyncTransform), which outlives
+            // the return, and the slot named the freed block until the
+            // machine died -- an old block's word for an address the next
+            // block of that size lay at, scanned whole (the machine's words
+            // are all read), keeping that block, and taken by the checks for
+            // a lost mark. A plain frame dies with the return.
+            if (f.Async is not null)
+                releaseExit.Add(new Instr { Op = Opcode.Store, Size = word, Operands = { RegOperand.Of(a), new ImmOperand(0, IrTypes.Word) }, Line = exitLine });
             b.Instrs.InsertRange(r, releaseExit);
             _bookkeeping.UnionWith(releaseExit);
         }
