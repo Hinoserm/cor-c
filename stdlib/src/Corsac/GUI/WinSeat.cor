@@ -166,6 +166,7 @@ static class WinSeat
 
     // Windows' messages.
     const int WmMove = 0x3, WmSize = 0x5, WmActivate = 0x6, WmPaint = 0xF, WmClose = 0x10, WmEraseBkgnd = 0x14;
+    const int MaActivate = 1, MaNoActivate = 3, MaNoActivateAndEat = 4;
     const int WmSysColorChange = 0x15, WmSettingChange = 0x1A, WmSetCursor = 0x20, WmMouseActivate = 0x21, WmGetMinMaxInfo = 0x24;
     const int WmWindowPosChanged = 0x47, WmDisplayChange = 0x7E, WmSetIcon = 0x80;
     const int WmKeyDown = 0x100, WmKeyUp = 0x101, WmChar = 0x102, WmDeadChar = 0x103;
@@ -412,7 +413,7 @@ static class WinSeat
             case WmMouseActivate:
                 // The window's ClickActivation: MA_NOACTIVATE for one that is
                 // shown without being made active (a tooltip).
-                if (w.MouseActivate != 1) return (nuint)w.MouseActivate;
+                if (w.MouseActivate != MaActivate) return (nuint)w.MouseActivate;
                 break;
             case WmEnterSizeMove:
                 w.Sizing = true;
@@ -1487,7 +1488,7 @@ static class WinSeat
             case SeatIoctl.Show:
                 w = Selected();
                 if (w == null) return -BadF;
-                ShowWindow(w.Hwnd, w.MouseActivate >= 3 ? 4 : 5);   // SW_SHOWNOACTIVATE for a window never activated, else SW_SHOW
+                ShowWindow(w.Hwnd, w.MouseActivate >= MaNoActivate ? 4 : 5);   // SW_SHOWNOACTIVATE for a window never activated, else SW_SHOW
                 if (!w.Shown && !w.Painted) { w.Painted = true; Queue(8, w.Id, 0, Pack(w.W, w.H)); }
                 w.Shown = true;
                 return 0;
@@ -1536,7 +1537,7 @@ static class WinSeat
                 Window? clicked;
                 if (!_windows.TryGetValue(LoadInt(block), out clicked)) return -BadF;
                 int answer = LoadInt(block + 4);
-                if (answer < 1 || answer > 4) return -Inval;  // MA_ACTIVATE .. MA_NOACTIVATEANDEAT
+                if (answer < MaActivate || answer > MaNoActivateAndEat) return -Inval;
                 clicked.MouseActivate = answer;
                 return 0;
             }

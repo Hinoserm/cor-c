@@ -7936,8 +7936,7 @@ public static class Application
             // with the seat's activation, once, as WM_ACTIVATE brings it --
             // later if the seat or Windows does not make it the foreground
             // now (the user went elsewhere), when it next does.
-            _active = back;
-            GiveFocus(back);
+            MakeActive(back);
         };
         try { return Loop(dialog); }
         finally
@@ -7994,9 +7993,16 @@ public static class Application
     /// </summary>
     static void Activated(Form f)
     {
+        MakeActive(f);
+        f.RaiseActivated();
+    }
+
+    /// `f` the active form, its focus in it -- the state of an activation,
+    /// without the event.
+    static void MakeActive(Form f)
+    {
         _active = f;
         GiveFocus(f);
-        f.RaiseActivated();
     }
 
     /// The focus into `f`, if it is elsewhere: its own control, or its first.
@@ -8334,8 +8340,7 @@ public static class Application
                     if (m.A != 0)
                     {
                         if (f!.StaysInactive) break;
-                        _active = f;
-                        GiveFocus(f!);
+                        MakeActive(f!);
                         if (!activate.Handled) f!.RaiseActivated();
                     }
                     else
