@@ -18,6 +18,9 @@ public static class LibraryContractTests
 {
     static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 
+    /// <summary>The library's method, mangled as Lowering mangles one (its return's `_r$`): a name of ours.</summary>
+    const string LibRun = "m_Lib_Run_0_r$V$Void";
+
     /// <summary>LibraryContract.Agree as a link calls it: the objects' contract, the objects, the libraries.</summary>
     static void Agree((string, ObjectFile)[] inputs, string[] libraries, bool pe) => LibraryContract.Agree(LibraryContract.Of(inputs), inputs, libraries, pe);
 
@@ -35,7 +38,7 @@ public static class LibraryContractTests
         Section text = new(".text", SectionKind.Code);
         text.Bytes.Add(0xC3);
         o.Sections.Add(text);
-        o.Symbols.Add(new Symbol { Name = "m_Lib_Run", Section = text, Offset = 0, Size = 1, IsFunction = true });
+        o.Symbols.Add(new Symbol { Name = LibRun, Section = text, Offset = 0, Size = 1, IsFunction = true });
         new TargetContract(TargetContract.WindowsTlsSlot, requiresManagedLayouts: true, requiresCodeGenerationContract: true, absoluteSlots: absolute).Attach(o);
         ManagedLayoutContract.Attach(o, new[] { new ManagedTypeLayout("type:Lib", new byte[32]) });
         Corsac.Lang.X86.X86Cpu.Parse(["--cpu=486"]).Contract.Attach(o);
@@ -52,10 +55,10 @@ public static class LibraryContractTests
         ObjectFile o = new();
         Section text = new(".text", SectionKind.Code);
         text.Bytes.AddRange(new byte[] { 0xE8, 0, 0, 0, 0, 0xC3 });
-        text.Relocs.Add(new Relocation(1, "m_Lib_Run", -4, RelocKind.Rel32));
+        text.Relocs.Add(new Relocation(1, LibRun, -4, RelocKind.Rel32));
         o.Sections.Add(text);
         o.Symbols.Add(new Symbol { Name = "m_User_Run", Section = text, Offset = 0, Size = 6, IsFunction = true });
-        o.Symbols.Add(new Symbol { Name = "m_Lib_Run" });
+        o.Symbols.Add(new Symbol { Name = LibRun });
         new TargetContract(tls, requiresManagedLayouts: true, requiresCodeGenerationContract: true, absoluteSlots: absolute).Attach(o);
         ManagedLayoutContract.Attach(o, new[] { new ManagedTypeLayout("type:User", new byte[32]) });
         Corsac.Lang.X86.X86Cpu.Parse(["--cpu=486"]).Contract.Attach(o);
@@ -112,7 +115,7 @@ public static class LibraryContractTests
             Check(said is not null && TargetContract.MadeWithAbsoluteSlots(said), "a runtime DLL built --absolute-slots says so");
 
             // A LINK OVER ONE OF ANOTHER SLOT ENCODING is refused, naming it; over its own, linked.
-            Dictionary<string, string> runtime = new() { ["m_Lib_Run"] = "absolute.dll" };
+            Dictionary<string, string> runtime = new() { [LibRun] = "absolute.dll" };
             Check(Refused(() => Linker.LinkPe(new[] { ("image", User(false)) }, new Linker.PeOptions { Dll = true, Name = "image.dll", RuntimeSymbols = runtime, RuntimeLibraries = new[] { absolute } }),
                 "absolute.dll: its vtable slots are absolute"), "a relative image over an absolute runtime DLL is refused, naming it");
             Linker.LinkPe(new[] { ("image", User(true)) }, new Linker.PeOptions { Dll = true, Name = "image.dll", RuntimeSymbols = runtime, RuntimeLibraries = new[] { absolute } });
@@ -143,7 +146,6 @@ public static class LibraryContractTests
             catch (LinkException e) { refusal = e.Message; }
             Check(refusal.Contains("absolute.dll: its vtable slots are absolute", StringComparison.Ordinal) && !refusal.Contains("ordinary.dll", StringComparison.Ordinal),
                 "beside an ordinary DLL, the runtime DLL alone is held to the contract: " + refusal);
-            // A LIBRARY NOT OURS (the C library, no DT_CORSAC_IMAGE), used: left alone.
             // A shared object not ours: one of ours with its DT_CORSAC_IMAGE
             // tag made another (an OS tag no reader knows), so it is any
             // linker's -- used, of the other slot encoding, and left alone.
@@ -155,7 +157,21 @@ public static class LibraryContractTests
             foreignBytes[tagAt] = 0xFF;
             foreignBytes[tagAt + 1] = 0x0B;
             File.WriteAllBytes(foreign, foreignBytes);
-            Check(!ElfReader.IsCorsacImage(File.ReadAllBytes(foreign)), "the patched shared object is no image of ours");
+            Check(!ElfReader.IsCorsacImage(File.ReadAllBytes(foreign)) && ElfReader.ExportsOf(foreignBytes).Contains(LibRun),
+                "the patched shared object is no image of ours, and exports the name the image uses");
+            // A FOREIGN DLL, NO CONTRACT, its names a C library's (z_deflate, m_alloc), used: left alone.
+            ObjectFile zlib = new();
+            Section zText = new(".text", SectionKind.Code);
+            zText.Bytes.AddRange(new byte[] { 0xC3, 0xC3 });
+            zlib.Sections.Add(zText);
+            zlib.Symbols.Add(new Symbol { Name = "z_deflate", Section = zText, Offset = 0, Size = 1, IsFunction = true });
+            zlib.Symbols.Add(new Symbol { Name = "m_alloc", Section = zText, Offset = 1, Size = 1, IsFunction = true });
+            string zdll = Path.Combine(work, "zlibish.dll");
+            File.WriteAllBytes(zdll, Linker.LinkPe(new[] { ("zlib", zlib) }, new Linker.PeOptions { Dll = true, ExportAll = true, Name = "zlibish.dll" }));
+            ObjectFile usesZ = User(false);
+            usesZ.Symbols.Add(new Symbol { Name = "z_deflate" });
+            usesZ.Symbols.Add(new Symbol { Name = "m_alloc" });
+            Agree(new[] { ("image", usesZ) }, new[] { zdll }, pe: true);
             Agree(new[] { ("image", User(false, 0)) }, new[] { foreign }, pe: false);
             // A DLL OF OURS KNOWN BY ITS CONTRACT ALONE: the only name the
             // image takes from it is no managed one, and it is held to it.
@@ -167,7 +183,7 @@ public static class LibraryContractTests
             string contractedDll = Path.Combine(work, "contracted.dll");
             File.WriteAllBytes(contractedDll, Linker.LinkPe(new[] { ("lib", contracted) }, new Linker.PeOptions { Dll = true, ExportAll = true, Name = "contracted.dll" }));
             ObjectFile onlyAdd = User(false);
-            onlyAdd.Symbols.RemoveAll(sym => sym.Name == "m_Lib_Run");
+            onlyAdd.Symbols.RemoveAll(sym => sym.Name == LibRun);
             onlyAdd.Symbols.Add(new Symbol { Name = "Add" });
             Check(Refused(() => Agree(new[] { ("image", onlyAdd) }, new[] { contractedDll }, pe: true), "contracted.dll: its vtable slots are absolute"),
                 "a DLL exporting its contract is held to it whatever names the image takes from it");
@@ -180,7 +196,7 @@ public static class LibraryContractTests
                 "a library that is not there is not refused by name");
             // A LIBRARY OFFERED AND NOT USED says nothing of the image.
             ObjectFile alone = User(false);
-            alone.Symbols.RemoveAll(sym => sym.Name == "m_Lib_Run");
+            alone.Symbols.RemoveAll(sym => sym.Name == LibRun);
             alone.Sections[0].Relocs.Clear();
             Agree(new[] { ("image", alone) }, new[] { absolute }, pe: true);
 
@@ -203,7 +219,7 @@ public static class LibraryContractTests
             Section asmText = new(".text", SectionKind.Code);
             asmText.Bytes.Add(0xC3);
             assembled.Sections.Add(asmText);
-            assembled.Symbols.Add(new Symbol { Name = "m_Lib_Run", Section = asmText, Offset = 0, Size = 1, IsFunction = true });
+            assembled.Symbols.Add(new Symbol { Name = LibRun, Section = asmText, Offset = 0, Size = 1, IsFunction = true });
             new TargetContract(TargetContract.NoTlsClaim).Attach(assembled);
             string stubSo = Path.Combine(work, "libstub.so");
             File.WriteAllBytes(stubSo, Linker.LinkShared(new[] { ("stub", assembled) }, "libstub.so"));
@@ -222,7 +238,7 @@ public static class LibraryContractTests
             calling.Sections[0].Bytes.Clear();
             calling.Sections[0].Bytes.AddRange(new byte[] { 0xE8, 0, 0, 0, 0, 0xC3 });
             calling.Sections[0].Relocs.Add(new Relocation(1, "t_Object", -4, RelocKind.Rel32));
-            Symbol run = calling.Symbols.First(sym => sym.Name == "m_Lib_Run");
+            Symbol run = calling.Symbols.First(sym => sym.Name == LibRun);
             calling.Symbols[calling.Symbols.IndexOf(run)] = new Symbol { Name = run.Name, Section = run.Section, Offset = 0, Size = 6, IsFunction = true };
             byte[] called = Linker.LinkPe(new[] { ("image", calling) },
                 new Linker.PeOptions { Dll = true, Name = "called.dll", RuntimeSymbols = descriptors, RuntimeLibraries = new[] { relative } });
@@ -242,9 +258,18 @@ public static class LibraryContractTests
             finally { Console.SetError(saved); }
             Check(code != 0 && stderr.ToString().Contains("was compiled for Windows", StringComparison.Ordinal),
                 "corc link took a Windows object into an ELF image: " + stderr);
+            // REFUSED BEFORE ANY PASS: the unused report, written by a pass
+            // past the contracts' first reading, never made.
+            string report = Path.Combine(work, "unused.txt");
+            StringWriter earlyErr = new();
+            try { Console.SetError(earlyErr); code = Corsac.ObjectLinkCommand.Run(new[] { winObject, "--entry", LibRun, "--unused-report", report, "-o", Path.Combine(work, "win2") }); }
+            catch (LinkException e) { earlyErr.Write(e.Message); code = 1; }
+            finally { Console.SetError(saved); }
+            Check(code != 0 && earlyErr.ToString().Contains("was compiled for Windows", StringComparison.Ordinal) && !File.Exists(report),
+                "a Windows object refused only after a pass ran: " + earlyErr);
             // And into a flat image, refused before any pass.
             StringWriter flatErr = new();
-            try { Console.SetError(flatErr); code = Corsac.ObjectLinkCommand.Run(new[] { winObject, "--flat", "--entry", "m_Lib_Run", "-o", Path.Combine(work, "win.bin") }); }
+            try { Console.SetError(flatErr); code = Corsac.ObjectLinkCommand.Run(new[] { winObject, "--flat", "--entry", LibRun, "-o", Path.Combine(work, "win.bin") }); }
             catch (LinkException e) { flatErr.Write(e.Message); code = 1; }
             finally { Console.SetError(saved); }
             Check(code != 0 && flatErr.ToString().Contains("was compiled for Windows", StringComparison.Ordinal),
