@@ -9757,10 +9757,14 @@ public static class Gc
         // Not while a collection is anywhere under way: the block may carry
         // the snapshot's start, and an object bumped into it again would be
         // swept as the one that was freed.
-        // ITS CHUNK BY THE 4 KB TABLE, for its mark bit (Unmark): where the
-        // table cannot say, the block takes the locked way below.
-        nuint rewound = size >= Smallest ? SlotChunk(block) : 0;
-        if ((SkippedFreePaths & 33) == 0 && Runtime.Marking == 0 && !_sweeping && !_collecting && rewound != 0 && (word & FlagFree) == 0
+        // ITS CHUNK BY THE 4 KB TABLE, for its mark bit (Unmark), which only
+        // a minor cycle would misread: with no generations a stale bit is
+        // never trusted (a major resets a chunk at its first mark), and
+        // none is cleared. Where the table cannot say and there are
+        // generations, the block takes the locked way below.
+        nuint rewound = size >= Smallest && _generational ? SlotChunk(block) : 0;
+        if ((SkippedFreePaths & 33) == 0 && Runtime.Marking == 0 && !_sweeping && !_collecting && size >= Smallest
+            && (rewound != 0 || !_generational) && (word & FlagFree) == 0
             && block + size == ptr && Sys.ReadAddress(block + size - FooterBytes) == word)
         {
             if (VerifyingFieldFrees)
@@ -13876,9 +13880,11 @@ public static class Gc
             // chunk: past the backoff's cap, the processor is given away
             // (YieldHook) where this thread may -- one processor, a kernel's
             // marker spinning out its slice behind a thread that cannot run.
-            // Not with the heap lock held or preemption refused (as above).
+            // Not with the heap lock held, preemption refused, or inside an
+            // allocation or barrier (Tls.InAlloc), as YieldHook asks.
             else if (YieldHook != 0 && !GcLock.HeldByMe() && Sys.ThreadBlock() != 0
-                && Sys.ReadAddress(Sys.ThreadBlock() + Tls.PreemptCount) == 0)
+                && Sys.ReadAddress(Sys.ThreadBlock() + Tls.PreemptCount) == 0
+                && Sys.ReadAddress(Sys.ThreadBlock() + Tls.InAlloc) == 0)
             {
                 Sys.Call(YieldHook, 0, 0, 0);
             }
@@ -16556,6 +16562,15 @@ public static class Gc
     {
         nuint was = Sys.ReadAddress(seg + SegCycle);
         if (was >= cycle || Sys.Cas(seg + SegCycle, was, SegInstalling) != was) return false;
+        // NOT A CYCLE GONE BY: a writer stalled across the counter's wrap
+        // holds a number above every new one, and would install the segment
+        // for it -- dead to every cycle for 2^32 of them (NextCycle made the
+        // pool's segments cycle 0). Put back, and taken by nobody here.
+        if (cycle != _cycle)
+        {
+            Sys.AtomicSwap(seg + SegCycle, was);
+            return false;
+        }
         Sys.WriteAddress(seg + SegSeq, Sys.AtomicAdd(GcLock.Words() + GcLock.BarrierSeq, (nuint)SegPlaces));
         Sys.WriteAddress(seg + SegTaken, 0);
         Sys.WriteAddress(seg + SegFill, 0);
@@ -17522,8 +17537,8 @@ public static class HeapChunks
     // allocated in the chunk since the last collection -- a YOUNG chunk,
     // which the next minor collection walks and sweeps -- and what its last
     // sweep found live in it, so a chunk a minor collection leaves alone
-    // still counts towards what is live. Eight words in all, so the first
-    // block stays eight-aligned on both word sizes.
+    // still counts towards what is live. (The header is longer since:
+    // ChunkBytes.)
     const int ChunkFlags = 4 * WordSize.Bytes;
     const int ChunkLiveBytes = 5 * WordSize.Bytes;
     const int ChunkLiveBlocks = 6 * WordSize.Bytes;
@@ -17595,8 +17610,8 @@ public static class HeapChunks
     // 0 for a chunk without a table.
     const int ChunkMarks = 16 * WordSize.Bytes;
     // A DEDICATED CHUNK'S MARK BITS: its one block's bit is the only one it
-    // can have, so its bitmap is this word, not the table's second half --
-    // which it never touches, so that half is never committed.
+    // can have, so its bitmap is this word, and its table has no second
+    // half (AnchorBytesOf).
     const int ChunkMarkWord = 17 * WordSize.Bytes;
     // Twenty words in all, so the first block stays sixteen-aligned on both
     // word sizes, as it was at sixteen; words 18 and 19 are spare.
@@ -17788,9 +17803,10 @@ public static class HeapChunks
 
     // After the anchors, in the same mapping: the cycle the start bits are
     // of, and the start bits -- one for every eight bytes of the chunk, set
-    // where an allocated block began at that cycle's first stop. A bitmap
-    // word is a machine word, so a compare-and-swap of one touches nothing
-    // but its own bits.
+    // where an allocated block began at that cycle's first stop -- then as
+    // many words of mark bits (MarksOf; none in a dedicated chunk's table).
+    // A bitmap word is a machine word, so a compare-and-swap of one touches
+    // nothing but its own bits.
     const int StartBits = 8 * WordSize.Bytes;
     // Offsets into a chunk are never negative, so the bit and word a block's
     // start is at are shifts, not the signed divisions a 32-bit processor
@@ -17805,16 +17821,18 @@ public static class HeapChunks
 
     static nuint AnchorBytes(nuint chunk)
     {
-        return AnchorBytesOf(Limit(chunk) - chunk);
+        return AnchorBytesOf(Limit(chunk) - chunk, IsDedicated(chunk));
     }
 
     /// A start table's bytes for a chunk of `size` (a spare's, its header cleared).
-    static nuint AnchorBytesOf(nuint size)
+    static nuint AnchorBytesOf(nuint size, bool dedicated)
     {
         nuint count = (size + 4095) / 4096;
         nuint words = (size / 8 + StartBits - 1) / StartBits;
-        // The start bits, then as many words of mark bits.
-        return (count * WordSize.Bytes + WordSize.Bytes + 2 * words * WordSize.Bytes + 4095) & ~(nuint)4095;
+        // The start bits, then as many words of mark bits -- none for a
+        // dedicated chunk, whose one bit is its header's (ChunkMarkWord).
+        nuint marks = dedicated ? 0 : words;
+        return (count * WordSize.Bytes + WordSize.Bytes + (words + marks) * WordSize.Bytes + 4095) & ~(nuint)4095;
     }
 
     /// Where a chunk's start bits are (after its anchors), or 0 for a chunk without them.
@@ -18005,7 +18023,7 @@ public static class HeapChunks
             Sys.WriteAddress(marks, 0);
             return;
         }
-        nuint from = (First(chunk) - chunk) >> StartShift;
+        nuint from = ((First(chunk) - chunk) >> 3) >> StartShift;
         nuint to = ((Sys.ReadAddress(chunk + ChunkEnd) - chunk) / 8 + StartBits - 1) / StartBits;
         nuint words = StartWords(chunk);
         if (to > words) to = words;
@@ -18029,7 +18047,7 @@ public static class HeapChunks
         if (marks == 0 || IsDedicated(chunk)) return;
         nuint words = StartWords(chunk);
         nuint bit = (end - chunk + 7) / 8;
-        nuint word = bit >> (StartShift - 3);
+        nuint word = bit >> StartShift;
         if (word >= words) return;
         nuint top = ((was - chunk) / 8 + StartBits - 1) / StartBits;
         if (top > words) top = words;
@@ -18667,8 +18685,8 @@ public static class HeapChunks
     }
 
     /// The bytes a page keeps at its end for its own start table, rounded
-    /// to eight: the anchors, the cycle word and the start bits that
-    /// AnchorBytes would have mapped a page of its own for.
+    /// to eight: the anchors, the cycle word, the start bits and the mark
+    /// bits that AnchorBytes would have mapped a table of its own for.
     public static nuint PageTableBytes(nuint size)
     {
         nuint anchors = (size + 4095) / 4096;
@@ -18983,18 +19001,18 @@ public static class HeapChunks
             nuint anchors = SpareAnchorsAt(i);
             SetSpare(i, 0, 0, 0);
             _spareBytes = _spareBytes - size;
-            Unmapped(at, size, anchors);
+            Unmapped(at, size, anchors, true);
             any = true;
         }
         return any;
     }
 
     /// A chunk's memory and its start table outside it, if any, unmapped.
-    static void Unmapped(nuint chunk, nuint size, nuint anchors)
+    static void Unmapped(nuint chunk, nuint size, nuint anchors, bool dedicated)
     {
         if (anchors != 0)
         {
-            nuint bytes = AnchorBytesOf(size);
+            nuint bytes = AnchorBytesOf(size, dedicated);
             Gc.UnmapChecked(anchors, bytes);
             _anchorBytes = _anchorBytes - (long)bytes;
         }
@@ -19044,9 +19062,12 @@ public static class HeapChunks
             if (size > ChunkMost) BigReleases = BigReleases + 1;
             return;
         }
-        // A large array's own, kept for the next of its size (SpareSlots).
-        if (spare && size > ChunkMost / 16 && KeepSpare(chunk, size, anchors)) return;
-        Unmapped(chunk, size, anchors);
+        // A large array's own, kept for the next of its size (SpareSlots):
+        // a dedicated chunk only, whose table is a dedicated one's size
+        // (AnchorBytesOf) as every chunk a spare is taken for (Take).
+        bool dedicated = IsDedicated(chunk);
+        if (spare && dedicated && size > ChunkMost / 16 && KeepSpare(chunk, size, anchors)) return;
+        Unmapped(chunk, size, anchors, dedicated);
     }
 
     /// The chunk's end moved: lowered, the mark bits above it go too (ClearMarksAbove).

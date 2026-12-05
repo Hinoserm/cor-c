@@ -50,8 +50,9 @@ Shared by every heap:
 - the lock the collector's phases take.
 
 A chunk names its heap in its header (`HeapChunks.HeapOf`, the word at
-+14W; the header grew to sixteen words so the first block stays
-eight-aligned). A block freed or swept goes to its own chunk's heap's bins
++14W; the header is twenty words -- the heap, the mark bits' stamp, where
+the mark bits are and a dedicated chunk's own mark word among them -- so
+the first block stays sixteen-aligned). A block freed or swept goes to its own chunk's heap's bins
 and lists, whichever heap the code doing it works for (`Gc.Link`,
 `ListPage`, `RetirePage`, `SweepNext`), so a free from another module's
 thread can never put one heap's memory in another's bins.
