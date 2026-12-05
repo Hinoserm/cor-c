@@ -13873,8 +13873,8 @@ public static class Gc
     /// (a start bit of this cycle's table, where the table is this cycle's),
     /// and none lies at or above the end, up to the table's last word; and,
     /// with generations, every block so marked carries its scan flag
-    /// (SayUnscanned). A
-    /// bit anywhere else would mark whatever is laid there next: a freed
+    /// (SayUnscanned). A bit anywhere else would mark whatever is laid
+    /// there next: a freed
     /// block's bit left set, an end lowered over bits, a reset that missed
     /// a word.
     /// </summary>
@@ -13897,16 +13897,21 @@ public static class Gc
                 nuint block = chunk + (i * 8 * WordSize.Bytes + (nuint)b) * 8;
                 string? why = null;
                 nuint header = 0;
-                if (block < first || block >= end || dedicated && block != first) why = "gc verify mark bits: a set bit outside the chunk's blocks, chunk ";
+                bool inside = block >= first && block < end && !(dedicated && block != first);
+                bool notStart = false;
+                if (!inside) why = "gc verify mark bits: a set bit outside the chunk's blocks, chunk ";
                 else
                 {
                     header = Sys.ReadAddress(block);
                     if ((header & FlagFree) != 0 || (header & SizeMask) < LeastBlock) why = "gc verify mark bits: a set bit off a live block, chunk ";
-                    else if (starts != 0 && !HeapChunks.TestBit(chunk, starts, block)) why = "gc verify mark bits: a set bit inside a block, not at its start, chunk ";
+                    else if (starts != 0 && !HeapChunks.TestBit(chunk, starts, block)) notStart = true;
+                    if (notStart) why = "gc verify mark bits: a set bit inside a block, not at its start, chunk ";
                 }
-                // A bit seen off a live block is read again too, for the same owner.
-                if (why != null && block >= first && block < end && !(dedicated && block != first)
-                    && (!HeapChunks.TestBit(chunk, marks, block) || Sys.ReadAddress(block) != header)) continue;
+                // A bit reported off a live block or inside one is read again
+                // too, with the header and the start bit, for the same owner.
+                if (why != null && inside
+                    && (!HeapChunks.TestBit(chunk, marks, block) || Sys.ReadAddress(block) != header
+                        || notStart && HeapChunks.TestBit(chunk, starts, block))) continue;
                 if (why == null)
                 {
                     // MARKED AND UNSCANNED, where no sweep stepped through -- a
