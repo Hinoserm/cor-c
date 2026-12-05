@@ -290,35 +290,61 @@ public static class Installed
         catch (Exception) { return null; }
     }
 
-    /// A .FON file's faces, read once a file for the program's life; none
-    /// when it cannot be read, asked again next time.
-    static List<BitmapFontFace> ReadBitmaps(string path)
+    /// One family's faces in a .FON file, nothing else of it kept: a
+    /// folder of Windows' fonts holds two hundred of them, five megabytes.
+    /// What families each file has is remembered, so a file is read again
+    /// only for a family it holds. None when it cannot be read.
+    static List<BitmapFontFace> ReadBitmaps(string path, string family)
     {
-        lock (_bitmaps)
+        string[]? names;
+        lock (_fonFamilies) { _fonFamilies.TryGetValue(path, out names); }
+        if (names != null)
         {
-            List<BitmapFontFace>? had;
-            if (_bitmaps.TryGetValue(path, out had)) return had;
-            List<BitmapFontFace> read;
-            try { read = BitmapFontFace.FromFon(File.ReadAllBytes(path)); }
-            catch (IOException) { return new List<BitmapFontFace>(); }
-            catch (UnauthorizedAccessException) { return new List<BitmapFontFace>(); }
-            _bitmaps[path] = read;
-            return read;
+            bool holds = false;
+            foreach (string name in names) if (Same(name, family)) { holds = true; break; }
+            if (!holds) return new List<BitmapFontFace>();
         }
+        byte[] image;
+        try { image = File.ReadAllBytes(path); }
+        catch (IOException) { return new List<BitmapFontFace>(); }
+        catch (UnauthorizedAccessException) { return new List<BitmapFontFace>(); }
+        if (names == null)
+        {
+            List<string> found = new List<string>();
+            foreach (BitmapFontFace face in BitmapFontFace.FromFon(image))
+            {
+                bool seen = false;
+                foreach (string name in found) if (Same(name, face.Face)) { seen = true; break; }
+                if (!seen) found.Add(face.Face);
+            }
+            lock (_fonFamilies) { _fonFamilies[path] = found.ToArray(); }
+        }
+        return BitmapFontFace.FromFon(image, family);
     }
 
-    /// The .FON files beside one, where the rest of a raster family may be:
-    /// Windows installs MS Serif across serife.fon and smalle.fon.
-    static string[] FonFilesBeside(string path)
+    static readonly Dictionary<string, string[]> _fonFamilies = new Dictionary<string, string[]>();
+
+    /// The .FON files beside one, where the rest of a raster family may be
+    /// (Windows installs MS Serif across serife.fon and smalle.fon), the
+    /// extension in any case.
+    static List<string> FonFilesBeside(string path)
     {
+        List<string> fon = new List<string>();
         string? folder = Path.GetDirectoryName(path);
-        if (folder == null || folder.Length == 0) return new string[0];
-        try { return Directory.GetFiles(folder, "*.fon"); }
-        catch (IOException) { return new string[0]; }
-        catch (UnauthorizedAccessException) { return new string[0]; }
+        if (folder == null || folder.Length == 0) return fon;
+        string[] all;
+        try { all = Directory.GetFiles(folder); }
+        catch (IOException) { return fon; }
+        catch (UnauthorizedAccessException) { return fon; }
+        foreach (string file in all)
+        {
+            string extension = Path.GetExtension(file);
+            if (Same(extension, ".fon")) fon.Add(file);
+        }
+        return fon;
     }
 
-    static readonly Dictionary<string, List<BitmapFontFace>> _bitmaps = new Dictionary<string, List<BitmapFontFace>>();
+
 
     static bool Same(string a, string b)
     {
@@ -349,24 +375,26 @@ public static class Installed
     /// A raster family from the store's face: every size of that family in
     /// its file and the .FON files beside it (a file may hold two families,
     /// as smalle.fon does, and a family two files, as MS Serif does), one a
-    /// size, smallest first, so the first of equals the mapper keeps is the
-    /// smaller. The store's own file comes first, and keeps a size another
-    /// file has too.
+    /// size (its height, em and width: dosapp.fon's 5-by-12 Terminal is no
+    /// size of vgaoem.fon's 8-by-12), smallest first, so the first of equals
+    /// the mapper keeps is the smaller. The store's own file comes first,
+    /// and keeps a size another file has too.
     static FontFamily? MadeBitmap(SeatFont raster)
     {
         List<BitmapFontFace> sizes = new List<BitmapFontFace>();
         List<string> files = new List<string>();
         files.Add(raster.Path);
+        string own = Path.GetFileName(raster.Path);
         foreach (string other in FonFilesBeside(raster.Path))
-            if (!Same(Path.GetFullPath(other), Path.GetFullPath(raster.Path))) files.Add(other);
+            if (Path.GetFileName(other) != own) files.Add(other);
         foreach (string file in files)
         {
-            foreach (BitmapFontFace face in ReadBitmaps(file))
+            foreach (BitmapFontFace face in ReadBitmaps(file, raster.Family))
             {
-                if (!Same(face.Face, raster.Family)) continue;
                 bool had = false;
                 foreach (BitmapFontFace kept in sizes)
-                    if (kept.PixHeight == face.PixHeight && kept.Em == face.Em && kept.Weight == face.Weight && kept.Italic == face.Italic) { had = true; break; }
+                    if (kept.PixHeight == face.PixHeight && kept.Em == face.Em && kept.AvgWidth == face.AvgWidth && kept.PixWidth == face.PixWidth
+                        && kept.Weight == face.Weight && kept.Italic == face.Italic && kept.CharSet == face.CharSet) { had = true; break; }
                 if (had) continue;
                 int at = sizes.Count;
                 while (at > 0 && sizes[at - 1].PixHeight > face.PixHeight) at--;

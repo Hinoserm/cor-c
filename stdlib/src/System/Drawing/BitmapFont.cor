@@ -165,7 +165,11 @@ public sealed class BitmapFontFace : FontFace
 
     /// Every face in a .FON file (an NE module's RT_FONT resources, in the
     /// order its resource table has them), the vector ones left out.
-    public static List<BitmapFontFace> FromFon(byte[] image)
+    public static List<BitmapFontFace> FromFon(byte[] image) { return FromFon(image, null); }
+
+    /// The faces of one family only, the rest never copied out of the
+    /// image; every face for a null family.
+    public static List<BitmapFontFace> FromFon(byte[] image, string? family)
     {
         List<BitmapFontFace> found = new List<BitmapFontFace>();
         if (image.Length < 0x40 || image[0] != 'M' || image[1] != 'Z') return found;
@@ -188,7 +192,8 @@ public sealed class BitmapFontFace : FontFace
                 {
                     long offset = (long)U16(image, at) << shift;
                     long length = (long)U16(image, at + 2) << shift;
-                    if (offset > 0 && length > 0 && offset + length <= image.Length)
+                    if (offset > 0 && length > 0 && offset + length <= image.Length
+                        && (family == null || NamedAt(image, (int)offset, (int)length, family)))
                     {
                         byte[] bytes = new byte[(int)length];
                         Array.Copy(image, (int)offset, bytes, 0, (int)length);
@@ -200,6 +205,26 @@ public sealed class BitmapFontFace : FontFace
             }
         }
         return found;
+    }
+
+    /// Whether the FNT resource at `at` names its face `family` (dfFace),
+    /// case aside, without reading the rest of it.
+    static bool NamedAt(byte[] image, int at, int length, string family)
+    {
+        if (length < 0x76) return false;
+        long face = U32(image, at + 0x69);
+        if (face <= 0 || face >= length) return false;
+        int start = at + (int)face, n = 0;
+        while (start + n < at + length && image[start + n] != 0) n++;
+        if (n != family.Length) return false;
+        for (int i = 0; i < n; i++)
+        {
+            int a = CodePage1252.Character(image[start + i]), b = family[i];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a != b) return false;
+        }
+        return true;
     }
 
     static int U16(byte[] b, int at) { return (b[at] & 0xFF) | ((b[at + 1] & 0xFF) << 8); }
@@ -245,27 +270,58 @@ public sealed class BitmapFontSize : SizedFace
     /// by (H/4 + R) / H at most 8, and across by as much at most 5 where the
     /// face's aspect is square (else not at all), each scale paid for; then
     /// every row short costs 150 and every row over 150 more than four rows'
-    /// worth short, and a face 10000 or more off is refused. The least wins,
-    /// the first of equals (the family smallest first). Weight, italic and
-    /// charset costs are the same for every size of one family and left
-    /// out. Where every face is refused the least of them still draws:
-    /// Windows would go to its default face, and a Font here has none to go
-    /// to. Bold is made where the face is lighter than bold by more than
-    /// 150, italic where it is upright: the simulations the mapper asks
-    /// bmfd for. One size a face, scale and style, shared by every Font.
+    /// worth short, and a face 10000 or more off is refused. Weight costs
+    /// 73/256 a unit off the asked 400 or 700, less 120 where a face lighter
+    /// by more than 150 is made bold (bmfd's simulation, for a face not bold
+    /// already); an upright face asked italic is slanted for 1, an italic
+    /// one asked upright costs 4; a face of another charset than ANSI costs
+    /// 2 (a Font asks DEFAULT_CHARSET). Pitch and family are left out: a
+    /// family's faces share them. The least wins, the first of equals (the
+    /// family smallest first). Where every face is refused the least of
+    /// them still draws: Windows would go to its default face, and a Font
+    /// here has none to go to. One size a face, scale and style, shared by
+    /// every Font.
     /// </summary>
     public static BitmapFontSize Matching(List<BitmapFontFace> faces, int pixels, bool bold, bool italic)
     {
+        return Matching(faces, pixels, 0, bold, italic);
+    }
+
+    /// <summary>
+    /// The same with a cell width asked too, the LOGFONT's lfWidth (a
+    /// console's font size is its cell, width and height): a face narrower
+    /// than asked is stretched across by (W - (A+1)/2) / A + 1, at most 5,
+    /// A its average width, at (20 x | (x - 1)), and every pixel the width
+    /// still misses by costs 50. 0 asks no width: the face is stretched
+    /// across as far as down (at most 5) where its aspect is square.
+    /// </summary>
+    public static BitmapFontSize Matching(List<BitmapFontFace> faces, int pixels, int width, bool bold, bool italic)
+    {
         if (pixels < 1) pixels = 1;
+        if (width < 0) width = -width;
         BitmapFontFace? best = null, nearest = null;
         long least = long.MaxValue, nearestPenalty = long.MaxValue;
         int bestXs = 1, bestYs = 1, nearestXs = 1, nearestYs = 1;
+        bool bestBold = false, bestItalic = false, nearestBold = false, nearestItalic = false;
         foreach (BitmapFontFace face in faces)
         {
             int h = face.Em;
             if (h < 1) continue;
             int ys = 1, xs = 1;
             long penalty = 0;
+            // Charset: a Font asks DEFAULT_CHARSET, which costs a face of
+            // another than the system's ANSI 2.
+            if (face.CharSet != 0) penalty += 2;
+            // Weight, against 400 or 700, and the bold the face may be made.
+            int weight = face.Weight <= 0 || face.Weight > 1000 ? 400 : face.Weight;
+            long off = weight - (bold ? 700 : 400);
+            bool makeBold = false;
+            if (off < 0 && -off > 150 && weight <= 400) { makeBold = true; off += 120; }
+            penalty += 73 * (off < 0 ? -off : off) / 256;
+            // Italic: an upright face slanted, or an italic one not asked.
+            bool makeItalic = italic && !face.Italic;
+            if (makeItalic) penalty += 1;
+            else if (!italic && face.Italic) penalty += 4;
             if (h < pixels && (long)pixels * 4 > 7L * h)
             {
                 ys = (h / 4 + pixels) / h;
@@ -276,18 +332,40 @@ public sealed class BitmapFontSize : SizedFace
                 // A tiny face is no face to stretch.
                 if (ys + 2 >= h) continue;
                 penalty += (20 * ys) | (5 * ys - 5);
-                if (face.HorizRes == face.VertRes)
-                {
-                    xs = ys > 5 ? 5 : ys;
-                    penalty += 20 * xs;
-                }
-                penalty += 50;
-                if (xs != ys) penalty += xs == 1 ? 400L * ys : 4 * ((100 * ys + xs / 2) / xs);
             }
             int high = h * ys;
             long rows = high <= pixels ? 150L * (pixels - high) : 150L * (high - pixels + 4);
             penalty += rows;
-            if (penalty < nearestPenalty) { nearestPenalty = penalty; nearest = face; nearestXs = xs; nearestYs = ys; }
+            // ACROSS: by the width asked, else as far as down.
+            if (width != 0)
+            {
+                int average = face.AvgWidth < face.CxMax ? face.AvgWidth : face.CxMax;
+                if (average < 1) average = 1;
+                if (width > average)
+                {
+                    xs = (width - (average + 1) / 2) / average + 1;
+                    if (xs > 5) xs = 5;
+                    if (xs > 1) penalty += (20 * xs) | (xs - 1);
+                }
+                long missed = width - (long)average * xs;
+                penalty += 50 * (missed < 0 ? -missed : missed);
+            }
+            else if (ys > 1 && face.HorizRes == face.VertRes)
+            {
+                xs = ys > 5 ? 5 : ys;
+                penalty += 20 * xs;
+            }
+            if (xs > 1 || ys > 1)
+            {
+                penalty += 50;
+                int more = xs > ys ? xs : ys, less = xs > ys ? ys : xs;
+                if (xs != ys) penalty += less == 1 ? 400L * more : 4 * ((100 * more + less / 2) / less);
+            }
+            if (penalty < nearestPenalty)
+            {
+                nearestPenalty = penalty; nearest = face; nearestXs = xs; nearestYs = ys;
+                nearestBold = makeBold; nearestItalic = makeItalic;
+            }
             if (rows >= 10000) continue;
             if (penalty < least)
             {
@@ -295,16 +373,16 @@ public sealed class BitmapFontSize : SizedFace
                 best = face;
                 bestXs = xs;
                 bestYs = ys;
+                bestBold = makeBold;
+                bestItalic = makeItalic;
             }
         }
         if (best == null)
         {
-            best = nearest ?? faces[0];
-            bestXs = nearest != null ? nearestXs : 1;
-            bestYs = nearest != null ? nearestYs : 1;
+            if (nearest == null) return For(faces[0], 1, 1, false, false);
+            best = nearest; bestXs = nearestXs; bestYs = nearestYs; bestBold = nearestBold; bestItalic = nearestItalic;
         }
-        int weight = best.Weight <= 0 || best.Weight > 1000 ? 400 : best.Weight;
-        return For(best, bestXs, bestYs, bold && 700 - weight > 150, italic && !best.Italic);
+        return For(best, bestXs, bestYs, bestBold, bestItalic);
     }
 
     /// The size of a face at a scale and style, made once and shared, with

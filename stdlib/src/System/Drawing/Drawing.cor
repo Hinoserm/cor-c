@@ -399,7 +399,7 @@ public class Font : IDisposable
     }
 
     /// The same font in another style.
-    public Font(Font prototype, FontStyle newStyle) : this(prototype.FontFamily, prototype.Size, newStyle) { }
+    public Font(Font prototype, FontStyle newStyle) : this(prototype.FontFamily, prototype.Size, prototype.CellWidth, newStyle) { }
 
     public Font(FontFamily family, float size) : this(family, size, FontStyle.Regular) { }
 
@@ -410,6 +410,24 @@ public class Font : IDisposable
         Size = size;
         Style = style;
     }
+
+    /// <summary>
+    /// A font asked by its cell, width as well as height, as a LOGFONT's
+    /// lfWidth and lfHeight ask GDI: what a console's font size is (Windows'
+    /// winsrv asks Terminal 8 by 12 so). A raster family's size is then the
+    /// one Windows' mapper scores best for both (BitmapFontSize.Matching);
+    /// a scalable face, which has no single cell width, takes the height
+    /// alone. Not .NET's: GDI+ has no width.
+    /// </summary>
+    public Font(FontFamily family, float size, int width) : this(family, size, width, FontStyle.Regular) { }
+
+    public Font(FontFamily family, float size, int width, FontStyle style) : this(family, size, style)
+    {
+        CellWidth = width < 0 ? -width : width;
+    }
+
+    /// The cell width asked (a LOGFONT's lfWidth), 0 for none.
+    public int CellWidth { get; private set; }
 
     /// The face fitted to Size, or null for the bitmap system font. Bold
     /// takes the family's bold design where it has one.
@@ -430,7 +448,7 @@ public class Font : IDisposable
                 if (sizes != null && sizes.Count > 0)
                 {
                     int px = (int)(Size + 0.5f);
-                    _scaled = BitmapFontSize.Matching(sizes, px, wantBold, (Style & FontStyle.Italic) != 0);
+                    _scaled = BitmapFontSize.Matching(sizes, px, CellWidth, wantBold, (Style & FontStyle.Italic) != 0);
                     _realBold = true;
                     _realItalic = true;
                 }
@@ -902,9 +920,9 @@ public class Graphics : IDisposable
     /// A run of text set in a scalable face: each rune's bitmap plotted a
     /// row of spans at a time, advanced by its own fitted width rather
     /// than a fixed one. `transparent` false also fills the space behind
-    /// each glyph -- the cell width is its advance, which is what makes
-    /// an opaque proportional string look like a filled bar rather than
-    /// letter-shaped holes in one.
+    /// the text first -- each line's box, to the furthest its glyphs reach
+    /// (FillLines) -- which is what makes an opaque proportional string a
+    /// filled bar rather than letter-shaped holes in one.
     ///
     /// `blend`, when not null, is the colour already behind the text --
     /// what the caller's own OnPaintBackground just painted there -- and
@@ -946,7 +964,7 @@ public class Graphics : IDisposable
         // slanted or emboldened glyph reaches past its advance -- a raster
         // size's italic by (cell - 1) / 2 -- and the next glyph's cell,
         // filled after it, erased what reached.
-        if (!transparent) FillLines(s, scaled, lineHeight, boldExtra, italic, background, x, y);
+        if (!transparent) FillLines(s, scaled, lineHeight, boldExtra, italic, false, background, x, y);
 
         int penX = x, lineTop = y;
         int previousGlyph = -1;
@@ -1007,22 +1025,23 @@ public class Graphics : IDisposable
         }
     }
 
-    /// Each line's box of an opaque string, filled: from its start to the
-    /// furthest its glyphs reach, advance or ink, the line's height tall --
-    /// the same walk DrawScalableString makes, kerning and fallback faces
-    /// alike.
-    void FillLines(string s, SizedFace scaled, int lineHeight, int boldExtra, bool italic, Color background, int x, int y)
+    /// Each line's box of an opaque string, filled: from the leftmost its
+    /// glyphs reach (the line's start, or a glyph's ink left of it) to the
+    /// furthest, advance or ink, the line's height tall -- the same walk
+    /// the drawing makes, kerning and fallback faces alike, over the glyphs
+    /// it draws: the antialiased ones for the antialiased path.
+    void FillLines(string s, SizedFace scaled, int lineHeight, int boldExtra, bool italic, bool antialiased, Color background, int x, int y)
     {
-        int lineX = 0, reach = 0, top = y, previous = -1;
+        int lineX = 0, reach = 0, start = 0, top = y, previous = -1;
         for (int j = 0; ; )
         {
             if (j >= s.Length || s[j] == '\n')
             {
-                int width = lineX > reach ? lineX : reach;
-                if (width > 0) _target.Fill(x + _originX, top + _originY, width, lineHeight, background);
+                int end = lineX > reach ? lineX : reach;
+                if (end > start) _target.Fill(x + start + _originX, top + _originY, end - start, lineHeight, background);
                 if (j >= s.Length) break;
                 j++;
-                lineX = 0; reach = 0; top += lineHeight; previous = -1;
+                lineX = 0; reach = 0; start = 0; top += lineHeight; previous = -1;
                 continue;
             }
             Rune rune;
@@ -1031,15 +1050,27 @@ public class Graphics : IDisposable
             j += taken;
             int glyph;
             SizedFace from = FontFallback.FaceFor(scaled, rune.Value, out glyph);
-            GlyphBitmap? bitmap = from.Glyph(glyph);
-            if (bitmap == null) { previous = from == scaled ? glyph : -1; continue; }
+            int left, width, height, advance;
+            if (antialiased)
+            {
+                GlyphCoverage? cover = from.GlyphAA(glyph);
+                if (cover == null) { previous = from == scaled ? glyph : -1; continue; }
+                left = cover.Left; width = cover.Width; height = cover.Height; advance = cover.Advance;
+            }
+            else
+            {
+                GlyphBitmap? bitmap = from.Glyph(glyph);
+                if (bitmap == null) { previous = from == scaled ? glyph : -1; continue; }
+                left = bitmap.Left; width = bitmap.Width; height = bitmap.Height; advance = bitmap.Advance;
+            }
             if (from == scaled) lineX += scaled.Kern(previous, glyph);
             previous = from == scaled ? glyph : -1;
-            // The shear DrawScalableString gives a synthetic italic reaches
-            // a third of the glyph's height right.
-            int ink = lineX + bitmap.Left + bitmap.Width + boldExtra + (italic ? bitmap.Height / 3 + 1 : 0);
+            if (lineX + left < start) start = lineX + left;
+            // The shear the drawing gives a synthetic italic reaches a third
+            // of the glyph's height right.
+            int ink = lineX + left + width + boldExtra + (italic ? height / 3 + 1 : 0);
             if (ink > reach) reach = ink;
-            lineX += bitmap.Advance + boldExtra;
+            lineX += advance + boldExtra;
         }
     }
 
@@ -1112,6 +1143,9 @@ public class Graphics : IDisposable
         bool italic = (style & FontStyle.Italic) != 0;
         int boldExtra = bold ? 1 : 0;
 
+        // Each line's box first, as the one-bit path fills it.
+        if (!transparent) FillLines(s, scaled, lineHeight, boldExtra, italic, true, background, x, y);
+
         int penX = x, lineTop = y;
         int previousGlyph = -1;
 
@@ -1135,12 +1169,6 @@ public class Graphics : IDisposable
             previousGlyph = from == scaled ? glyphIndex : -1;
 
             int advance = bitmap.Advance + boldExtra;
-
-            if (!transparent)
-            {
-                int cellWidth = advance + (italic ? bitmap.Height / 2 : 0);
-                _target.Fill(penX + _originX, lineTop + _originY, cellWidth, lineHeight, background);
-            }
 
             int baseline = lineTop + scaled.Ascent;
             int glyphX = penX + bitmap.Left + _originX;
@@ -1235,8 +1263,8 @@ public class Graphics : IDisposable
     /// glyph -- no line breaks, tabs or other control handling, and no other
     /// face standing in for one the font lacks (its default glyph draws) --
     /// the pen moving `cellAdvance` pixels a character whatever the glyph's
-    /// own advance, and each cell's box, `cellAdvance` wide and the font's
-    /// Height tall, filled with the background first. Characters map as
+    /// own advance, and the row's box, `cellAdvance` a character wide and
+    /// the font's Height tall, filled with the background first. Characters map as
     /// DrawStringOpaque maps them: a raster face's through code page 1252,
     /// the system face's by their byte. A style the face does not make is
     /// faked as DrawString fakes it.
@@ -1248,46 +1276,57 @@ public class Graphics : IDisposable
         int height = font.Height;
         int tx, ty;
         bool plain = Translation(out tx, out ty);
-        SolidBrush fore = new SolidBrush(foreground), back = new SolidBrush(background);
+        SolidBrush? fore = plain ? null : new SolidBrush(foreground);
         FontStyle style = font.Synthetic;
         bool bold = (style & FontStyle.Bold) != 0, italic = (style & FontStyle.Italic) != 0;
         int boldExtra = bold ? 1 : 0;
+        // THE WHOLE ROW'S BOX FIRST, then the glyphs over it, as ETO_OPAQUE
+        // fills its rectangle: a glyph reaching past its cell (bold, a
+        // slant, a wide glyph) is not erased by the next cell's fill.
+        int row = text.Length * cellAdvance;
+        // THE SYSTEM FACE IN ITS OWN 8-BY-16 CELL: each opaque glyph is the
+        // whole cell, one operation of the seat's (DrawStringOpaque's way),
+        // and no fill is needed under it.
+        bool wholeCells = scaled == null && cellAdvance == 8 && height == 16;
+        if (row > 0 && !wholeCells)
+        {
+            if (plain) _target.Fill(x + tx + _originX, y + ty + _originY, row, height, background);
+            else FillRectangle(new SolidBrush(background), (float)x, (float)y, (float)row, (float)height);
+        }
         int penX = x;
         for (int i = 0; i < text.Length; i++, penX += cellAdvance)
         {
             // Each UTF-16 unit a cell, as ExtTextOutW counts them.
             int c = text[i];
-            if (plain) _target.Fill(penX + tx + _originX, y + ty + _originY, cellAdvance, height, background);
-            else FillRectangle(back, (float)penX, (float)y, (float)cellAdvance, (float)height);
             if (scaled == null)
             {
                 if (c > 255) c = '?';
                 int gx = penX, gy = y;
                 if (plain) { gx += tx; gy += ty; }
                 else { gx = (int)Math.Round(_transform.TransformX(penX, y)); gy = (int)Math.Round(_transform.TransformY(penX, y)); }
-                _target.Glyph(c, gx + _originX, gy + _originY, foreground, background, true);
+                _target.Glyph(c, gx + _originX, gy + _originY, foreground, background, !wholeCells);
                 continue;
             }
             GlyphBitmap? bitmap = scaled.Glyph(scaled.Face.GlyphIndex(c));
             if (bitmap == null) continue;
             int glyphX = penX + bitmap.Left;
             int glyphTop = y + scaled.Ascent - bitmap.Top;
-            for (int row = 0; row < bitmap.Height; row++)
+            for (int line = 0; line < bitmap.Height; line++)
             {
                 // DrawScalableString's shear, about the baseline.
-                int shear = italic ? (bitmap.Height - row) / 3 : 0;
+                int shear = italic ? (bitmap.Height - line) / 3 : 0;
                 int run = -1;
                 for (int col = 0; col <= bitmap.Width; col++)
                 {
-                    bool set = col < bitmap.Width && bitmap.At(col, row);
+                    bool set = col < bitmap.Width && bitmap.At(col, line);
                     if (set && run < 0) { run = col; continue; }
                     if (set || run < 0) continue;
-                    int spanX = glyphX + run + shear, spanY = glyphTop + row, spanW = col - run + boldExtra;
+                    int spanX = glyphX + run + shear, spanY = glyphTop + line, spanW = col - run + boldExtra;
                     // Under a transform that is more than a move, each span
                     // a rectangle of the transformed plane, so the cells
                     // still meet.
                     if (plain) _target.Fill(spanX + tx + _originX, spanY + ty + _originY, spanW, 1, foreground);
-                    else FillRectangle(fore, (float)spanX, (float)spanY, (float)spanW, 1f);
+                    else FillRectangle(fore!, (float)spanX, (float)spanY, (float)spanW, 1f);
                     run = -1;
                 }
             }

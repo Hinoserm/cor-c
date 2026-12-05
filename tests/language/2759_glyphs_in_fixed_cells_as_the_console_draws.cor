@@ -1,14 +1,15 @@
 // test: DrawGlyphsOpaque draws every character a glyph, in fixed cells
 // expect-exit: 0
 // expect-output:
-// fills 0,0,10,16 10,0,10,16 20,0,10,16 30,0,10,16
+// fills 0,0,40,16
 // glyphs 65@0 10@10 9@20 66@30
 // moved 1003,2004
+// whole cells: fills 0, glyphs 65@0 10@8
 //
 // Windows' console draws a row with ExtTextOutW, ETO_OPAQUE and a dx
 // array: no character is a line break, a tab or a control, each cell is
-// as wide as the console says, and each is painted in its background
-// first. "A\n\tB" in the system face at a 10-pixel advance is four cells,
+// as wide as the console says, and the row's box is painted in the
+// background first, so no glyph reaching past its cell is erased. "A\n\tB" in the system face at a 10-pixel advance is four cells,
 // the line feed and the tab drawn as their own glyphs (10 and 9).
 
 using System;
@@ -34,14 +35,20 @@ static class Program
     {
         Recorder t = new Recorder();
         Graphics g = new Graphics(t, 0, 0, new Rectangle(0, 0, 200, 50));
-        Font system = new Font(FontFamily.GenericMonospace, 16);
+        Font system = new Font("System", 16);
         g.DrawGlyphsOpaque("A\n\tB", system, Color.White, Color.Black, 0, 0, 10);
         Console.WriteLine("fills " + string.Join(" ", t.Fills));
         Console.WriteLine("glyphs " + string.Join(" ", t.Glyphs));
         Recorder moved = new Recorder();
         Graphics h = new Graphics(moved, 1000, 2000, new Rectangle(1000, 2000, 50, 50));
         h.TranslateTransform(3, 4);
-        h.DrawGlyphsOpaque("Z", system, Color.White, Color.Black, 0, 0, 8);
+        h.DrawGlyphsOpaque("Z", system, Color.White, Color.Black, 0, 0, 9);
         Console.WriteLine("moved " + moved.Fills[0].Split(',')[0] + "," + moved.Fills[0].Split(',')[1]);
+        // The system face in its own 8-by-16 cell: an opaque glyph a cell,
+        // and no fill under them.
+        Recorder whole = new Recorder();
+        Graphics w = new Graphics(whole, 0, 0, new Rectangle(0, 0, 100, 50));
+        w.DrawGlyphsOpaque("A\n", system, Color.White, Color.Black, 0, 0, 8);
+        Console.WriteLine("whole cells: fills " + whole.Fills.Count + ", glyphs " + string.Join(" ", whole.Glyphs));
     }
 }
