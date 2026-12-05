@@ -166,7 +166,7 @@ static class WinSeat
 
     // Windows' messages.
     const int WmMove = 0x3, WmSize = 0x5, WmActivate = 0x6, WmPaint = 0xF, WmClose = 0x10, WmEraseBkgnd = 0x14;
-    const int WmSysColorChange = 0x15, WmSettingChange = 0x1A, WmSetCursor = 0x20, WmGetMinMaxInfo = 0x24;
+    const int WmSysColorChange = 0x15, WmSettingChange = 0x1A, WmSetCursor = 0x20, WmMouseActivate = 0x21, WmGetMinMaxInfo = 0x24;
     const int WmWindowPosChanged = 0x47, WmDisplayChange = 0x7E, WmSetIcon = 0x80;
     const int WmKeyDown = 0x100, WmKeyUp = 0x101, WmChar = 0x102, WmDeadChar = 0x103;
     const int WmSysKeyDown = 0x104, WmSysKeyUp = 0x105, WmSysChar = 0x106, WmSysDeadChar = 0x107;
@@ -192,6 +192,7 @@ static class WinSeat
         public bool Shown, Painted, DoubleClicks, Tracking, Sizing;
         public bool Disabled;                   // EnabledSet: kept through every restyle
         public int Owner;                       // OwnerSet: the owner's id, 0 for none
+        public int MouseActivate = 1;           // ClickActivation: WM_MOUSEACTIVATE's answer (MA_NOACTIVATE 3, ...)
         public int MinW, MinH;
         public nuint Dib, Dc;
         public nuint Bits;                      // the DIB's pixels: W * H words, 0x00RRGGBB, top row first
@@ -399,8 +400,18 @@ static class WinSeat
                 Queue(10, id, 0, 0);
                 return 0;
             case WmActivate:
-                Queue(9, id, ((int)wParam & 0xFFFF) != 0 ? 1 : 0, 0);
+            {
+                // A whether it gains the focus; B how, Windows' own word:
+                // WA_ACTIVE 1, WA_CLICKACTIVE 2 (the kernel's seat's b).
+                int how = (int)wParam & 0xFFFF;
+                Queue(9, id, how != 0 ? 1 : 0, how);
                 return 0;
+            }
+            case WmMouseActivate:
+                // The window's ClickActivation: MA_NOACTIVATE for one that is
+                // shown without being made active (a tooltip).
+                if (w.MouseActivate != 1) return (nuint)w.MouseActivate;
+                break;
             case WmEnterSizeMove:
                 w.Sizing = true;
                 break;
@@ -1474,7 +1485,7 @@ static class WinSeat
             case SeatIoctl.Show:
                 w = Selected();
                 if (w == null) return -BadF;
-                ShowWindow(w.Hwnd, 5);                       // SW_SHOW
+                ShowWindow(w.Hwnd, w.MouseActivate >= 3 ? 4 : 5);   // SW_SHOWNOACTIVATE for a window never activated, else SW_SHOW
                 if (!w.Shown && !w.Painted) { w.Painted = true; Queue(8, w.Id, 0, Pack(w.W, w.H)); }
                 w.Shown = true;
                 return 0;
@@ -1517,7 +1528,15 @@ static class WinSeat
                 if (w != null) SetWindowPos(w.Hwnd, arg != 0 ? Topmost : NotTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
                 return 0;
             case SeatIoctl.Desktop: case SeatIoctl.NoTaskbar: case SeatIoctl.ReserveBottom: case SeatIoctl.BindCursor:
-            case SeatIoctl.HitCursor: case SeatIoctl.ClickActivation: case SeatIoctl.ReloadSettings: case SeatIoctl.VanishPointer:
+            case SeatIoctl.ClickActivation:
+            {
+                // {window, answer}: how a press activates it (WM_MOUSEACTIVATE).
+                Window? clicked;
+                if (!_windows.TryGetValue(LoadInt((nuint)arg), out clicked)) return -BadF;
+                clicked.MouseActivate = LoadInt((nuint)arg + 4);
+                return 0;
+            }
+            case SeatIoctl.HitCursor: case SeatIoctl.ReloadSettings: case SeatIoctl.VanishPointer:
             case SeatIoctl.MenuReady: case SeatIoctl.MenuEnd: case SeatIoctl.WatchWindows: case SeatIoctl.WatchPointer:
             case SeatIoctl.ForegroundAllow: case SeatIoctl.ForegroundLock:
                 return 0;

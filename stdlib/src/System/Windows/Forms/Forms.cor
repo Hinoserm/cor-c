@@ -7929,10 +7929,13 @@ public static class Application
             // passed for its own owner.
             for (int depth = 0; back != null && (back.IsClosed || back == dialog || !back.Visible) && depth < 64; depth++) back = back.ModalOwner;
             if (!wasActive || back == null || !back.Visible || back.ModalBlocked || back.WindowState == FormWindowState.Minimized) return;
-            if (focused != null && focused.FindForm() == back && focused.Visible && focused.Enabled) back.LastFocus = focused;
+            if (back.LastFocus == null && focused != null && focused.FindForm() == back && focused.Visible && focused.Enabled) back.LastFocus = focused;
             try { back.Activate(); } catch (IOException) { }
-            // The owner active now, with its own focus (LastFocus).
-            Activated(back);
+            // The owner active now, with its own focus (LastFocus), at once:
+            // the keys after the dialog are its. Its Activated event comes
+            // with the seat's activation, once, as WM_ACTIVATE brings it.
+            _active = back;
+            GiveFocus(back);
         };
         try { return Loop(dialog); }
         finally
@@ -7942,15 +7945,19 @@ public static class Application
         }
     }
 
-    /// The topmost dialog of this program, if one is running: what a press on
-    /// a shut-out window brings up when no dialog was shown for it.
+    /// The topmost dialog of this program, if one is running: what a shut-out
+    /// window taking the focus or restored from the taskbar brings up when no
+    /// dialog was shown for it (a press on one the seat itself sends to its
+    /// enabled popup).
     static Form? TopModal()
     {
         for (int i = _forms.Count - 1; i >= 0; i--) { Form d = _forms[i]; if (d.ModalEnd != null && !d.ModalBlocked && !d.IsClosed && d.Visible) return d; }
         return null;
     }
 
-    /// The dialog to bring up for a press on `blocked`: the newest shown for
+    /// The dialog to bring up for `blocked` taking the focus or being restored
+    /// from the taskbar (the seat sends a press on it to its enabled popup
+    /// itself): the newest shown for
     /// it, or for that dialog in turn while it is shut out itself -- the
     /// enabled popup at the end of the chain (DWP_GetEnabledPopup) -- else
     /// the topmost dialog.
@@ -7986,13 +7993,17 @@ public static class Application
     static void Activated(Form f)
     {
         _active = f;
-        if (_focus == null || _focus.FindForm() != f)
-        {
-            Control? last = f.LastFocus;
-            if (last != null && (last.FindForm() != f || !last.Visible || !last.Enabled)) last = null;
-            SetFocus(last ?? Form.FirstFocusable(f) ?? f);
-        }
+        GiveFocus(f);
         f.RaiseActivated();
+    }
+
+    /// The focus into `f`, if it is elsewhere: its own control, or its first.
+    static void GiveFocus(Form f)
+    {
+        if (_focus != null && _focus.FindForm() == f) return;
+        Control? last = f.LastFocus;
+        if (last != null && (last.FindForm() != f || !last.Visible || !last.Enabled)) last = null;
+        SetFocus(last ?? Form.FirstFocusable(f) ?? f);
     }
 
     /// `f` left: the control that had its focus kept for its return.
@@ -8127,8 +8138,8 @@ public static class Application
         // A WINDOW SHUT OUT BY A DIALOG (ModalBlocked). The seat has it
         // disabled (SetEnabled): its presses reach no one, the main button's
         // bringing up its enabled popup, and a focus asked for it goes there.
-        // What still comes here -- its taking the focus, a press from a seat
-        // that does not disable (WinSeat leaves it to Windows, which does) --
+        // What still comes here -- its taking the focus, a restore from the
+        // taskbar, a press the seat let through before it was disabled --
         // brings the dialog up instead; the rest of the mouse, its caption
         // buttons and the seat's scroll bars do nothing there. Painting and
         // sizing go on.
@@ -8310,11 +8321,16 @@ public static class Application
                     // 1, or WA_CLICKACTIVE 2 when a press gave it (a console
                     // ignores that click, winsrv 0x5FFB5ED4) -- and 0
                     // (WA_INACTIVE) for one losing it.
+                    // A window procedure that marks it Handled keeps .NET's
+                    // Activated and Deactivate from it, as one that does not
+                    // pass WM_ACTIVATE on. A form never activated (shown
+                    // without activation) has neither.
                     Message activate = m;
                     activate.B = m.A == 0 ? 0 : m.B == 2 ? 2 : 1;
                     f!.DispatchRaw(ref activate);
+                    if (activate.Handled || f!.StaysInactive) break;
                 }
-                if (m.A != 0) { if (!f!.StaysInactive) Activated(f!); }
+                if (m.A != 0) Activated(f!);
                 else { Deactivated(f!); f!.RaiseDeactivate(); }
                 break;
             case 11:
