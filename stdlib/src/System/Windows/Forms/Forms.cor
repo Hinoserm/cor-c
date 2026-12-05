@@ -8288,6 +8288,17 @@ public static class Application
             }
             case 9:
                 if (m.A == 0 && PanScroll.Active) PanScroll.End();
+                {
+                    // WM_ACTIVATE to the window procedure first, as Windows
+                    // sends it before .NET raises Activated from it: A says
+                    // whether the window gains the focus, B how -- WA_ACTIVE
+                    // 1, or WA_CLICKACTIVE 2 when a press gave it (a console
+                    // ignores that click, winsrv 0x5FFB5ED4) -- and 0
+                    // (WA_INACTIVE) for one losing it.
+                    Message activate = m;
+                    activate.B = m.A == 0 ? 0 : m.B == 2 ? 2 : 1;
+                    f!.DispatchRaw(ref activate);
+                }
                 if (m.A != 0) Activated(f!);
                 else { Deactivated(f!); f!.RaiseDeactivate(); }
                 break;
