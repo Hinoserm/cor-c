@@ -5216,7 +5216,10 @@ public static partial class Runtime
     /// frame pointer and source site, a name blob's address
     /// (Lowering.InternNameBytes). The frame chain begins with its callers;
     /// the explicit site preserves the leaf even when Capture is inlined.
-    public static void Capture(object thrown, nuint frame, nuint site) {
+    /// And Exception's descriptor and its site field's offset, constants of
+    /// the compile's, which the collector's cut needs (ExceptionSite$).
+    public static void Capture(object thrown, nuint frame, nuint site, nuint exceptionDesc, nuint siteAt) {
+        if (siteAt != 0 && ExceptionSiteAt == 0) ExceptionSite$(exceptionDesc, siteAt);
         // The iterator stop signal has no reader to show a trace to.
         if (thrown is IteratorStopSignal) { return; }
         // Tested and bound at once: a cast after the test was a failure path
@@ -5232,7 +5235,7 @@ public static partial class Runtime
     }
 
     /// EXCEPTION'S DESCRIPTOR AND WHERE ITS SITE FIELD LIES in an exception
-    /// (Exception.ThrownAt$, before it stores the first site): a name blob's
+    /// (Capture, at the first throw: the compile's constants): a name blob's
     /// address in the throwing image, no reference, which the collector's cut
     /// of a module's range clears as it clears references into the range
     /// (Gc.BlockReferencesInto). 0 until then.
@@ -5766,11 +5769,12 @@ public static partial class Runtime
             if (VariantFits(desc, want)) return true;
             if (faces != 0)
             {
-                for (nuint at = faces; ; at = at + w)
+                // The counted list of identity fields (Meta.Entry).
+                nuint count = Meta.Count(faces);
+                for (nuint k = 0; k < count; k++)
                 {
-                    nuint face = Sys.ReadAddress(at);
-                    if (face == 0) break;
-                    if (VariantFits(face, want)) return true;
+                    nuint face = Meta.Entry(faces, k);
+                    if (face != 0 && VariantFits(face, want)) return true;
                 }
             }
         }

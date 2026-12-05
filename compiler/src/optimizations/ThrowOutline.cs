@@ -297,7 +297,7 @@ public sealed class ThrowOutline : IModulePass
                 body.Blocks.Add(b);
                 // THE THROW'S ROW is its caller's return address now: no site.
                 foreach (Instr i in b.Instrs)
-                    if (i.Op == Opcode.Call && i.Callee is { } callee && callee.StartsWith(CaptureCall, StringComparison.Ordinal) && i.Operands.Count == 3)
+                    if (i.Op == Opcode.Call && i.Callee is { } callee && callee.StartsWith(CaptureCall, StringComparison.Ordinal) && i.Operands.Count == 5)
                         i.Operands[2] = new ImmOperand(0, IrTypes.Word);
             }
             // Made once under a name every stub is first given, to read what
@@ -369,5 +369,5 @@ public sealed class ThrowOutline : IModulePass
     public static bool IsStub(string name) => name.Contains(StubMark, StringComparison.Ordinal);
 
     /// <summary>Runtime.Capture's label, as lowering calls it (Lowering.EmitThrow).</summary>
-    private const string CaptureCall = "m_Runtime_Capture_3_";
+    private const string CaptureCall = "m_Runtime_Capture_5_";
 }

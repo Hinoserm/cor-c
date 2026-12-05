@@ -23454,7 +23454,8 @@ public class Exception
     // and nothing the collector marks; but a module's metadata does not
     // outlive the module, and the collector's cut of a module's range clears
     // it as it clears references into the range (Gc.BlockReferencesInto, by
-    // the field Runtime.ExceptionSite$ was told of). Read once (Named).
+    // the field Runtime.Capture is told of: the compile's offset of it, so no
+    // exception's address is ever taken). Read once (Named).
     nuint _siteName;
     nuint[]? _frames;
 
@@ -23495,21 +23496,12 @@ public class Exception
             return;
         }
         if (_reserved) return;
-        // THE FIELD THE COLLECTOR CUTS, told it once, before the first site
-        // is stored (Runtime.ExceptionSite$).
-        if (site != 0 && Runtime.ExceptionSiteAt == 0) NoteSiteField(this);
         _trace = "";
         _site = site == 0 ? "" : null;
         _siteName = site;
         _frames = frames;
     }
 
-    /// Where an exception's site field lies, and Exception's descriptor, for
-    /// the collector's cut of a module's range (Gc.BlockReferencesInto).
-    static void NoteSiteField(Exception e)
-    {
-        Runtime.ExceptionSite$(typeof(Exception).Descriptor$, Sys.AddressOf(ref e._siteName) - Sys.ObjectAddress(e));
-    }
 
     /// A trace given before the throw, which the throw then keeps: a null
     /// dereference is thrown by the runtime (Runtime.NullFault) on behalf of
