@@ -106,14 +106,12 @@ public sealed class BitmapFontFace : FontFace
     /// dfType bit 0, which has no bitmaps).
     public static BitmapFontFace? FromFnt(byte[] d)
     {
-        if (d.Length < 0x76) return null;
+        if (!Accepted(d, 0, d.Length)) return null;
         int version = U16(d, 0);
-        if (version != 0x200 && (version != 0x300 || d.Length < 0x94)) return null;
         BitmapFontFace f = new BitmapFontFace();
         f.Version = version;
         f.Data = d;
         f.Type = U16(d, 0x42);
-        if ((f.Type & 1) != 0) return null;
         f.Points = U16(d, 0x44);
         f.VertRes = U16(d, 0x46);
         f.HorizRes = U16(d, 0x48);
@@ -134,7 +132,6 @@ public sealed class BitmapFontFace : FontFace
         f.LastChar = d[0x60];
         f.DefaultChar = d[0x61];
         f.BreakChar = d[0x62];
-        if (f.LastChar < f.FirstChar || f.PixHeight == 0 || f.Ascent > f.PixHeight) return null;
         int face = (int)U32(d, 0x69);
         if (face > 0 && face < d.Length)
         {
@@ -149,7 +146,6 @@ public sealed class BitmapFontFace : FontFace
         int count = f.LastChar - f.FirstChar + 1;
         int table = version == 0x200 ? 0x76 : 0x94;
         int entry = version == 0x200 ? 4 : 6;
-        if (table + count * entry > d.Length) return null;
         f.Widths = new int[count];
         f.Offsets = new int[count];
         for (int i = 0; i < count; i++)
@@ -231,12 +227,9 @@ public sealed class BitmapFontFace : FontFace
         foreach (long place in FontResources(image))
         {
             int offset = (int)(place >> 32), length = (int)place;
-            // Only a face FromFnt would take: a bitmap (dfType bit 0 clear)
-            // of version 2.0 or 3.0 -- not a vector face, as roman.fon's are.
-            if (length < 0x76) continue;
-            int version = U16(image, offset);
-            if (version != 0x200 && (version != 0x300 || length < 0x94)) continue;
-            if ((U16(image, offset + 0x42) & 1) != 0) continue;
+            // Only a face FromFnt would take (Accepted): never a vector face,
+            // as roman.fon's are, nor a broken one.
+            if (!Accepted(image, offset, length)) continue;
             string? name = NameAt(image, offset, length);
             if (name == null) continue;
             bool seen = false;
@@ -244,6 +237,26 @@ public sealed class BitmapFontFace : FontFace
             if (!seen) names.Add(name);
         }
         return names;
+    }
+
+    /// WHETHER AN FNT RESOURCE IS ONE FromFnt TAKES, read where it lies:
+    /// version 2.0 or 3.0 (3.0 with its longer header), a bitmap (dfType bit
+    /// 0 clear), first character no later than the last, rows to draw, an
+    /// ascent within them, and the whole character table inside it. The one
+    /// test FromFnt and FamiliesInFon both make.
+    static bool Accepted(byte[] d, int at, int length)
+    {
+        if (length < 0x76 || at < 0 || at + length > d.Length) return false;
+        int version = U16(d, at);
+        if (version != 0x200 && (version != 0x300 || length < 0x94)) return false;
+        if ((U16(d, at + 0x42) & 1) != 0) return false;
+        int first = d[at + 0x5F], last = d[at + 0x60];
+        int height = U16(d, at + 0x58), ascent = U16(d, at + 0x4A);
+        if (last < first || height == 0 || ascent > height) return false;
+        int count = last - first + 1;
+        int table = version == 0x200 ? 0x76 : 0x94;
+        int entry = version == 0x200 ? 4 : 6;
+        return table + count * entry <= length;
     }
 
     /// The face name (dfFace) of the FNT resource at `at`, or null.
