@@ -8098,12 +8098,16 @@ public static class Application
     /// whatever happened: the form gone, or the window procedure throwing,
     /// the answer is 0 and the sender never hangs.
     /// </summary>
+    // The first record of a Windows program's message (37), until its second (38).
+    static bool _messagePending;
+    static int _messageWindow, _messageMsg, _messageWParam;
+
     internal static void WindowsMessage(Form? f, int window, int msg, long wParam, long lParam, uint token)
     {
         Message m = new Message();
         m.Kind = 37; m.Window = window; m.HWnd = window; m.Msg = msg;
         m.WParam = (nint)wParam; m.LParam = (nint)lParam;
-        try { if (f != null && !f.IsClosed) f.DispatchRaw(ref m); }
+        try { if (f != null && !f.IsClosed && !(_crashing && f != _crashBox)) f.DispatchRaw(ref m); }
         finally
         {
             if (token != 0) { try { Seat.Current.MessageReply(token, (int)m.Result); } catch (IOException) { } }
@@ -8263,7 +8267,7 @@ public static class Application
     static void Dispatch(ref Message m)
     {
         Form? f = FormOf(m.Window);
-        if (_crashing && f != null && f != _crashBox) return;
+        if (_crashing && f != null && f != _crashBox && m.Kind != 37 && m.Kind != 38) return;
         // THE EVENTS THAT BELONG TO NO WINDOW: a key for whatever has focus,
         // the window list changing, an inspection, the pointer moving, and
         // the screen changing size; and a drag of this program's over a
@@ -8271,7 +8275,7 @@ public static class Application
         // else names a window and is dropped when that window has gone.
         if (f == null && (m.Kind < Seat.DragBridgeEnterEvent || m.Kind > Seat.DragBridgeDropEvent) && m.Kind != 1 && m.Kind != 11 && m.Kind != 12 && m.Kind != 13
             && m.Kind != 14 && m.Kind != 15 && m.Kind != 16 && m.Kind != 17
-            && m.Kind != 23 && m.Kind != 24 && m.Kind != 25 && m.Kind != 28
+            && m.Kind != 23 && m.Kind != 24 && m.Kind != 25 && m.Kind != 28 && m.Kind != 37 && m.Kind != 38
             && m.Kind != Seat.ClipboardChanged && m.Kind != Seat.ClipboardRender && m.Kind != Seat.ClipboardLost
             && m.Kind != Seat.FontsChanged && m.Kind != Seat.WorkAreaChanged && m.Kind != Seat.ModeTrialEnded
             && m.Kind != Seat.TimerElapsed && m.Kind != Seat.HotKeyPressed
@@ -8588,6 +8592,27 @@ public static class Application
                 // A press on one of this thread's notification-area icons.
                 NotifyIcon.Notify(m.A, m.Window, Seat.LowSigned(m.B), Seat.HighSigned(m.B));
                 break;
+            case 37:
+                // A Windows program's message to a window (SendMessage,
+                // PostMessage): msg and wParam here, the token and lParam in
+                // the record the seat puts right behind it (38).
+                _messageWindow = m.Window; _messageMsg = m.A; _messageWParam = m.B; _messagePending = true;
+                break;
+            case 38:
+            {
+                // The rest of it: the token (0 posted, else a sender waits)
+                // and lParam. Dispatched now, answered whatever happens --
+                // even for a window gone, so no sender hangs.
+                uint token = (uint)m.A;
+                if (!_messagePending || _messageWindow != m.Window)
+                {
+                    if (token != 0) { try { Seat.Current.MessageReply(token, 0); } catch (IOException) { } }
+                    break;
+                }
+                _messagePending = false;
+                WindowsMessage(f, m.Window, _messageMsg, _messageWParam, m.B, token);
+                break;
+            }
             case 22:
                 // WM_SYSCOMMAND: a caption button, the caption double-clicked,
                 // the caption icon pressed (A SC_MOUSEMENU | HTSYSMENU, B the
