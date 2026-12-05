@@ -24409,8 +24409,10 @@ public sealed partial class Binder
             // one, the companion is loaded only when demanded -- a library
             // unit calling Type.GetElementType found no SystemType and
             // reported no member, where the same source compiled whole bound.
+            // Not marked Used by the lookup, which may still refuse it (Use,
+            // below, where a method of it is taken).
             if (Alias(unmarked.ToString()) is { } primitiveName
-                && TypeCandidate(primitiveName, out TypeSymbol? str) && str is not null)
+                && TypeCandidate(primitiveName, out TypeSymbol? str, use: false) && str is not null)
             {
                 List<MethodSymbol> onString = str.FindMethods(m.Name)
                                                  .Where(x => x.Static && x.Params.Count > 0
@@ -24424,6 +24426,7 @@ public sealed partial class Binder
                 // extension of the name: `u.Log2()` of the program's own
                 // `Log2(this uint)` called uint.Log2.
                 if (!InstanceOfPrimitive(target.Prim, m.Name)) onString.Clear();
+                if (onString.Count > 0) Use(str);
 
                 // NOT WHERE NONE OF THEM TAKES THE CALL (C# 12.8.10.3): the
                 // extensions are tried then, as for a class's methods --
@@ -24487,6 +24490,7 @@ public sealed partial class Binder
                 return extendedValue;
             }
 
+            // (Asked of the index above already, the same key: a test only.)
             if (Alias(unmarked.ToString()) is { } staticsName && TypeCandidate(staticsName, out TypeSymbol? statics, use: false) && statics is not null
                 && statics.FindMethods(m.Name).Any(x => x.Static) && !InstanceOfPrimitive(target.Prim, m.Name))
             {
@@ -25229,9 +25233,12 @@ public sealed partial class Binder
         // AN ENUM WITH A FORMAT, `{kind:X}`: as its ToString(format) is.
         if (value.Symbol is { Kind: TypeKind.Enum } formattedEnum && c.Args.Count == 1)
             return EnumFormatted(hole.Target, formattedEnum, c.Args[0], line, col);
-        if (Alias(value.ToString()) is { } primitive && TypeCandidate(primitive, out TypeSymbol? numbers) && numbers is not null
+        if (Alias(value.ToString()) is { } primitive && TypeCandidate(primitive, out TypeSymbol? numbers, use: false) && numbers is not null
             && numbers.FindMethods("ToString").Any(m => m.Static && TakesFormat(m, 1) && m.Params[0].Type.Prim == value.Prim))
+        {
+            Use(numbers);
             return null;
+        }
         if (value.Symbol is TypeSymbol shape)
         {
             // AN IFormattable IS FORMATTED AS ONE, by ToString(format, null),

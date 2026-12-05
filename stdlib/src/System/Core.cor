@@ -24379,8 +24379,8 @@ public class DuplicateWaitObjectException : ArgumentException
     public DuplicateWaitObjectException(string? message, Exception? innerException) : base(message ?? Duplicate, innerException) { }
 }
 
-/// WHAT T[,] AND T[,,] ARE UNDER System.Array (Collections.cor's
-/// __Rectangular2 and __Rectangular3): their rank, lengths and elements in
+/// WHAT T[,] AND T[,,] ARE UNDER System.Array (__Rectangular2 and
+/// __Rectangular3, below): their rank, lengths and elements in
 /// row-major order, which Array's members ask for, and the non-generic
 /// IList and ICollection a rectangular array is in .NET -- each member that
 /// only a one-dimensional array answers refusing as .NET's does.
@@ -24436,8 +24436,8 @@ abstract class __RectangularArray : Array, IList, ICollection {
 
 // ---- Rectangular arrays -----------------------------------------------------
 //
-// `T[,]` AND `T[,,]`, C#'s rectangular arrays -- here at the bottom of the
-// class library, as the language's own, so any library may make one: the parser writes the type as
+// `T[,]` AND `T[,,]`, C#'s rectangular arrays -- in Core, as the language's
+// own, so any library may make one: the parser writes the type as
 // one of these (Parser.Suffixes), `new T[a, b]` as its constructor and a
 // nested initialiser `{ {1, 2}, {3, 4} }` as its elements in row-major order
 // with the lengths its braces give. One flat array underneath, indexed

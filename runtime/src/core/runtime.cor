@@ -5897,8 +5897,10 @@ public static partial class Runtime
     /// vector arrays (each image's own descriptor of one instantiation)
     /// whose elements are one type, asked again of them -- not "each fits
     /// the other", which an int[] and a uint[] do (the folded integral
-    /// casts); else two reference types each fitting the other (a class or
-    /// an interface fits another both ways only when it is it).
+    /// casts), or whose elements both name no type (pointers) and are alike
+    /// as SameArrayType takes them; else two reference types each fitting
+    /// the other (a class or an interface fits another both ways only when
+    /// it is it).
     /// </summary>
     static bool SameElement(nuint a, nuint b)
     {

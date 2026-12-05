@@ -702,7 +702,7 @@ namespace System.Runtime.InteropServices
                 lengths[d] = Int(); Long();
                 if (lengths[d] < 0) throw new InvalidOperationException("a SAFEARRAY bound of " + lengths[d]);
                 product *= lengths[d];
-                if (product > cells) product = cells + 1L;               // capped: never wraps, never comes back to cells
+                if (product > cells) product = cells + 1L;               // capped: never wraps; stays past cells unless a later bound is 0
             }
             if (product != cells) throw new InvalidOperationException("a SAFEARRAY of " + cells + " cells whose bounds hold another count");
             Int();                                          // the conformance
