@@ -39,6 +39,37 @@ public static class LibraryContractTests
         return o;
     }
 
+    /// <summary>
+    /// An image's unit that calls the library's m_Lib_Run, which it does not
+    /// define: what makes a library one the link uses (LibraryContract.Agree).
+    /// `tls`: the contract's thread-block model (Windows', or 0 for Linux).
+    /// </summary>
+    static ObjectFile User(bool absolute, uint tls = TargetContract.WindowsTlsSlot)
+    {
+        ObjectFile o = new();
+        Section text = new(".text", SectionKind.Code);
+        text.Bytes.AddRange(new byte[] { 0xE8, 0, 0, 0, 0, 0xC3 });
+        text.Relocs.Add(new Relocation(1, "m_Lib_Run", -4, RelocKind.Rel32));
+        o.Sections.Add(text);
+        o.Symbols.Add(new Symbol { Name = "m_User_Run", Section = text, Offset = 0, Size = 6, IsFunction = true });
+        o.Symbols.Add(new Symbol { Name = "m_Lib_Run" });
+        new TargetContract(tls, requiresManagedLayouts: true, requiresCodeGenerationContract: true, absoluteSlots: absolute).Attach(o);
+        ManagedLayoutContract.Attach(o, new[] { new ManagedTypeLayout("type:User", new byte[32]) });
+        Corsac.Lang.X86.X86Cpu.Parse(["--cpu=486"]).Contract.Attach(o);
+        return o;
+    }
+
+    /// <summary>A copy of a library with its contract's export name spoiled: one linked before the contract was carried.</summary>
+    static void Uncontracted(string from, string to)
+    {
+        byte[] bytes = File.ReadAllBytes(from);
+        byte[] name = System.Text.Encoding.ASCII.GetBytes(LibraryContract.Symbol + "\0");
+        int at = bytes.AsSpan().IndexOf(name);
+        Check(at >= 0, "the library names its contract's export");
+        bytes[at + name.Length - 2] = (byte)'_';
+        File.WriteAllBytes(to, bytes);
+    }
+
     /// <summary>A table naming `target` from a metadata field of `kind` (DescriptorLayout: its pending word, a MetaRef).</summary>
     static ObjectFile Naming(bool absolute, string target, DescriptorLayout.FieldKind kind)
     {
@@ -70,14 +101,24 @@ public static class LibraryContractTests
 
             // A LINK OVER ONE OF ANOTHER SLOT ENCODING is refused, naming it; over its own, linked.
             Dictionary<string, string> runtime = new() { ["m_Lib_Run"] = "absolute.dll" };
-            Check(Refused(() => Linker.LinkPe(new[] { ("image", Unit(false)) }, new Linker.PeOptions { Dll = true, Name = "image.dll", RuntimeSymbols = runtime, RuntimeLibraries = new[] { absolute } }),
+            Check(Refused(() => Linker.LinkPe(new[] { ("image", User(false)) }, new Linker.PeOptions { Dll = true, Name = "image.dll", RuntimeSymbols = runtime, RuntimeLibraries = new[] { absolute } }),
                 "absolute.dll: its vtable slots are absolute"), "a relative image over an absolute runtime DLL is refused, naming it");
-            Linker.LinkPe(new[] { ("image", Unit(true)) }, new Linker.PeOptions { Dll = true, Name = "image.dll", RuntimeSymbols = runtime, RuntimeLibraries = new[] { absolute } });
+            Linker.LinkPe(new[] { ("image", User(true)) }, new Linker.PeOptions { Dll = true, Name = "image.dll", RuntimeSymbols = runtime, RuntimeLibraries = new[] { absolute } });
+            // An assembled stub's contract claims nothing (NoTlsClaim): the units' says.
+            ObjectFile stub = new();
+            new TargetContract(TargetContract.NoTlsClaim).Attach(stub);
+            Check(Refused(() => LibraryContract.Agree(new[] { ("stub", stub), ("image", User(false)) }, new[] { absolute }, pe: true), "absolute.dll: its vtable slots are absolute"),
+                "an assembled stub's contract taken for the image's");
+            // A LIBRARY OFFERED AND NOT USED says nothing of the image.
+            ObjectFile alone = User(false);
+            alone.Symbols.RemoveAll(sym => sym.Name == "m_Lib_Run");
+            alone.Sections[0].Relocs.Clear();
+            LibraryContract.Agree(new[] { ("image", alone) }, new[] { absolute }, pe: true);
 
             // A LIBRARY OF OURS WITH NO CONTRACT: older than the relative metadata.
             string old = Path.Combine(work, "old.dll");
-            File.WriteAllBytes(old, Linker.LinkPe(new[] { ("lib", Naming(false, "m_Lib_Run", DescriptorLayout.FieldKind.Code)) }, new Linker.PeOptions { Dll = true, Name = "old.dll" }));
-            Check(Refused(() => LibraryContract.Agree(new[] { ("image", Unit(false)) }, new[] { old }, pe: true), "old.dll: linked before the relative metadata"),
+            Uncontracted(relative, old);
+            Check(Refused(() => LibraryContract.Agree(new[] { ("image", User(false)) }, new[] { old }, pe: true), "old.dll: linked before the relative metadata"),
                 "a runtime DLL with no contract is refused as older");
 
             // A SHARED OBJECT TOO: it exports its contract, and one of another encoding is refused.
@@ -88,19 +129,26 @@ public static class LibraryContractTests
             File.WriteAllBytes(so, Linker.LinkShared(new[] { ("lib", elfUnit) }, "libabs.so"));
             said = ElfReader.ExportedBytes(File.ReadAllBytes(so), LibraryContract.Symbol, TargetContract.Size);
             Check(said is not null && TargetContract.MadeWithAbsoluteSlots(said), "a shared object exports its contract");
-            ObjectFile relativeElf = Unit(false);
-            relativeElf.Sections.RemoveAll(s => s.Name == TargetContract.SectionName);
-            new TargetContract(0, requiresManagedLayouts: true, requiresCodeGenerationContract: true).Attach(relativeElf);
-            Check(Refused(() => LibraryContract.Agree(new[] { ("image", relativeElf) }, new[] { so }, pe: false), "libabs.so: its vtable slots are absolute"),
+            Check(Refused(() => LibraryContract.Agree(new[] { ("image", User(false, 0)) }, new[] { so }, pe: false), "libabs.so: its vtable slots are absolute"),
                 "a relative image over an absolute shared object is refused, naming it");
+            LibraryContract.Agree(new[] { ("image", User(true, 0)) }, new[] { so }, pe: false);
 
             // PE METADATA OVER THE RUNTIME DLL: an identity field reads the IAT
             // slot (no thunk asked); a same-image field is refused, naming its table.
             Dictionary<string, string> descriptors = new() { ["t_Object"] = "relative.dll" };
             byte[] image = Linker.LinkPe(new[] { ("image", Naming(false, "t_Object", DescriptorLayout.FieldKind.Identity)) },
                 new Linker.PeOptions { Dll = true, Name = "identity.dll", RuntimeSymbols = descriptors, RuntimeLibraries = new[] { relative } });
-            Check(!System.Text.Encoding.ASCII.GetString(image).Contains(".text$imports", StringComparison.Ordinal)
-                && Corsac.Lang.Pe.PeReader.ExportsOf(image).Count >= 0, "an identity field linked over the runtime DLL");
+            // No thunk: no `jmp [slot]` (FF 25) in the image; one where the same import is also called.
+            static int Thunks(byte[] image) { int n = 0; for (int i = 0; i + 1 < image.Length; i++) if (image[i] == 0xFF && image[i + 1] == 0x25) n++; return n; }
+            ObjectFile calling = Naming(false, "t_Object", DescriptorLayout.FieldKind.Identity);
+            calling.Sections[0].Bytes.Clear();
+            calling.Sections[0].Bytes.AddRange(new byte[] { 0xE8, 0, 0, 0, 0, 0xC3 });
+            calling.Sections[0].Relocs.Add(new Relocation(1, "t_Object", -4, RelocKind.Rel32));
+            Symbol run = calling.Symbols.First(sym => sym.Name == "m_Lib_Run");
+            calling.Symbols[calling.Symbols.IndexOf(run)] = new Symbol { Name = run.Name, Section = run.Section, Offset = 0, Size = 6, IsFunction = true };
+            byte[] called = Linker.LinkPe(new[] { ("image", calling) },
+                new Linker.PeOptions { Dll = true, Name = "called.dll", RuntimeSymbols = descriptors, RuntimeLibraries = new[] { relative } });
+            Check(Thunks(called) - Thunks(image) == 1, "an import named only by identity fields has a thunk (" + Thunks(image) + ", " + Thunks(called) + ")");
             Check(Refused(() => Linker.LinkPe(new[] { ("image", Naming(false, "t_Object", DescriptorLayout.FieldKind.Same)) },
                 new Linker.PeOptions { Dll = true, Name = "same.dll", RuntimeSymbols = descriptors, RuntimeLibraries = new[] { relative } }), "'tc_Table' names 't_Object'"),
                 "a same-image metadata field naming the runtime DLL's descriptor is refused, naming its table");

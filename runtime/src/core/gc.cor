@@ -176,7 +176,7 @@ public static class Meta
     public static nuint DisplayAt(nuint start, int depth)
     {
         if (depth < 0 || depth > Int(start, DepthWord)) return 0;
-        if (depth < InlineDisplay) return Identity(start + HeadBytes, (nuint)(4 * depth) - HeadBytes);
+        if (depth < InlineDisplay) return Identity(start + HeadBytes, (nuint)(WordBytes * depth) - HeadBytes);
         nuint deep = HeadRef(start, DeepDisplayWord);
         return deep == 0 ? 0 : Entry(deep, (nuint)(depth - InlineDisplay));
     }
@@ -188,7 +188,7 @@ public static class Meta
 #if ABSOLUTE_SLOTS
         return Sys.ReadAddress(anchor + slot * WordSize.Bytes);
 #else
-        return Ref(anchor, slot * 4);
+        return Ref(anchor, slot * (nuint)SlotBytes);
 #endif
     }
 
@@ -10522,8 +10522,8 @@ public static class Gc
         // code, which its relative slots must reach (Platform.MapNearCode).
         nuint deepAt = (nuint)Meta.HeadBytes + slots * (nuint)Meta.SlotBytes;
         nuint deepCount = (nuint)(RevokedDepth - Meta.InlineDisplay);
-        nuint nameAt = deepAt + 4 + deepCount * 4;
-        nuint bytes = nameAt + 4 + 8;
+        nuint nameAt = deepAt + (nuint)Meta.EntriesAt + deepCount * (nuint)Meta.WordBytes;
+        nuint bytes = nameAt + (nuint)Meta.WordBytes + 8;
         nuint table = Platform.MapNearCode(bytes);
         if (table == 0) return 0;
         nuint anchor = table + Meta.HeadBytes;
@@ -10552,13 +10552,13 @@ public static class Gc
         Sys.Write32(table + Meta.Head(Meta.NameWord), (uint)(table + nameAt - anchor));
         Sys.Write32(table + nameAt, 7);
         string named = "Revoked";
-        for (int k = 0; k < 7; k++) Sys.Write8(table + nameAt + 4 + (nuint)k, (byte)named[k]);
+        for (int k = 0; k < 7; k++) Sys.Write8(table + nameAt + (nuint)Meta.WordBytes + (nuint)k, (byte)named[k]);
         for (nuint i = 0; i < slots; i++)
         {
 #if ABSOLUTE_SLOTS
             Sys.WriteAddress(anchor + i * WordSize.Bytes, stub);
 #else
-            Sys.Write32(anchor + i * 4, (uint)(stub - anchor));
+            Sys.Write32(anchor + i * (nuint)Meta.SlotBytes, (uint)(stub - anchor));
 #endif
         }
         _revokedTable = table;

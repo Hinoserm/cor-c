@@ -28,7 +28,7 @@ internal static class ParamClassTests
         return d;
     }
 
-    static (Module Module, Function F, Block Pre, Block Yes) Scan(string wanted, bool phiInYes)
+    static (Module Module, Function F, Block Pre, Block Yes) Scan(string wanted, bool phiInYes, bool tagged = false)
     {
         Module module = new("param-class");
         module.Data.Add(new DataItem("t_List", new byte[8]) { ReadOnly = true });
@@ -61,9 +61,26 @@ internal static class ParamClassTests
         VReg raw = mb.Load(IrType.I32, cursor, 0);
         VReg wide = Word == 8 ? mb.Unary(Opcode.SExt32, RegOperand.Of(raw), IrType.I64) : raw;
         VReg entry = mb.Binary(Opcode.Add, RegOperand.Of(list), RegOperand.Of(wide), IrTypes.Word);
+        Builder compare = mb;
+        Block at = more;
+        if (tagged)
+        {
+            // An open world's identity field (DecodeRef, tagged): bit 0 set,
+            // the word in the slot it names.
+            VReg result = f.NewReg(IrTypes.Word);
+            Block indirect = f.NewBlock("metaslot"), done = f.NewBlock("metadone");
+            more.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = result, Operands = { RegOperand.Of(entry) } });
+            mb.Branch(mb.Binary(Opcode.And, raw, 1), indirect, done);
+            Builder ib = new(f, indirect);
+            indirect.Instrs.Add(new Instr { Op = Opcode.Copy, Dest = result, Operands = { RegOperand.Of(ib.Load(IrTypes.Word, entry, -1)) } });
+            ib.Jump(done);
+            compare = new Builder(f, done);
+            at = done;
+            entry = result;
+        }
         VReg hit = f.NewReg(IrType.I32);
-        more.Instrs.Add(new Instr { Op = Opcode.Eq, Dest = hit, Operands = { RegOperand.Of(entry), new SymOperand(wanted, 0) } });
-        mb.Branch(hit, yes, advance);
+        at.Instrs.Add(new Instr { Op = Opcode.Eq, Dest = hit, Operands = { RegOperand.Of(entry), new SymOperand(wanted, 0) } });
+        compare.Branch(hit, yes, advance);
         new Builder(f, advance).Jump(loop);
         Builder y = new(f, yes);
         if (phiInYes)
@@ -86,6 +103,11 @@ internal static class ParamClassTests
         new Devirtualize().Run(listed);
         Assert(pre.Terminator is { Op: Opcode.Jump, Targets: [Block to] } && ReferenceEquals(to, yes),
             "an interface the parameter's class lists is a yes from the start");
+
+        (Module open, _, Block preOpen, Block yesOpen) = Scan("i_ICollection", phiInYes: false, tagged: true);
+        new Devirtualize().Run(open);
+        Assert(preOpen.Terminator is { Op: Opcode.Jump, Targets: [Block toOpen] } && ReferenceEquals(toOpen, yesOpen),
+            "an interface the parameter's class lists is a yes from the start, its entries read through slots (an open world)");
 
         (Module other, _, Block preOther, Block yesOther) = Scan("i_IOther", phiInYes: false);
         new Devirtualize().Run(other);

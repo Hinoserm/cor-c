@@ -454,9 +454,9 @@ public static partial class Linker
     /// Addend: a long-mode PC-relative one's (R_X86_64_PC32 in relocated
     /// text), whose place is four bytes and left zero, so the RELA entry
     /// takes its addend from here rather than from the place, as every other
-    /// kind's does.
+    /// kind's does. Metadata: a metadata word the loader writes
+    /// (ScanMetaRef), which Linker.LinkModule's check accepts in any module.
     /// </remarks>
-    // Metadata: a metadata word the loader writes (ScanMetaRef): Linker.LinkModule's check names it.
     private sealed record DynReloc(OutputSection Section, uint Offset, string Symbol, RelocKind Kind, bool InPlt, long Addend = 0, bool Metadata = false);
 
     // ---- what needs a GOT slot, a PLT entry, or the loader's help -------

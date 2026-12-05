@@ -158,13 +158,17 @@ ON WINDOWS (made 2026-10-23):
 and the Windows platform library compiled as its own sources (as the kernel
 compiles them, whole), every global exported by its own name, functions and
 data alike -- 9,080 names -- and a DllMain that starts the runtime as a
-static DLL's does. 2.9 MB of code; built in 16 seconds. A shared image this toolchain links (a
-shared object, the runtime DLL; not a kernel module, which agrees with its
-kernel through the kernel's exports) exports its units' native ABI contract
-as `__corsac_abi` (LibraryContract), and a link over such a library refuses
-one whose metadata layout or slot encoding (`--absolute-slots`) is not its
-objects', or one of ours that carries no contract -- linked before the
-relative metadata -- naming the library.
+static DLL's does. 2.9 MB of code; built in 16 seconds.
+
+A shared image this toolchain links (a shared object, the runtime DLL; not a
+kernel module, which agrees with its kernel through the kernel's exports)
+exports its units' native ABI contract as `__corsac_abi` (LibraryContract).
+A link over such a library -- one it uses, exporting a name its objects
+leave undefined -- refuses one whose metadata layout or slot encoding
+(`--absolute-slots`) is not its objects', or one of ours that carries no
+contract (linked before the relative metadata), naming the library. A
+library offered and not used, and one not ours (a C library, a system DLL),
+say nothing of the image.
 
 `--dynamic` on Windows reads the export directory of each DLL in the library
 directory (PeReader) and drops every definition one of them makes, as it

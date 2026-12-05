@@ -276,12 +276,12 @@ public static partial class Linker
                         if (input.Locals.ContainsKey(r.Symbol) || !importSlots.TryGetValue(r.Symbol, out uint metaSlot)) continue;
                         int pending = placedOf.TryGetValue(section, out Placed? holder) ? holder.Bytes.ReadInt32(r.Offset) : 0;
                         DescriptorLayout.FieldKind field = (DescriptorLayout.FieldKind)(pending & 3);
-                        // Named by its table: the symbol whose bytes hold the word.
-                        string table = input.Object.Symbols.FirstOrDefault(sym => sym.Section == section && sym.IsDefined && sym.Offset <= r.Offset && r.Offset < sym.Offset + Math.Max(1, sym.Size))?.Name
+                        // Named by its table, where it is refused: the symbol whose bytes hold the word.
+                        string Table() => input.Object.Symbols.FirstOrDefault(sym => sym.Section == section && sym.IsDefined && sym.Offset <= r.Offset && r.Offset < sym.Offset + Math.Max(1, sym.Size))?.Name
                             ?? section.Name + "+0x" + r.Offset.ToString("x");
                         if ((pending & 3) == 3)
                         {
-                            errors.Add($"{input.Name}: a metadata word of no field kind in '{table}' (+0x{r.Offset:x}), naming '{r.Symbol}'");
+                            errors.Add($"{input.Name}: a metadata word of no field kind in '{Table()}' (+0x{r.Offset:x}), naming '{r.Symbol}'");
                         }
                         else if (field == DescriptorLayout.FieldKind.Identity && r.Addend == 0)
                         {
@@ -291,7 +291,7 @@ public static partial class Linker
                         }
                         else if (field != DescriptorLayout.FieldKind.Code || r.Addend != 0)
                         {
-                            errors.Add($"{input.Name}: '{table}' names '{r.Symbol}'{(r.Addend != 0 ? "+" + r.Addend : "")}, another image's, from a {field} metadata field (+0x{r.Offset:x} of {section.Name}), which reaches only its own image's");
+                            errors.Add($"{input.Name}: '{Table()}' names '{r.Symbol}'{(r.Addend != 0 ? "+" + r.Addend : "")}, another image's, from a {field} metadata field (+0x{r.Offset:x} of {section.Name}), which reaches only its own image's");
                         }
                         continue;
                     }
@@ -532,11 +532,6 @@ public static partial class Linker
     }
 
     /// <summary>
-    /// Every import the inputs name: an undefined global that a relocation
-    /// uses and that is spelt `dll!export`, sorted by DLL and then by name so
-    /// that the same objects make the same image.
-    /// </summary>
-    /// <summary>
     /// The imports that get a thunk, in the imports' order: every one but
     /// those named only by metadata identity fields (DescriptorLayout), which
     /// read the IAT slot and never run the import -- a descriptor another
@@ -569,6 +564,11 @@ public static partial class Linker
         return placedOf;
     }
 
+    /// <summary>
+    /// Every import the inputs name: an undefined global that a relocation
+    /// uses and that is spelt `dll!export` or a runtime DLL's, sorted by DLL and then by name so
+    /// that the same objects make the same image.
+    /// </summary>
     private static List<PeImport> PeImportsOf(List<Input> inputs, Layout layout, List<string> errors, IReadOnlyDictionary<string, string>? runtime)
     {
         SortedDictionary<string, PeImport> found = new(StringComparer.Ordinal);

@@ -21,13 +21,20 @@ public static class LibraryContract
     /// <summary>The exported name the contract's bytes lie at.</summary>
     public const string Symbol = "__corsac_abi";
 
-    /// <summary>The contract the objects' units carry, or null for none (assembly alone).</summary>
+    /// <summary>
+    /// The contract the objects' compiled units carry, or null for none: an
+    /// assembled stub's (NoTlsClaim, flags 0) claims nothing, as
+    /// TargetContract.Validate and the kernel's exports read it.
+    /// </summary>
     public static byte[]? Of(IEnumerable<(string Name, ObjectFile Object)> inputs)
     {
         foreach ((_, ObjectFile o) in inputs)
             foreach (Section s in o.Sections)
                 if (s.Name == TargetContract.SectionName && s.Bytes.Count == TargetContract.Size)
-                    return s.Bytes.ToArray();
+                {
+                    byte[] bytes = s.Bytes.ToArray();
+                    if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(20)) != TargetContract.NoTlsClaim) return bytes;
+                }
         return null;
     }
 
@@ -47,25 +54,39 @@ public static class LibraryContract
     }
 
     /// <summary>
-    /// The libraries a link is over, each of ours held to the objects'
-    /// contract: its layout version and its slot encoding. `pe`: the
-    /// libraries are DLLs (every one a runtime DLL of ours, --windows
-    /// --dynamic); else shared objects, ours by DT_CORSAC_IMAGE, any other
-    /// (a C library) left alone.
+    /// The libraries a link is over, each it USES (one exporting a name the
+    /// objects leave undefined) and that is ours held to the objects'
+    /// contract: its layout version and its slot encoding. A library offered
+    /// and not used -- every file of a library directory is offered -- says
+    /// nothing of the image. Ours: a shared object by DT_CORSAC_IMAGE; a DLL
+    /// by the managed names it exports (a runtime DLL's every global is one).
+    /// Any other -- a C library, a system DLL -- is left alone.
     /// </summary>
     public static void Agree(IEnumerable<(string Name, ObjectFile Object)> inputs, IEnumerable<string> libraries, bool pe)
     {
-        if (Of(inputs) is not byte[] mine) return;
+        List<(string Name, ObjectFile Object)> given = inputs.ToList();
+        if (Of(given) is not byte[] mine) return;
         bool myAbsolute = TargetContract.MadeWithAbsoluteSlots(mine);
+        HashSet<string> defined = new(given.SelectMany(i => i.Object.Symbols).Where(s => s.IsDefined).Select(s => s.Name), StringComparer.Ordinal);
+        HashSet<string> undefined = new(given.SelectMany(i => i.Object.Symbols).Where(s => !s.IsDefined && !defined.Contains(s.Name)).Select(s => s.Name), StringComparer.Ordinal);
         List<string> errors = new();
         foreach (string path in libraries.Distinct(StringComparer.Ordinal))
         {
-            byte[] bytes;
-            try { bytes = File.ReadAllBytes(path); }
-            catch (IOException e) { errors.Add(path + ": " + e.Message); continue; }
-            if (!pe && !ElfReader.IsCorsacImage(bytes)) continue;
-            byte[]? theirs = pe ? PeReader.ExportedBytes(bytes, Symbol, TargetContract.Size) : ElfReader.ExportedBytes(bytes, Symbol, TargetContract.Size);
             string name = Path.GetFileName(path);
+            byte[]? theirs;
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                List<string> exported = pe ? PeReader.ExportsOf(bytes) : ElfReader.ExportsOf(bytes);
+                if (!exported.Any(undefined.Contains)) continue;
+                if (pe ? !exported.Any(Managed) : !ElfReader.IsCorsacImage(bytes)) continue;
+                theirs = pe ? PeReader.ExportedBytes(bytes, Symbol, TargetContract.Size) : ElfReader.ExportedBytes(bytes, Symbol, TargetContract.Size);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or ElfFormatException or IndexOutOfRangeException or ArgumentOutOfRangeException or OverflowException)
+            {
+                errors.Add(name + ": not a library this link can read (" + e.Message + ")");
+                continue;
+            }
             if (theirs is null)
             {
                 errors.Add(name + ": linked before the relative metadata (it exports no " + Symbol + "): build it again with this toolchain");
@@ -88,4 +109,7 @@ public static class LibraryContract
         }
         if (errors.Count != 0) throw new LinkException(errors);
     }
+
+    /// <summary>A managed name this toolchain gives a method or a type (m_, t_): what only a DLL of ours exports.</summary>
+    static bool Managed(string name) => name.StartsWith("m_", StringComparison.Ordinal) || name.StartsWith("t_", StringComparison.Ordinal);
 }

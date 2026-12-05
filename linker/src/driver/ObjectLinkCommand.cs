@@ -481,8 +481,11 @@ public static class ObjectLinkCommand
         // would pass them over (Linker.ConsumedContract). This command links
         // its objects once, so it takes them out here: their memory goes
         // before the image is laid out.
+        // (The native ABI contract stays: a shared link exports it and holds
+        // its libraries to it -- LibraryContract -- and the layout passes it
+        // over; 32 bytes a unit.)
         foreach (var input in inputs)
-            input.Item2.Sections.RemoveAll(section => Linker.ConsumedContract(section.Name)
+            input.Item2.Sections.RemoveAll(section => (Linker.ConsumedContract(section.Name) && section.Name != TargetContract.SectionName)
                 || section.Name == UsesNotes.SectionName
                 || section.Name == InterruptNotes.SectionName
                 || section.Name == X87Notes.SectionName);
