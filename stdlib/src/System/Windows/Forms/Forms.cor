@@ -5037,7 +5037,7 @@ public class TextBox : Control
             // measured once.
             int first = caret, before = 0;
             while (first > 0 && before < third) { first--; before += Font.TextWidth(shown, first, 1); }
-            _first = first;
+            _first = WholeRune(shown, first);
             return;
         }
         if (Font.TextWidth(shown, _first, caret - _first) <= inside) return;
@@ -5049,7 +5049,27 @@ public class TextBox : Control
         while (goal > 0) { int wide = Font.TextWidth(shown, goal - 1, 1); if (span + wide > inside - third) break; span += wide; goal--; }
         int fit = shown.Length, tail = 0;
         while (fit > 0) { int wide = Font.TextWidth(shown, fit - 1, 1); if (tail + wide > inside) break; tail += wide; fit--; }
-        _first = goal < fit ? goal : fit;
+        // THE WHOLE SPANS' WIDTHS, kerning included, as the measure above
+        // and Wine's position of a character take them: the walks summed
+        // characters alone, which kerning leaves a pixel or two off.
+        goal = Settle(shown, goal, caret, inside - third);
+        fit = Settle(shown, fit, shown.Length, inside);
+        _first = WholeRune(shown, goal < fit ? goal : fit);
+    }
+
+    /// The earliest start whose span to `end` is within `room`, by its
+    /// whole width, near the estimate `at`.
+    int Settle(string shown, int at, int end, int room)
+    {
+        while (at < end && Font.TextWidth(shown, at, end - at) > room) at++;
+        while (at > 0 && Font.TextWidth(shown, at - 1, end - at + 1) <= room) at--;
+        return at;
+    }
+
+    /// An index off the middle of a surrogate pair: its start.
+    static int WholeRune(string s, int at)
+    {
+        return at > 0 && at < s.Length && char.IsLowSurrogate(s[at]) && char.IsHighSurrogate(s[at - 1]) ? at - 1 : at;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -5220,9 +5240,10 @@ public class TextBox : Control
         // they set is a WM_SETTEXT, not the box's edit.
         bool own = _owning;
         _owning = false;
-        // A Text the program set shows from its start, as WM_SETTEXT resets
-        // the edit control's scroll.
-        if (!own) { ClearUndo(); _first = 0; }
+        // A Text the program set shows from its start, the caret there, as
+        // WM_SETTEXT leaves the edit control (Wine's EDIT_WM_SetText: the
+        // scroll 0, the selection 0, 0).
+        if (!own) { ClearUndo(); _first = 0; _caret = 0; _anchor = 0; }
         _caret = Clamp(_caret); _anchor = Clamp(_anchor);
         base.OnTextChanged(e);
     }
@@ -5232,17 +5253,19 @@ public class TextBox : Control
         // The boundary nearest the click: walk the text, from the first
         // character shown (_first), until the next letter's middle is past
         // the pointer. Outside the box -- a drag past its edge -- one
-        // character beyond the last shown on that side, so the text scrolls
-        // a character at a time as the edit control's does, not to the end.
+        // character beyond the last shown on that side: the caret steps a
+        // character a move (the view then scrolls by its third), never to
+        // the text's end.
         string shown = Shown();
         int at = _first > shown.Length ? shown.Length : _first, edge = 4;
         if (x < 0) return Clamp(at - 1);
         int right = Width - 4;
+        bool outside = x >= Width;
 
         while (at < shown.Length)
         {
             int wide = Font.TextWidth(shown, at, 1);
-            if (x > right && edge + wide > right) return Clamp(at + 1);
+            if (outside && edge + wide > right) return Clamp(at + 1);
             if (x < edge + (wide + 1) / 2) { break; }
             edge += wide;
             at++;
