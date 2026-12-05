@@ -93,7 +93,10 @@
 //   +4W   flags: young (allocated in since the last collection)
 //   +5W   the live bytes the last sweep of it found
 //   +6W   the live blocks the last sweep of it found
-//   +8W   the first block (8-aligned on both word sizes)
+//   +7W.. the largest hole, a page's class, free list, neighbours, owner,
+//         the chunk before it, its heap, and its mark bits' stamp, place
+//         and (a dedicated chunk's) one word: HeapChunks' constants
+//   +20W  the first block (sixteen-aligned on both word sizes)
 //
 // The record is not a block and is never swept.
 
@@ -628,8 +631,9 @@ public static class Gc
     // table and sweeps every chunk to find that out costs the whole heap each
     // time. So the collector is generational -- and stays non-moving, since
     // the stacks are read word by word and nothing may move -- by STICKY
-    // MARKS: a block that survives a collection keeps its mark and scanned
-    // flags and is OLD; one allocated since carries neither and is YOUNG.
+    // MARKS: a block that survives a collection keeps its mark bit (in its
+    // chunk's side bitmap, "the mark bits") and its header's scanned flag
+    // and is OLD; one allocated since carries neither and is YOUNG.
     //
     // A MINOR collection marks only what is young and reachable. Its roots
     // are the ordinary ones, the CARDS -- a byte for every kilobyte of the
@@ -644,9 +648,10 @@ public static class Gc
     // have their start tables built and are swept; the free lists of the
     // others are left as they are.
     //
-    // A MAJOR collection clears every mark as it builds the start tables and
-    // then runs as a whole-heap one always has; its survivors keep their marks
-    // and are old. One runs when the live heap has grown by the pacing's
+    // A MAJOR collection trusts no chunk's marks but its own: a chunk's bits
+    // are cleared at its first mark of the cycle (Gc.EnsureMarks, by its
+    // stamp), and the cycle then runs as a whole-heap one always has; its
+    // survivors keep their marks and are old. One runs when the live heap has grown by the pacing's
     // measure since the last (NextIsMinor), first of all, when asked for
     // (GC.Collect), when memory ran out, and after anything that makes the
     // old generation's marks untrustworthy (an abandoned cycle, a record of
@@ -1360,13 +1365,20 @@ public static class Gc
     /// (a 32-bit counter, some years of cycles) every chunk's start and mark
     /// stamps are made no cycle's, so no stamp left from 2^32 cycles ago can
     /// alias the new numbers, and nothing completed counts as old: the cycle
-    /// is a major (CycleWraps), as JSC resets every block when its version wraps.
+    /// is a major (CycleWraps), as JSC resets every block when its version
+    /// wraps. The barrier's segments too (InstallSegment moves a segment on
+    /// only from an older cycle): each made cycle 0's, but one mid-install.
     /// </summary>
     static void NextCycle()
     {
         if (CycleWraps())
         {
             HeapChunks.ForgetCycles();
+            for (nuint i = 0; _segs != 0 && i < _segsCount; i++)
+            {
+                nuint seg = Sys.ReadAddress(_segs + i * WordSize.Bytes);
+                if (Sys.ReadAddress(seg + SegCycle) != SegInstalling) Sys.WriteAddress(seg + SegCycle, 0);
+            }
             _cycle = 1;
             _lastMajor = 0;
             _lastCompleted = 0;
@@ -6499,6 +6511,7 @@ public static class Gc
         if (_heapCheck) Forget(block);
         ZeroWords(block + HeaderBytes, block + size);
         StampClass(block, size, FlagFree);
+        Unmark(page, block);
         nuint slot = OwnListSlot(page, tb);
         nuint owner = HeapChunks.Owner(page);
         // ONTO THE THREAD'S OWN LIST, a list it was charged for (Charge):
@@ -8464,7 +8477,9 @@ public static class Gc
                 nuint waited = _cycle;
                 cannotWait = !WaitOutCycle();
                 if (cannotWait) RefusedAllocations = RefusedAllocations + 1;
-                early = !cannotWait && waited <= failedAt;
+                // The one cycle under way at the first shortfall (==, not <=:
+                // a counter's wrap numbers every later one below it).
+                early = !cannotWait && waited == failedAt;
             }
             else early = CollectedNothing(ref givenUp);
 
@@ -8651,7 +8666,7 @@ public static class Gc
                     attempt = 2;
                     continue;
                 }
-                if (waited <= failedAt)
+                if (waited == failedAt)
                 {
                     attempt = attempt - 1;
                     continue;
@@ -9718,8 +9733,8 @@ public static class Gc
         // costs. Only this thread may touch this buffer, so nothing is held.
         //
         // NOT TO BE ANSWERED FOR IN THE MIDDLE (Tls.InAlloc, as in Alloc): a
-        // collector stamping this buffer's objects for the thread, or
-        // unmarking them, reads the pointer this is about to move.
+        // collector stamping this buffer's objects for the thread reads the
+        // pointer this is about to move.
         //
         // AND KNOWN WITHOUT THE CHUNK INDEX. A block inside this thread's own
         // live buffer is mapped, and its header is this thread's to read; the
@@ -9742,7 +9757,10 @@ public static class Gc
         // Not while a collection is anywhere under way: the block may carry
         // the snapshot's start, and an object bumped into it again would be
         // swept as the one that was freed.
-        if ((SkippedFreePaths & 33) == 0 && Runtime.Marking == 0 && !_sweeping && !_collecting && size >= Smallest && (word & FlagFree) == 0
+        // ITS CHUNK BY THE 4 KB TABLE, for its mark bit (Unmark): where the
+        // table cannot say, the block takes the locked way below.
+        nuint rewound = size >= Smallest ? SlotChunk(block) : 0;
+        if ((SkippedFreePaths & 33) == 0 && Runtime.Marking == 0 && !_sweeping && !_collecting && rewound != 0 && (word & FlagFree) == 0
             && block + size == ptr && Sys.ReadAddress(block + size - FooterBytes) == word)
         {
             if (VerifyingFieldFrees)
@@ -9762,6 +9780,7 @@ public static class Gc
             // The fast path's one assumption is that memory above the pointer
             // has never been written; the bytes are cleared here instead.
             ZeroWords(block, ptr);
+            Unmark(rewound, block);
             Sys.WriteAddress(tb + Tls.AllocPtr, block);
             Frees = Frees + 1;
             FreedBytes = FreedBytes + (long)size;
@@ -9823,6 +9842,7 @@ public static class Gc
                     }
                     ZeroWords(block + HeaderBytes, block + bytes);
                     StampClass(block, bytes, FlagFree);
+                    Unmark(page, block);
                     // Back on a list the thread was charged for (Charge).
                     Sys.WriteAddress(block + KindAt, Sys.ReadAddress(slot + WordSize.Bytes));
                     Sys.WriteAddress(slot + WordSize.Bytes, block);
@@ -9972,6 +9992,7 @@ public static class Gc
                 return;
             }
             FreeInPlace(block, size);
+            Unmark(whole, block);
             GcLock.Exit();
             return;
         }
@@ -9993,6 +10014,7 @@ public static class Gc
         {
             ZeroWords(block, _bump);
             _bump = block;
+            // Its bit cleared with the end lowered over it (HeapChunks.SetEnd).
             SyncEnd();
             // The recycling walk resumes at a block start. Left above the
             // lowered bump pointer, it would lie inside whatever is carved
@@ -10084,6 +10106,7 @@ public static class Gc
         }
         ZeroWords(block + HeaderBytes, block + size);
         Sys.WriteAddress(block, size | FlagFree);
+        Unmark(page, block);
         Sys.WriteAddress(block + KindAt, Sys.ReadAddress(slot + WordSize.Bytes));
         Sys.WriteAddress(slot + WordSize.Bytes, block);
         Frees = Frees + 1;
@@ -10457,6 +10480,7 @@ public static class Gc
         if (GcThreads.BufferHolding(block) != 0 && GcThreads.Others())
         {
             FreeInPlace(block, size);
+            Unmark(owning, block);
             return;
         }
         Merge(block);
@@ -12780,6 +12804,7 @@ public static class Gc
         {
             return;
         }
+        Unmark(chunk, block);
 
         nuint first = HeapChunks.First(chunk);
         nuint end = HeapChunks.End(chunk);
@@ -13561,12 +13586,12 @@ public static class Gc
             return;
         }
 
-        // NOTHING IN A LEAF TO FOLLOW: marked and scanned at once, by one
-        // compare-and-swap that sets both, where it took two -- a string's
-        // or an array of numbers' mark was two locked instructions. Its kind
-        // is read first: a live block's never changes, and a free block's
-        // word there is a link, a multiple of eight that KindLeaf is not --
-        // and the swap refuses a free block anyway. A word pointing at a free
+        // NOTHING IN A LEAF TO FOLLOW: marked and scanned at once -- its bit
+        // set, then its scan flag written by the one thread that set it
+        // (MarkBlock), and never queued. Its kind is read first: a live
+        // block's never changes, and a free block's word there is a link, a
+        // multiple of eight that KindLeaf is not -- and the mark refuses a
+        // free block anyway. A word pointing at a free
         // block is a number that happens to look like a pointer.
         bool leaf = Sys.ReadAddress(block + KindAt) == KindLeaf;
         if (home == 0 || !MarkBlock(home, block, leaf, tail))
@@ -13595,7 +13620,7 @@ public static class Gc
     /// one past a payload's end is still its block, as SnapshotBlockIn has
     /// it -- and it is one only if its header says the class's size: the
     /// page's tail not yet laid out, its header, its start table, are not.
-    /// Free blocks pass here and are refused by the mark (MarkFlags).
+    /// Free blocks pass here and are refused by the mark (MarkBlock).
     ///
     /// NO START BITS: ONLY WITH THE WORLD STOPPED (MarkWord asks it only when
     /// the cycle is not concurrent), when every block a page holds was there
@@ -13737,20 +13762,58 @@ public static class Gc
     /// The chunk's mark bits where its stamp vouches for them, else 0.
     static nuint ValidMarksOf(nuint chunk) { return MarksValid(chunk) ? HeapChunks.MarksOf(chunk) : 0; }
 
+    /// <summary>
+    /// FREED BY HAND, ITS MARK GOES WITH IT: the bits' invariant -- a set bit
+    /// only on an allocated block its cycle marked -- holds through the
+    /// sweeps, which free only what is unmarked, but a free between cycles
+    /// takes a block a cycle marked. Left set, the bit outlives the block: a
+    /// young object laid at the same granule is taken for old by the next
+    /// minor cycle (a valid stamp is not reset), never traced, and what only
+    /// it holds is swept. Whatever the stamp says -- a stale bit cleared is
+    /// harmless, and one the next claim would clear costs one CAS. Frees
+    /// never run while a cycle marks (Free refuses then), so nothing races
+    /// the bit but a claim clearing it too.
+    /// </summary>
+    static void Unmark(nuint chunk, nuint block)
+    {
+        nuint marks = chunk == 0 ? 0 : HeapChunks.MarksOf(chunk);
+        if (marks != 0) HeapChunks.ClearBit(chunk, marks, block);
+    }
+
+    /// The chunk of `block` by the 4 KB table (HeapChunks.SlotTable), with no
+    /// lock, as the frees on a thread's own memory read it: 0 where the
+    /// table cannot say -- none, or outside its window in long mode.
+    static nuint SlotChunk(nuint block)
+    {
+        nuint slots = HeapChunks.SlotTable;
+        if (slots == 0) return 0;
+#if TARGET_64BIT
+        if (!HeapChunks.InSlotWindow(block)) return 0;
+#endif
+        return Sys.ReadAddress(slots + (block >> 12) * WordSize.Bytes);
+    }
+
     static long _markBitReports;
 
     /// <summary>
     /// Corsac.GC.Verify, after a chunk's sweep: THE BITS' INVARIANT -- in a
     /// chunk whose stamp vouches for its marks, every set bit is on a block
-    /// the sweep kept (a header with a size, not free). A bit anywhere else
-    /// would mark whatever is laid there next: a freed block's bit left set,
-    /// or a reset that missed a word.
+    /// the sweep kept (a header with a size, not free), at a block's start
+    /// (a start bit of this cycle's table, where the table is this cycle's),
+    /// and none lies at or above the end, up to the table's last word. A
+    /// bit anywhere else would mark whatever is laid there next: a freed
+    /// block's bit left set, an end lowered over bits, a reset that missed
+    /// a word.
     /// </summary>
     static void VerifyMarkBits(nuint chunk)
     {
         nuint marks = ValidMarksOf(chunk);
         if (marks == 0 || _markBitReports >= 20) return;
-        nuint words = (HeapChunks.End(chunk) - chunk + 8 * 8 * WordSize.Bytes - 1) / (8 * 8 * WordSize.Bytes);
+        nuint first = HeapChunks.First(chunk);
+        nuint end = HeapChunks.End(chunk);
+        nuint starts = HeapChunks.StartsCycle(chunk) == _cycle ? HeapChunks.Starts(chunk) + WordSize.Bytes : 0;
+        bool dedicated = HeapChunks.IsDedicated(chunk);
+        nuint words = dedicated ? 1 : (HeapChunks.Limit(chunk) - chunk + 8 * 8 * WordSize.Bytes - 1) / (8 * 8 * WordSize.Bytes);
         for (nuint i = 0; i < words; i++)
         {
             nuint bits = Sys.ReadAddress(marks + i * WordSize.Bytes);
@@ -13759,12 +13822,20 @@ public static class Gc
                 if ((bits & ((nuint)1 << b)) == 0) continue;
                 bits = bits & ~((nuint)1 << b);
                 nuint block = chunk + (i * 8 * WordSize.Bytes + (nuint)b) * 8;
-                if (block < HeapChunks.First(chunk) || block >= HeapChunks.End(chunk)) continue;
-                nuint header = Sys.ReadAddress(block);
-                if ((header & FlagFree) == 0 && (header & SizeMask) >= LeastBlock) continue;
-                SayNumber("gc verify mark bits: a set bit off a live block, chunk ", chunk);
+                string? why = null;
+                nuint header = 0;
+                if (block < first || block >= end || dedicated && block != first) why = "gc verify mark bits: a set bit outside the chunk's blocks, chunk ";
+                else
+                {
+                    header = Sys.ReadAddress(block);
+                    if ((header & FlagFree) != 0 || (header & SizeMask) < LeastBlock) why = "gc verify mark bits: a set bit off a live block, chunk ";
+                    else if (starts != 0 && !HeapChunks.TestBit(chunk, starts, block)) why = "gc verify mark bits: a set bit inside a block, not at its start, chunk ";
+                }
+                if (why == null) continue;
+                SayNumber(why, chunk);
                 SayNumber("gc verify mark bits:   at ", block);
                 SayNumber("gc verify mark bits:   header ", header);
+                SayNumber("gc verify mark bits:   end ", end);
                 SayNumber("gc verify mark bits:   chunk stamp ", HeapChunks.MarkCycle(chunk));
                 _markBitReports = _markBitReports + 1;
                 if (_markBitReports >= 20) return;
@@ -13801,6 +13872,16 @@ public static class Gc
             }
             for (int i = 0; i < spin; i++) Sys.Pause();
             if (spin < 1024) spin = spin * 2;
+            // A CLAIMER PREEMPTED in its memset holds every marker of the
+            // chunk: past the backoff's cap, the processor is given away
+            // (YieldHook) where this thread may -- one processor, a kernel's
+            // marker spinning out its slice behind a thread that cannot run.
+            // Not with the heap lock held or preemption refused (as above).
+            else if (YieldHook != 0 && !GcLock.HeldByMe() && Sys.ThreadBlock() != 0
+                && Sys.ReadAddress(Sys.ThreadBlock() + Tls.PreemptCount) == 0)
+            {
+                Sys.Call(YieldHook, 0, 0, 0);
+            }
         }
     }
 
@@ -13832,12 +13913,14 @@ public static class Gc
     /// a locked compare-and-swap: one locked instruction a marked object, the
     /// second of two, and a locked instruction is a full fence on top of its
     /// own twenty-odd cycles. The swap is not needed here. A block is queued
-    /// once, by the thread whose swap marked it (MarkWord), so whoever pops
-    /// it is the only one to claim it from a queue; the header's one other
-    /// writer while it is marked and unscanned is RescanMarked, which adds
-    /// the same flag -- so the store can lose nothing but that flag, which
-    /// it sets itself -- and at worst the block is scanned twice, which
-    /// marks nothing twice (MarkWord refuses a marked block). Nothing frees,
+    /// once, by the thread whose bit swap marked it (MarkBlock), so whoever
+    /// pops it is the only one to claim it from a queue; the header's other
+    /// writers while it is marked and unscanned are that same thread's
+    /// fresh flag (MarkBlock), written before it queued the block, and
+    /// RescanMarked, which adds the same flag -- so the store can lose
+    /// nothing but that flag, which it sets itself -- and at worst the block
+    /// is scanned twice, which marks nothing twice (MarkBlock refuses a
+    /// marked block). Nothing frees,
     /// merges or splits a block while a mark runs (Free refuses then).
     /// `tail`: what follows its payload (TailIn).
     static bool ClaimScan(nuint block, nuint tail)
@@ -15000,7 +15083,9 @@ public static class Gc
                 if (home != 0) MarkBlock(home, block, true, tail);
                 if (Sys.ReadAddress(block + KindAt) == KindLeaf) continue;
                 ScanRootsAttributed(block + HeaderBytes, block + size - tail, 3, false);
-                // ITS CARDS SET AGAIN. Black, it is old once the cycle ends,
+                // ITS CARDS SET AGAIN. Black -- where its chunk is the
+                // marker's to say (MarkChunkOf; one it cannot say is a
+                // newcomer's, kept young) -- it is old once the cycle ends,
                 // and what it holds that the marker could not mark -- a
                 // newcomer, in a page the walk passed by, or a chunk mapped
                 // since the snapshot -- stays young: only a card leads the
@@ -15174,7 +15259,7 @@ public static class Gc
             ResetStopBlocks();
             StopStepTimed();
             GcLock.Exit();
-            GiveUp(false);
+            GiveUp();
             return;
         }
 
@@ -15201,7 +15286,7 @@ public static class Gc
             _markSlots = 0;
             ResetStopBlocks();
             GcLock.Exit();
-            GiveUp(false);
+            GiveUp();
             return;
         }
 
@@ -15218,7 +15303,7 @@ public static class Gc
         if (Sys.Read32(ctl + GcLock.BarrierLost) != 0)
         {
             GaveUpBarrierLost = GaveUpBarrierLost + 1;
-            GiveUp(false);
+            GiveUp();
             return;
         }
 
@@ -15267,7 +15352,7 @@ public static class Gc
         if (TakeBarrier(true))
         {
             GaveUpBarrierAtScan = GaveUpBarrierAtScan + 1;
-            GiveUp(true);
+            GiveUp();
             return;
         }
 
@@ -15508,7 +15593,7 @@ public static class Gc
     /// are -- stamped with its cycle, which no later cycle trusts. The
     /// next allocation that wants a collection starts a new one. Entered
     /// without the heap lock; left holding it.
-    static void GiveUp(bool marked)
+    static void GiveUp()
     {
         nuint ctl = GcLock.Words();
 
@@ -15557,8 +15642,11 @@ public static class Gc
         _pagesUnwalked = false;
         _concurrent = false;
         _collecting = false;
-        // The marks just cleared may have been an old block's: only a major
-        // cycle, which clears and makes them all again, may follow.
+        // ITS MARKS ARE LEFT, and a minor would misread them: in a chunk whose
+        // stamp a minor trusts as old it reset nothing, and the young blocks
+        // it marked there carry bits (and scan flags) the next minor would
+        // take for old. Only a major, which trusts no stamp but its own, may
+        // follow.
         _forceMajor = true;
         _minor = false;
         Aborted = Aborted + 1;
@@ -16802,6 +16890,8 @@ public static class Gc
         nuint step = _walkStep;
         nuint anchors = _walkAnchors;
         bool stepping = _walkStepping;
+        // Its old marks asked once for the walk, not for every block (IsOldIn).
+        nuint oldMarks = _minor ? ValidMarksOf(chunk) : 0;
         while (block < end)
         {
             if (budget >= 0 && work >= budget)
@@ -16847,7 +16937,7 @@ public static class Gc
             if ((header & FlagFree) == 0) HeapChunks.SetStart(chunk, block);
             // WHICH KILOBYTES HOLD AN OLD OBJECT, for TakeCards: a card
             // over nothing but young blocks is not read (OldCards).
-            if (_minor && IsOld(chunk, block, header)) OldCards(block, size);
+            if (IsOldIn(chunk, oldMarks, block, header)) OldCards(block, size);
             // A MAJOR CYCLE MAKES EVERY BLOCK YOUNG AGAIN with nothing
             // written here: its marks are no longer this cycle's
             // (MarksValid), and the first mark into the chunk clears them.
@@ -17414,7 +17504,10 @@ public static class Gc
 //   +4W   flags: young (allocated in since the last collection)
 //   +5W   the live bytes the last sweep of it found
 //   +6W   the live blocks the last sweep of it found
-//   +8W   the first block (8-aligned on both word sizes)
+//   +7W.. the largest hole, a page's class, free list, neighbours, owner,
+//         the chunk before it, its heap, and its mark bits' stamp, place
+//         and (a dedicated chunk's) one word: HeapChunks' constants
+//   +20W  the first block (sixteen-aligned on both word sizes)
 //
 // The record is not a block and is never swept. This class knows nothing
 // about blocks; it is the part of the heap a precise collector keeps.
@@ -17489,14 +17582,25 @@ public static class HeapChunks
     const int ChunkPrevious = 13 * WordSize.Bytes;
     // THE HEAP IT IS OF (Gc, "heaps"): the record of the heap that took it,
     // whose bins its free blocks go to and whose lists its pages are on.
-    // Sixteen words in all, so the first block stays eight-aligned.
     const int ChunkHeap = 14 * WordSize.Bytes;
-    // THE CYCLE ITS MARK BITS ARE OF (MarkCycle): the side bitmaps after its
-    // start bits hold that cycle's marks and scans, and no other cycle's
-    // reader trusts them (Gc.MarksValid) -- NoCycle for a chunk never marked,
-    // Claiming while one thread resets them for the cycle under way.
+    // THE CYCLE ITS MARK BITS ARE OF (MarkCycle): the side bitmap after its
+    // start bits holds that cycle's marks, and no other cycle's reader
+    // trusts it (Gc.MarksValid) -- NoCycle for a chunk never marked,
+    // Claiming while one thread resets it for the cycle under way.
     const int ChunkMarkCycle = 15 * WordSize.Bytes;
-    const int ChunkBytes = 16 * WordSize.Bytes;
+    // WHERE ITS MARK BITS ARE (MarksOf), worked out once when its table is
+    // set (SetAnchors): the marker asks on every reference it follows, and
+    // the sum through the table's anchors and start bits was two loads and
+    // a run of arithmetic where the header flag it replaced was one load.
+    // 0 for a chunk without a table.
+    const int ChunkMarks = 16 * WordSize.Bytes;
+    // A DEDICATED CHUNK'S MARK BITS: its one block's bit is the only one it
+    // can have, so its bitmap is this word, not the table's second half --
+    // which it never touches, so that half is never committed.
+    const int ChunkMarkWord = 17 * WordSize.Bytes;
+    // Twenty words in all, so the first block stays sixteen-aligned on both
+    // word sizes, as it was at sixteen; words 18 and 19 are spare.
+    const int ChunkBytes = 20 * WordSize.Bytes;
     const int ChunkYoung = 1;
     const int ChunkListed = 2;     // a page on its class's list
     const int ChunkPooled = 4;     // an empty page kept for any class
@@ -17787,11 +17891,27 @@ public static class HeapChunks
     // a valid mark -- so a stale one is never read, and its claim stays the
     // plain store it is (Gc.ClaimScan).
 
-    /// The chunk's mark bits (after its start bits), or 0 for none.
-    public static nuint MarksOf(nuint chunk)
+    /// The chunk's mark bits (after its start bits; a dedicated chunk's
+    /// header word), or 0 for none: one load (ChunkMarks).
+    public static nuint MarksOf(nuint chunk) { return Sys.ReadAddress(chunk + ChunkMarks); }
+
+    /// <summary>
+    /// The chunk's start table set, and with it where its mark bits are
+    /// (ChunkMarks): the table's second half, after the start bits, or for
+    /// a dedicated chunk -- whose flag is written first -- its header's own
+    /// word, which its one block's bit lies in (its first block's bit index
+    /// is ChunkBytes / 8, below a word's bits on both word sizes).
+    /// </summary>
+    static void SetAnchors(nuint chunk, nuint anchors)
     {
-        nuint starts = Starts(chunk);
-        return starts == 0 ? 0 : starts + WordSize.Bytes + StartWords(chunk) * WordSize.Bytes;
+        Sys.WriteAddress(chunk + ChunkAnchors, anchors);
+        nuint marks = 0;
+        if (anchors != 0)
+        {
+            marks = IsDedicated(chunk) ? chunk + ChunkMarkWord
+                : anchors + BlockAnchorCount(chunk) * WordSize.Bytes + WordSize.Bytes + StartWords(chunk) * WordSize.Bytes;
+        }
+        Sys.WriteAddress(chunk + ChunkMarks, marks);
     }
 
     /// The cycle the chunk's mark bits are of (ChunkMarkCycle).
@@ -17870,30 +17990,61 @@ public static class HeapChunks
     }
 
     /// <summary>
-    /// The chunk's mark bits all cleared, for a cycle that finds
-    /// them stale (Gc.EnsureMarks): the words over its blocks, [first, end)
-    /// -- above the end nothing was ever allocated since the chunk was made
-    /// or given its stamp -- and for a dedicated chunk, whose one start is its
-    /// first block, that block's word alone (a large array's table is long and
-    /// almost all of it never written). The caller holds the claim.
+    /// The chunk's mark bits all cleared, for a cycle that finds them stale
+    /// (Gc.EnsureMarks): the words over its blocks, [first, end), and for a
+    /// dedicated chunk its one word. Above the end there is no set bit to
+    /// clear: an end lowered clears the bits above it (SetEnd), and nothing
+    /// marks a block above the end. The caller holds the claim.
     /// </summary>
     public static void ResetMarkBits(nuint chunk)
     {
         nuint marks = MarksOf(chunk);
         if (marks == 0) return;
-        nuint words = StartWords(chunk);
-        nuint first = First(chunk);
-        nuint from = (first - chunk) >> StartShift >> 3;
-        nuint to;
-        if (IsDedicated(chunk)) to = from + 1;
-        else
+        if (IsDedicated(chunk))
         {
-            nuint end = Sys.ReadAddress(chunk + ChunkEnd);
-            to = ((end - chunk + 7) / 8 + StartBits - 1) / StartBits;
-            if (to > words) to = words;
+            Sys.WriteAddress(marks, 0);
+            return;
         }
+        nuint from = (First(chunk) - chunk) >> StartShift;
+        nuint to = ((Sys.ReadAddress(chunk + ChunkEnd) - chunk) / 8 + StartBits - 1) / StartBits;
+        nuint words = StartWords(chunk);
+        if (to > words) to = words;
         if (to <= from) return;
         Sys.MemorySet(marks + from * WordSize.Bytes, 0, (to - from) * WordSize.Bytes);
+    }
+
+    /// <summary>
+    /// THE BITS ABOVE A LOWERED END CLEARED (SetEnd): a page laid out again
+    /// for another class, a bump pointer given a block back. Set under an
+    /// earlier stamp, they would outlive the next claim, which clears only
+    /// below the end (ResetMarkBits), and mark whatever is laid over them
+    /// next -- a young object taken for old, never traced, its children
+    /// swept. The word the new end falls inside keeps its bits below it,
+    /// cleared by a compare-and-swap against a marker's in the same word;
+    /// the words above are nobody's, and cleared whole.
+    /// </summary>
+    static void ClearMarksAbove(nuint chunk, nuint end, nuint was)
+    {
+        nuint marks = MarksOf(chunk);
+        if (marks == 0 || IsDedicated(chunk)) return;
+        nuint words = StartWords(chunk);
+        nuint bit = (end - chunk + 7) / 8;
+        nuint word = bit >> (StartShift - 3);
+        if (word >= words) return;
+        nuint top = ((was - chunk) / 8 + StartBits - 1) / StartBits;
+        if (top > words) top = words;
+        nuint keep = (bit & StartBitMask) == 0 ? 0 : ((nuint)1 << (int)(bit & StartBitMask)) - 1;
+        if (keep != 0)
+        {
+            nuint at = marks + word * WordSize.Bytes;
+            while (true)
+            {
+                nuint old = Sys.ReadAddress(at);
+                if ((old & ~keep) == 0 || Sys.Cas(at, old, old & keep) == old) break;
+            }
+            word = word + 1;
+        }
+        if (top > word) Sys.MemorySet(marks + word * WordSize.Bytes, 0, (top - word) * WordSize.Bytes);
     }
 
     /// The highest start at or below `address`, or 0.
@@ -18109,7 +18260,7 @@ public static class HeapChunks
             anchors = Platform.Map(bytes);
             if (anchors != 0)
             {
-                Sys.WriteAddress(chunk + ChunkAnchors, anchors);
+                SetAnchors(chunk, anchors);
                 _anchorBytes = _anchorBytes + (long)bytes;
             }
         }
@@ -18648,7 +18799,7 @@ public static class HeapChunks
         Sys.WriteAddress(page + ChunkLimit, page + size);
         Sys.WriteAddress(page + ChunkFlags, ChunkYoung);
         Sys.WriteAddress(page + ChunkMarkCycle, NoCycle);
-        Sys.WriteAddress(page + ChunkAnchors, PageBlockLimit(page));
+        SetAnchors(page, PageBlockLimit(page));
         Sys.WriteAddress(page + ChunkHeap, Gc.WorkingHeap);
         Gc.HeapGrew(Gc.WorkingHeap, size);
         _chunks = page;
@@ -18898,9 +19049,12 @@ public static class HeapChunks
         Unmapped(chunk, size, anchors);
     }
 
+    /// The chunk's end moved: lowered, the mark bits above it go too (ClearMarksAbove).
     public static void SetEnd(nuint chunk, nuint end)
     {
+        nuint was = Sys.ReadAddress(chunk + ChunkEnd);
         Sys.WriteAddress(chunk + ChunkEnd, end);
+        if (end < was) ClearMarksAbove(chunk, end, was);
     }
 
     /// One past the chunk's memory.
@@ -19083,7 +19237,7 @@ public static class HeapChunks
         if (spareAnchors != 0)
         {
             Sys.MemorySet(spareAnchors, 0, AnchorBytes(raw));
-            Sys.WriteAddress(raw + ChunkAnchors, spareAnchors);
+            SetAnchors(raw, spareAnchors);
         }
         if (PrepareBlockAnchors(raw) == 0)
         {
