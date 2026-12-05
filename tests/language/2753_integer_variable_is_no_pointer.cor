@@ -1,0 +1,19 @@
+// test: an integer variable is no pointer without a cast
+// expect-compile-error: cannot convert 'long' to 'int*'
+//
+// The converse of 2751: `int* p = n` for a `long n` took the pointer for its
+// pointee's int and narrowed or widened into it. C# refuses it (23.5.1).
+
+using System;
+
+static unsafe class P
+{
+    static int Main()
+    {
+        int x = 1;
+        long n = (long)&x;
+        int* p = n;
+        Console.WriteLine(*p);
+        return 0;
+    }
+}

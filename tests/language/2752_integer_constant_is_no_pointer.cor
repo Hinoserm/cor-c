@@ -1,0 +1,21 @@
+// test: an integer constant is no pointer without a cast; null is
+// expect-compile-error: cannot convert 'int' to 'byte*'
+//
+// A pointer keeps its pointee's primitive, so the constant conversion took
+// `byte*` for `byte` and `byte* p = 5` compiled, as did `F(0)` for a
+// `byte*` parameter and `c ? p : 0`. Only null converts to a pointer
+// without a cast (C# 23.5.1); `(byte*)5` says what is meant.
+
+using System;
+
+static unsafe class P
+{
+    static int Main()
+    {
+        byte* none = null;
+        byte* cast = (byte*)5;
+        byte* p = 5;
+        Console.WriteLine((nuint)none + (nuint)cast + (nuint)p);
+        return 0;
+    }
+}

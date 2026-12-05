@@ -6,10 +6,12 @@ public static class Program
 {
     public static int Main()
     {
-        // THE SYSTEM LIBRARY BY ITS FILES, as the driver tells Lowering
-        // (Driver: Lowering.LibraryPath): lowering asks where a type is
-        // written, never what a compile was given as its libraries.
+        // THE SYSTEM LIBRARY BY ITS FILES, which the driver tells Lowering
+        // (Driver: SystemSources, LibraryPath): lowering asks where a type is
+        // written, never what a compile was given as its libraries. The
+        // fixtures compile the default library files alone, so both are those.
         HashSet<string> system = new(RuntimeDeclarations.Sources().Select(Path.GetFullPath), StringComparer.Ordinal);
+        Corsac.Lang.Lower.Lowering.SystemSources = system;
         Corsac.Lang.Lower.Lowering.LibraryPath = path => system.Contains(Path.GetFullPath(path));
         string work = Path.Combine(Path.GetTempPath(), "corc-index-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);

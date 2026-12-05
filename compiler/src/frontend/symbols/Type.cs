@@ -551,7 +551,7 @@ public sealed class Type : IEquatable<Type>
         // is only there (PointerTo) -- `int?*`, not `int*`.
         if (PointerDepth > 0 && Pointee is { } pointee)
         {
-            return pointee.Text(annotations, shown) + "*" + (Nullable ? "?" : "");
+            return pointee.Text(annotations, shown) + "*";
         }
         if (shown && !IsArray && Symbol is { Decl.Template: string template } made
             && (UseArgs ?? (IReadOnlyList<Type>)made.TemplateArgTypes) is { Count: > 0 } madeFrom)

@@ -3491,7 +3491,12 @@ public sealed partial class Binder
     // ulong when it fits -- never char, which no number becomes implicitly --
     // and a long constant into ulong when it is not negative.
     // AND THE CONSTANT NOUGHT, of any integral type, into every enum (10.2.4).
-    private static bool ConstantConverts(Type from, long value, Type to) => to.Symbol is { Kind: TypeKind.Enum }
+    // NEVER A POINTER, either way: one keeps its pointee's primitive and
+    // symbol (Type.PointerTo), and `byte* p = 0`, `F(0)` for a `byte*`, an
+    // `E*` taking 0 as an enum and `c ? p : 0` all converted (C# 23.5.1:
+    // only null is a pointer without a cast).
+    private static bool ConstantConverts(Type from, long value, Type to) => from.IsPointer || to.IsPointer ? false
+        : to.Symbol is { Kind: TypeKind.Enum }
         ? value == 0 && from.IsInteger && from.Symbol is null && from.Prim != Prim.Char
         // An enum's constant is no number's (C# 10.2): it takes a cast.
         : from.Symbol is null && to.Prim != Prim.Char && from.Prim switch
@@ -10624,7 +10629,9 @@ public sealed partial class Binder
         }
 
         // Anything is a machine word, which is the whole point of this type.
-        if (to.Prim == Prim.Any || from.Prim == Prim.Any)
+        // Not a pointer, which is no object (C#'s CS0029), nor a pointer to a
+        // word made one: those are the pointer rules below.
+        if ((to.Prim == Prim.Any || from.Prim == Prim.Any) && !to.IsPointer && !from.IsPointer)
         {
             return true;
         }
@@ -10655,7 +10662,9 @@ public sealed partial class Binder
         }
 
         // ANY POINTER IS A void* (C# 23.5.1), implicitly.
-        if (from.IsPointer && to.PointerDepth == 1 && to.Prim == Prim.Void && to.Symbol is null)
+        // Not a `T*`, a type parameter's pointer, which is carried as Prim.Void
+        // with its name (Type.IsVoid).
+        if (from.IsPointer && to.PointerDepth == 1 && to.Prim == Prim.Void && to.Symbol is null && to.ParamName is null)
         {
             return true;
         }
