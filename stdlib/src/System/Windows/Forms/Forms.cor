@@ -5009,15 +5009,56 @@ public class TextBox : Control
     int Clamp(int at) { return at < 0 ? 0 : at > Text.Length ? Text.Length : at; }
     string Shown() { if (PasswordChar == '\0') return Text; string s = ""; for (int i = 0; i < Text.Length; i++) s = s + PasswordChar; return s; }
 
+    // THE FIRST CHARACTER SHOWN: an edit control scrolls its text sideways to
+    // keep the caret in view (ES_AUTOHSCROLL, which a .NET TextBox always is).
+    int _first;
+
+    /// <summary>
+    /// The text scrolled to keep the caret inside the box, as the edit
+    /// control scrolls it: past the right edge, characters leave on the left
+    /// until the caret is a third of the width in from that edge (or the
+    /// text's end is in view); past the left edge, characters come back
+    /// until it is a third in from the left (or the text's start is in
+    /// view). User32's edit aims at width / 3 from the edge crossed
+    /// (0x77E39E8C), Wine's single-line edit steps a character at a time to
+    /// the same goal (edit.c, EDIT_EM_ScrollCaret, HSCROLL_FRACTION 3).
+    /// Text that fits shows from its start.
+    /// </summary>
+    void KeepCaretShown(string shown, int inside)
+    {
+        int caret = _caret > shown.Length ? shown.Length : _caret;
+        if (_first > shown.Length) _first = shown.Length;
+        if (Font.TextWidth(shown) <= inside) { _first = 0; return; }
+        int third = inside / 3;
+        int x = Font.TextWidth(shown, _first, caret - _first < 0 ? 0 : caret - _first);
+        if (caret < _first) x = -Font.TextWidth(shown, caret, _first - caret);
+        if (x > inside)
+        {
+            while (_first < caret && Font.TextWidth(shown, _first, caret - _first) > inside - third
+                   && Font.TextWidth(shown, _first, shown.Length - _first) > inside) _first++;
+        }
+        else if (x < 0)
+        {
+            while (_first > 0 && (caret < _first || Font.TextWidth(shown, caret, _first - caret) < third)) _first--;
+        }
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
         int w = Width, h = Height;
         g.FillRectangle(new SolidBrush(BackColor), 0, 0, w, h);
         ControlPaint.DrawBorder3D(g, 0, 0, w, h, Border3DStyle.Sunken);
-        string shown = Shown();
-        int left = 4, top = (h - Font.Height) / 2;
-        int from = SelectionStart, count = SelectionLength;
+        string all = Shown();
+        int left = 4, top = (h - Font.Height) / 2, inside = w - 2 * left;
+        KeepCaretShown(all, inside);
+        // From the first character shown on: the text and the selection
+        // within it, the box's own edges clipping what runs past them.
+        string shown = all.Substring(_first);
+        int from = SelectionStart - _first, count = SelectionLength;
+        if (from < 0) { count += from; from = 0; }
+        if (from > shown.Length) from = shown.Length;
+        if (count > shown.Length - from) count = shown.Length - from;
         if (count > 0 && Focused)
         {
             g.DrawString(shown.Substring(0, from), Font, new SolidBrush(ForeColor), BackColor, left, top);
@@ -5028,9 +5069,13 @@ public class TextBox : Control
         {
             g.DrawString(shown, Font, new SolidBrush(ForeColor), BackColor, left, top);
         }
+        // The border again over what ran past the right edge.
+        g.FillRectangle(new SolidBrush(BackColor), w - left, 2, left - 2, h - 4);
+        ControlPaint.DrawBorder3D(g, 0, 0, w, h, Border3DStyle.Sunken);
         // THE SYSTEM CARET, the seat's (Seat.CreateCaret): it draws it, blinks
         // it at the blink time and keeps it off what is painted here.
-        if (Focused) PlaceCaret(left + Font.TextWidth(shown, 0, _caret > shown.Length ? shown.Length : _caret), top);
+        int caret = (_caret > all.Length ? all.Length : _caret) - _first;
+        if (Focused) PlaceCaret(left + Font.TextWidth(shown, 0, caret < 0 ? 0 : caret), top);
         base.OnPaint(e);
     }
 
@@ -5174,10 +5219,13 @@ public class TextBox : Control
 
     int ColumnAt(int x)
     {
-        // The boundary nearest the click: walk the text until the next
-        // letter's middle is past the pointer.
+        // The boundary nearest the click: walk the text, from the first
+        // character shown (_first), until the next letter's middle is past
+        // the pointer; left of the box, the characters scrolled out count
+        // back from it.
         string shown = Shown();
-        int at = 0, edge = 4;
+        int at = _first > shown.Length ? shown.Length : _first, edge = 4;
+        while (x < edge && at > 0) { at--; edge -= Font.TextWidth(shown, at, 1); }
 
         while (at < shown.Length)
         {
