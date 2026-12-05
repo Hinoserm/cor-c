@@ -96,7 +96,7 @@ public static class ManagedDirectoryTests
         Reject(() => Linker.Link(new[] { ("bad", bad) }, "_start"));
         bad = Unit("_start"); bad.Sections.First(s => s.Name == ".rodata").Bytes.RemoveAt(0);
         Reject(() => Linker.Link(new[] { ("bad", bad) }, "_start"));
-        bad = Unit("_start"); bad.Sections.Single(s => s.Name == TargetContract.SectionName).Bytes[4] = 2;
+        bad = Unit("_start"); bad.Sections.Single(s => s.Name == TargetContract.SectionName).Bytes[4] = (byte)(TargetContract.Version - 1);
         Reject(() => Linker.Link(new[] { ("old", bad) }, "_start"));
         Console.WriteLine("  image metadata: every unit, bounds, flat/static/shared links, no input mutation, no consumed contract in an image and stale ABI rejection passed");
     }
