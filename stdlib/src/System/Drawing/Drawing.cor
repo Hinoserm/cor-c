@@ -399,7 +399,7 @@ public class Font : IDisposable
     }
 
     /// The same font in another style.
-    public Font(Font prototype, FontStyle newStyle) : this(prototype.FontFamily, prototype.Size, prototype.CellWidth, newStyle) { }
+    public Font(Font prototype, FontStyle newStyle) : this(prototype.FontFamily, prototype.Size, prototype.CellWidth, newStyle) { CellHeight = prototype.CellHeight; }
 
     public Font(FontFamily family, float size) : this(family, size, FontStyle.Regular) { }
 

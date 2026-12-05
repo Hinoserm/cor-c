@@ -10860,7 +10860,7 @@ public unsafe readonly ref struct Span<T> {
     /// Memory refuse one: a string[] held as object[] would take any object
     /// written through it, past the store check an element's store makes.
     /// </summary>
-    internal static bool Refused(T[] array) => !typeof(T).IsValueType && array.GetType() != typeof(T[]);
+    internal static bool Refused(T[] array) => !typeof(T).IsValueType && !Runtime.ArrayExactlyOf(array, typeof(T).Descriptor$);
 
     /// The refusal, ArrayTypeMismatchException with .NET's default message.
     internal static void Exact(T[] array) { if (Refused(array)) { throw new ArrayTypeMismatchException(); } }
@@ -21496,7 +21496,7 @@ public abstract class Array : IList, ICollection {
         nuint had = Runtime.ArrayElementOf(source);
         // AN ARRAY WHOSE ELEMENT NAMES NO TYPE (pointers): copied into its
         // own type only.
-        int how = wanted == 0 || had == 0 ? (Runtime.SameDescriptor(source, destination) ? Runtime.CopySimple : Runtime.CopyWrong)
+        int how = wanted == 0 || had == 0 ? (Runtime.SameArrayType(source, destination) ? Runtime.CopySimple : Runtime.CopyWrong)
             : Runtime.ArrayAssign(had, wanted);
         if (how == Runtime.CopyWrong) throw new ArrayTypeMismatchException("Source array type cannot be assigned to destination array type.");
         bool same = ReferenceEquals(source, destination);
@@ -21741,7 +21741,7 @@ public abstract class Array : IList, ICollection {
         // each element, its refusal InvalidCastException): .NET has no
         // generic Array.Copy, and C# picks this one for them through array
         // covariance.
-        if (!Runtime.SameDescriptor(from, into)) { Copy((Array)from, fromAt, (Array)into, intoAt, howMany); return; }
+        if (!Runtime.SameArrayType(from, into)) { Copy((Array)from, fromAt, (Array)into, intoAt, howMany); return; }
         // ONE MOVE, overlapping or not: a block of bytes where the elements
         // hold no reference, a store an element where they do (Span.Move).
         Span<T>.Move(from, fromAt, into, intoAt, howMany);

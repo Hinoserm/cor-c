@@ -308,8 +308,11 @@ namespace System.Runtime.InteropServices
         public void SafeArray(object? a) { User(() => { Long(a == null ? 0 : 1); SafeArrayBody(a); }, 4); }
 
         /// The SAFEARRAY a .NET array is, after its pointer: as many
-        /// dimensions as it has, each from 0, their bounds right to left as a
-        /// SAFEARRAY keeps them, its cells in column-major order
+        /// dimensions as it has, each from 0, their bounds left to right --
+        /// the wire's natural order, the reverse of the SAFEARRAY's own
+        /// rgsabound (Wine usrmarshal.c: "bounds are marshaled in opposite
+        /// order comparing to storage layout", its test checked against
+        /// Windows' oleaut32) -- its cells in storage (column-major) order
         /// (ComMarshal.ArrayItem) in their wire forms.
         public void SafeArrayBody(object? a)
         {
@@ -329,13 +332,16 @@ namespace System.Runtime.InteropServices
             Long(union);
             Long(cells);
             Long(cells == 0 ? 0 : 2);                       // pvData
-            for (int d = lengths.Length - 1; d >= 0; d--) { Long(lengths[d]); Long(0); }   // the bounds, right to left
+            for (int d = 0; d < lengths.Length; d++) { Long(lengths[d]); Long(0); }          // the bounds, left to right
             Long(cells);
             if (cells == 0) return;
             if (union == UnionI8) Align(8);
+            Array? ranked = lengths.Length > 1 ? (Array)a : null;
+            int[] cellAt = new int[lengths.Length];
             for (int i = 0; i < cells; i++)
             {
-                object? item = ComMarshal.ArrayItem(a, i);
+                object? item = ranked != null ? ranked.GetValue(cellAt) : ComMarshal.ArrayItem(a, i);
+                if (ranked != null) ComMarshal.NextCell(cellAt, lengths);
                 switch (union)
                 {
                     case UnionBstr: BstrBody(item == null ? null : item.ToString()); break;
@@ -682,8 +688,14 @@ namespace System.Runtime.InteropServices
             int cells = Int();
             Long();                                         // pvData
             if (union == 0x800D) Guid();                    // SF_HAVEIID
-            int[] lengths = new int[Math.Max(dims, 0)];
-            for (int d = 0; d < dims; d++) { lengths[dims - 1 - d] = Int(); Long(); }   // right to left, as kept
+            // A DIMENSION COUNT THE BYTES CAN HOLD, before anything is made
+            // of it; the bounds left to right on the wire (SafeArrayBody),
+            // and as many cells as they hold.
+            if (dims < 1 || dims > 0xFFFF || (long)dims * 8 > Left) throw new InvalidOperationException("a SAFEARRAY of " + dims + " dimensions in " + Left + " bytes");
+            int[] lengths = new int[dims];
+            long product = 1;
+            for (int d = 0; d < dims; d++) { lengths[d] = Int(); Long(); product *= Math.Max(lengths[d], 0); }
+            if (product != cells) throw new InvalidOperationException("a SAFEARRAY of " + cells + " cells whose bounds hold " + product);
             Int();                                          // the conformance
             if (vt == 0)
             {

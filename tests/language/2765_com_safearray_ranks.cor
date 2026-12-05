@@ -5,6 +5,7 @@
 // back Int32[,] 2 3 12
 // ndr Int32[,] 2 3 12 String[,,] 2 1 2 b,a
 // vt 8195
+// wire 020000000200800004000000000003000300000006000000020000000200000000000000030000000000000006000000000000000A000000010000000B000000020000000C000000
 //
 // A rectangular array as COM's SAFEARRAY, as CoreCLR's marshaler makes one:
 // as many dimensions as it has, the bounds kept right to left (rgsabound[0]
@@ -44,6 +45,11 @@ static class Program
         Console.WriteLine("ndr " + n2.GetType().Name + " " + n2.GetLength(0) + " " + n2.GetLength(1) + " " + n2[1, 2]
             + " " + n3.GetType().Name + " " + n3.GetLength(0) + " " + n3.GetLength(1) + " " + n3.GetLength(2) + " " + n3[1, 0, 0] + "," + n3[0, 0, 1]);
         Console.WriteLine("vt " + (ComMarshal.VtArray | ComMarshal.ArrayVt(r)));
+        NdrWriter body = new NdrWriter();
+        body.SafeArrayBody(r);
+        System.Text.StringBuilder hex = new System.Text.StringBuilder();
+        foreach (byte x in body.ToArray()) hex.Append(x.ToString("X2"));
+        Console.WriteLine("wire " + hex);
         return 0;
     }
 }

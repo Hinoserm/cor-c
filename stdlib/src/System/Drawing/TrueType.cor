@@ -162,12 +162,12 @@ public class TrueTypeFace : FontFace
     public int Ascender, Descender, LineGap;
     public int AverageCharWidth;
 
-    /// WINDOWS' OWN VERTICAL METRICS, font units, as ttfd reads them: OS/2's
-    /// usWinAscent and usWinDescent, or hhea's ascender and -descender for a
-    /// face with no OS/2 table; head's xMax - xMin (MaxCharInc); and the
-    /// average width Windows states -- xAvgCharWidth, half the widest
-    /// advance where that is 0, two thirds of it with no OS/2 table at all
-    /// (the GUI module's RealizedFont, win32k's IFIMETRICS fill).
+    /// WINDOWS' OWN METRICS, font units, as the GUI module's FontRecord
+    /// reads them (win32k's IFIMETRICS fill): OS/2's usWinAscent and
+    /// usWinDescent where the OS/2 table has its version-0 78 bytes, hhea's
+    /// ascender and -descender otherwise; head's xMax - xMin (MaxCharInc);
+    /// and the average width Windows states -- xAvgCharWidth, half of
+    /// MaxCharInc where that is 0, two thirds of it without such a table.
     public int WinAscent, WinDescent, MaxCharInc, WindowsAverageWidth;
 
     // What the hinter needs to size its machine, from maxp.
@@ -3174,7 +3174,7 @@ class TrueTypeRaster
 }
 
 // ---------------------------------------------------------------------------
-// One face at one size: the thing a Font actually points at.
+// A face's TEXTMETRIC as Windows makes it.
 // ---------------------------------------------------------------------------
 
 /// <summary>
@@ -3266,6 +3266,10 @@ public sealed class TrueTypeMetrics
 
     static long Fix(int ppem, int upem) { return (((long)ppem << 16) + upem / 2) / upem; }
 }
+
+// ---------------------------------------------------------------------------
+// One face at one size: the thing a Font actually points at.
+// ---------------------------------------------------------------------------
 
 /// <summary>
 /// A face fitted to a size, with the glyphs it has drawn so far kept.
@@ -3425,7 +3429,7 @@ public class TrueTypeSize : SizedFace
         int upem = _face.UnitsPerEm;
         // THROUGH A STRETCH (ForMatrix) as the advances are: x scaled by the
         // matrix's m11 over the y axis's scale (16.16).
-        if (_matrix != null) value = value * _matrix[0] >> 16;
+        if (_matrix != null) value = value >= 0 ? (value * _matrix[0] + 0x8000) >> 16 : -((-value * _matrix[0] + 0x8000) >> 16);
         return (int)((value >= 0 ? value + upem / 2 : value - upem / 2) / upem);
     }
 

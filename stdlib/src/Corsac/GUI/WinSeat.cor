@@ -1601,7 +1601,7 @@ static class WinSeat
         public byte[] Bytes = new byte[0];
         public readonly Dictionary<int, nuint> Popups = new Dictionary<int, nuint>();  // a menu's id -> its HMENU (the root's own popup among them)
         public nuint Accel;                       // MenuKeys: its accelerator table, 0 none
-        public byte[]? AccelBytes;                // the ACCELs it was made from, as the program gave them
+        public byte[]? AccelBytes;                // the ACCELs its table was made of, commands mapped (CommandOf)
         public readonly List<int[]> Pictures = new List<int[]>();   // dwItemData - 1 -> 256 COLORREFs
         public readonly Dictionary<int, int> Menus = new Dictionary<int, int>();       // a menu's id -> its record's place in Bytes
         public readonly Dictionary<int, int> Ids = new Dictionary<int, int>();         // a 16-bit command -> the item's id
@@ -1953,13 +1953,6 @@ static class WinSeat
         if (!_menus.TryGetValue(rootId, out tree)) return -Inval;
         byte[] accels = new byte[count * 6];
         for (int i = 0; i < accels.Length; i++) accels[i] = Sys.Read8(block + Scaled(12 + i, 1));
-        // The same keys again (every popup's answer sends them): the table
-        // in use stays -- it may be the one TranslateAccelerator is in.
-        if (tree.AccelBytes != null && SameBytes(tree.AccelBytes, accels) && (tree.Accel != 0) == (count > 0)) return 0;
-        RetireTable(tree.Accel);
-        tree.Accel = 0;
-        tree.AccelBytes = (byte[])accels.Clone();                // as the program gave them, before mapping
-        if (count == 0) return 0;
         // Each key's command the item's in the tree's HMENUs (CommandOf).
         for (int i = 0; i < count; i++)
         {
@@ -1967,6 +1960,15 @@ static class WinSeat
             int command = CommandOf(tree, accels[at] | (accels[at + 1] << 8));
             accels[at] = (byte)command; accels[at + 1] = (byte)(command >> 8);
         }
+        // THE SAME TABLE AGAIN, keys and commands both (every popup's answer
+        // sends the keys; a command given back and taken anew changes the
+        // table though the keys do not): the one in use stays -- it may be
+        // the one TranslateAccelerator is in.
+        if (tree.AccelBytes != null && SameBytes(tree.AccelBytes, accels) && (tree.Accel != 0) == (count > 0)) return 0;
+        RetireTable(tree.Accel);
+        tree.Accel = 0;
+        tree.AccelBytes = accels;                                // as mapped: what the table holds
+        if (count == 0) return 0;
         tree.Accel = CreateAcceleratorTableW(At(accels), count);
         return 0;
     }

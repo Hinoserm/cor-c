@@ -1172,6 +1172,17 @@ namespace System.Runtime.InteropServices
         /// .NET's are row-major -- CoreCLR's marshaler transposes them
         /// (OleVariant::TransposeArrayData), and so does this.
         /// </summary>
+        /// The next cell's indices in a SAFEARRAY's order: the leftmost index
+        /// counted up, carried into the next as it wraps.
+        public static void NextCell(int[] at, int[] lengths)
+        {
+            for (int d = 0; d < at.Length; d++)
+            {
+                if (++at[d] < lengths[d]) return;
+                at[d] = 0;
+            }
+        }
+
         static int[] CellIndices(int[] lengths, int cell)
         {
             int[] at = new int[lengths.Length];
@@ -1204,7 +1215,8 @@ namespace System.Runtime.InteropServices
                 case VtDate: made = Ranked<DateTime>(lengths); break;
                 default: made = Ranked<object?>(lengths); break;
             }
-            for (int i = 0; i < cells.Length; i++) made.SetValue(cells[i], CellIndices(lengths, i));
+            int[] at = new int[lengths.Length];
+            for (int i = 0; i < cells.Length; i++) { made.SetValue(cells[i], at); NextCell(at, lengths); }
             return made;
         }
 
@@ -1329,9 +1341,18 @@ namespace System.Runtime.InteropServices
             if (a == null) return 0;
             int vt = ArrayVt(a);
             int count = ArrayLength(a);
-            nuint sa = SafeArrayCreateRanks(vt, ArrayLengths(a), 0);
+            int[] lengths = ArrayLengths(a);
+            nuint sa = SafeArrayCreateRanks(vt, lengths, 0);
             nuint data = SafeArrayData(sa);
             int elem = ElementBytes(vt);
+            if (lengths.Length > 1)
+            {
+                // The indices advanced in place, the leftmost fastest.
+                Array ranked = (Array)a;
+                int[] at = new int[lengths.Length];
+                for (int i = 0; i < count; i++) { WriteValue(vt, data + (nuint)(i * elem), ranked.GetValue(at)); NextCell(at, lengths); }
+                return sa;
+            }
             for (int i = 0; i < count; i++) WriteValue(vt, data + (nuint)(i * elem), ArrayItem(a, i));
             return sa;
         }

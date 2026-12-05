@@ -5868,6 +5868,49 @@ public static partial class Runtime
         return Sys.ReadAddress(Sys.ObjectAddress(a)) == Sys.ReadAddress(Sys.ObjectAddress(b));
     }
 
+    /// <summary>
+    /// WHETHER TWO ARRAYS ARE OF ONE TYPE, whichever images made them: an
+    /// array type is an instantiation, and every image that makes one has
+    /// its own descriptor of it (a program's string[] and its library's),
+    /// so the descriptors' addresses do not say. Their elements' identities
+    /// do (word 10, through the loader's slot for another image's type):
+    /// equal, or each fitting the other (an array of arrays, whose element
+    /// is itself such an instantiation). Two arrays whose elements name no
+    /// type (pointers) are taken alike by kind and stride.
+    /// </summary>
+    public static bool SameArrayType(object a, object b)
+    {
+        nuint da = Sys.ReadAddress(Sys.ObjectAddress(a)) - Meta.HeadBytes, db = Sys.ReadAddress(Sys.ObjectAddress(b)) - Meta.HeadBytes;
+        if (da == db) return true;
+        if ((Meta.Word(da, Meta.FlagsWord) & 3) != 1 || (Meta.Word(db, Meta.FlagsWord) & 3) != 1) return false;
+        nuint ea = Meta.HeadIdentity(da, Meta.ElementWord), eb = Meta.HeadIdentity(db, Meta.ElementWord);
+        if (ea == 0 || eb == 0) return ea == eb && Meta.Word(da, Meta.SizeWord) == Meta.Word(db, Meta.SizeWord);
+        return SameElement(ea, eb);
+    }
+
+    /// Whether two element identities name one type: equal, or each a
+    /// reference type fitting the other.
+    static bool SameElement(nuint a, nuint b)
+    {
+        if (a == b) return true;
+        if ((Meta.Word(a, Meta.FlagsWord) & TypeValueFlag) != 0 || (Meta.Word(b, Meta.FlagsWord) & TypeValueFlag) != 0) return false;
+        return DescribedAs(a, b) && DescribedAs(b, a);
+    }
+
+    /// <summary>
+    /// Whether `array`'s elements are exactly of the type `element` names
+    /// (its descriptor's identity, typeof(T)): what Span and Memory ask of a
+    /// T[] -- by the element, not the array's descriptor, which another
+    /// image may have made (SameArrayType).
+    /// </summary>
+    public static bool ArrayExactlyOf(object array, nuint element)
+    {
+        nuint desc = Sys.ReadAddress(Sys.ObjectAddress(array)) - Meta.HeadBytes;
+        if ((Meta.Word(desc, Meta.FlagsWord) & 3) != 1) return false;
+        nuint had = Meta.HeadIdentity(desc, Meta.ElementWord);
+        return had != 0 && element != 0 && SameElement(had, element);
+    }
+
     /// A primitive or enum box's CorElementType (BOOLEAN 2, CHAR 3, I1 4 ...
     /// R8 13, I 0x18, U 0x19) from its box kind (Lowering.BoxKind); 0 for a
     /// struct, which only copies into its own type.
