@@ -2108,9 +2108,12 @@ public class Form : ScrollableControl
 
     /// <summary>
     /// Opens the system menu where the caption icon is: its top left at the
-    /// frame's inner corner, one caption less a pixel down (where the icon's
-    /// square ends; a minimized window's below the window), as Windows puts
-    /// it. Nothing for a window without a control box.
+    /// frame's inner corner, a caption button's height (SM_CYSIZE) down --
+    /// the system menu's item is the icon's square, SM_CXSIZE by SM_CYSIZE,
+    /// and the popup opens below it (Wine's get_sys_popup_pos gives the same
+    /// with SM_CYCAPTION - 1, which SM_CYSIZE is under Windows' metrics);
+    /// a minimized window's below the window. Nothing for a window without
+    /// a control box.
     /// </summary>
     public void ShowSystemMenu()
     {
@@ -2119,7 +2122,7 @@ public class Form : ScrollableControl
         SetSystemMenu();
         int frame = FrameBorder();
         int x = Left + frame;
-        int y = _state == FormWindowState.Minimized ? Top + Height : Top + frame + SystemInformation.CaptionHeight - 1;
+        int y = _state == FormWindowState.Minimized ? Top + Height : Top + frame + SystemInformation.CaptionButtonSize.Height;
         menu.SourceControl = this;
         SystemMenus.Track(menu, this, x, y);
     }
@@ -3173,7 +3176,7 @@ public static class MessageBox
         Font font = SystemFonts.MessageBoxFont;
         box.Font = font;
 
-        int cx = font.DialogUnitWidth, cy = font.Height;
+        int cx = font.DialogUnitWidth, cy = font.TextHeight;
         if (cx < 1) { cx = 1; }
         if (cy < 1) { cy = 1; }
         int frameW = box.Width - box.ClientSize.Width, frameH = box.Height - box.ClientSize.Height;
@@ -3352,7 +3355,14 @@ public static class TextRenderer
         int count = lines[0], widest = 0;
 
         for (int k = 0; k < count; k++) { if (lines[3 + 3 * k] > widest) { widest = lines[3 + 3 * k]; } }
-        return new Size(widest, count * font.Height);
+        return new Size(widest, count * LineHeight(font, flags));
+    }
+
+    /// What DrawText steps a line by: tmHeight, and tmExternalLeading too
+    /// under ExternalLeading (0x77E25270..0x77E25289).
+    internal static int LineHeight(Font font, TextFormatFlags flags)
+    {
+        return font.TextHeight + ((flags & TextFormatFlags.ExternalLeading) != 0 ? font.ExternalLeading : 0);
     }
 
     /// <summary>
@@ -3608,7 +3618,7 @@ public class Label : Control
             // pushes everything after it a character to the right.
             Size size = TextRenderer.MeasureText(Shown, Font, Size.Empty, Flags);
             Width = size.Width;
-            Height = size.Height > 0 ? size.Height : Font.Height;
+            Height = size.Height > 0 ? size.Height : TextRenderer.LineHeight(Font, Flags);
         }
     }
 
@@ -3661,7 +3671,7 @@ public class Label : Control
             _laidText = shown; _laidWidth = width; _laidFlags = flags; _laidFont = font;
         }
         int[] lines = _laidOut;
-        int count = lines[0], line = font.Height, high = count * line;
+        int count = lines[0], line = TextRenderer.LineHeight(font, flags), high = count * line;
         int top = TextAlign == ContentAlignment.MiddleLeft || TextAlign == ContentAlignment.MiddleCenter || TextAlign == ContentAlignment.MiddleRight ? (Height - high) / 2
                 : TextAlign == ContentAlignment.BottomLeft || TextAlign == ContentAlignment.BottomCenter || TextAlign == ContentAlignment.BottomRight ? Height - high : 0;
         int stop = (flags & TextFormatFlags.ExpandTabs) != 0 ? 8 * font.AverageCharWidth : 0;

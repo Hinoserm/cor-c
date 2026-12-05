@@ -530,6 +530,16 @@ public class Font : IDisposable
     /// face's own ascent and descent at this size.
     public int Height { get { SizedFace? s = Scaled; return s == null ? 16 : s.LineSpacing; } }
 
+    /// TEXTMETRIC's tmHeight: ascent and descent, the cell without the
+    /// external leading -- what DrawText steps a line by (DrawTextExWorker's
+    /// setup, 0x77E25286, adds tmExternalLeading only for
+    /// DT_EXTERNALLEADING) and what dialog units are counted in
+    /// (GetCharDimensions' cy).
+    internal int TextHeight { get { SizedFace? s = Scaled; return s == null ? 16 : s.Ascent + s.Descent; } }
+
+    /// tmExternalLeading: the line spacing beyond the cell.
+    internal int ExternalLeading { get { int e = Height - TextHeight; return e > 0 ? e : 0; } }
+
     /// <summary>
     /// TEXTMETRIC's tmAveCharWidth: what DrawText's tab stops are counted
     /// in (eight of them a stop, DrawTextExWorker's setup 0x77E2527C). A
