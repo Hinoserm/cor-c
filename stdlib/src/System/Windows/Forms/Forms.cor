@@ -1831,6 +1831,11 @@ public class Form : ScrollableControl
         else if (code == ScMinimize) { if (_minimizeBox) WindowState = FormWindowState.Minimized; }
         else if (code == ScMaximize) { if (_maximizeBox) WindowState = FormWindowState.Maximized; }
         else if (code == ScRestore) WindowState = FormWindowState.Normal;
+        // The keyboard loops (xxxMoveSize, MVKEYMOVE / MVKEYSIZE), the seat's.
+        else if (code == ScMove || code == ScSize)
+        {
+            if (_handle != 0 && HasFrame) { try { Seat.Current.BeginMoveSize(_handle, code); } catch (IOException) { } }
+        }
         else if (code == ScMouseMenu && (command & 0xF) == HtSysMenu) ShowSystemMenu();
         else if (code == ScKeyMenu && param == ' ') ShowSystemMenu();
     }
@@ -1897,8 +1902,7 @@ public class Form : ScrollableControl
     /// WS_EX_DLGMODALFRAME, or WS_DLGFRAME without WS_BORDER -- with no box
     /// and no sizing border (0xA003B2B4..0xA003B375) has the dialog's menu,
     /// Move and Close (SetDialogSystemMenu, HwndLock 0x4C, R-dialogs.md).
-    /// The seat has no keyboard move or size loop to start, so Move and Size
-    /// stay greyed until it does.
+    /// Move and Size start the seat's keyboard loops (Seat.BeginMoveSize).
     /// </summary>
     void SetSystemMenu()
     {
@@ -1921,17 +1925,13 @@ public class Form : ScrollableControl
 
         restoreItem.Visible = !dialog; sizeItem.Visible = !dialog; minItem.Visible = !dialog; maxItem.Visible = !dialog;
         restoreItem.Enabled = minimized || (maxBox && maximized);
-        moveItem.Enabled = move && KeyboardMoveSize;
-        sizeItem.Enabled = size && KeyboardMoveSize;
+        moveItem.Enabled = move;
+        sizeItem.Enabled = size;
         minItem.Enabled = minBox && !minimized;
         maxItem.Enabled = maxBox && !maximized;
         MenuItem chosen = minimized ? restoreItem : closeItem;
         foreach (MenuItem item in menu.MenuItems) { item.DefaultItem = item == chosen; }
     }
-
-    /// Whether the seat can start a keyboard move or size loop (SC_MOVE,
-    /// SC_SIZE from the menu): not yet.
-    static readonly bool KeyboardMoveSize = false;
 
     /// <summary>
     /// Opens the system menu where the caption icon is: its top left at the

@@ -1585,7 +1585,7 @@ static class WinSeat
                 w = Selected();
                 if (w != null) SendMessageW(w.Hwnd, WmSetIcon, 0, (nuint)arg);
                 return 0;
-            case SeatIoctl.TrackMove: case SeatIoctl.TrackSize:
+            case SeatIoctl.TrackMove: case SeatIoctl.TrackSize: case SeatIoctl.TrackKeys:
                 return -Inval;                               // Windows runs its own loops
             case SeatIoctl.Cursor:
             {

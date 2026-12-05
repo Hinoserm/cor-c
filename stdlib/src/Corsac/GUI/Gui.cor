@@ -88,6 +88,7 @@ public enum SeatIoctl : long
     VanishPointer = 0x47550038,
     TrackMove = 0x47550039,
     TrackSize = 0x4755003A,
+    TrackKeys = 0x475500A0,                       // argument: SC_MOVE (0xF010) or SC_SIZE (0xF000)
     FrameStyle = 0x4755003B,
     FrameExStyle = 0x4755003C,
     FrameIcon = 0x4755003D,
@@ -2230,6 +2231,16 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     /// Edges: 1 left, 2 right, 4 top, 8 bottom. False when the button is
     /// already up, and nothing is tracked.
     public bool TrackMove(int handle) { Flush(); Select(handle); return Ioctl(SeatIoctl.TrackMove, 0) >= 0; }
+
+    /// <summary>
+    /// The keyboard move or size loop on `handle` (DefWindowProc's SC_MOVE,
+    /// SC_SIZE: win32k xxxMoveSize, MVKEYMOVE / MVKEYSIZE): `command` 0xF010
+    /// moves, 0xF000 sizes. The arrows step the pointer, Enter keeps the
+    /// result, Escape puts the window back; the window's Moved or Sized
+    /// follows as after a dragged loop. False when a loop or a menu is
+    /// already running or the window is not shown.
+    /// </summary>
+    public bool BeginMoveSize(int handle, int command) { Flush(); Select(handle); return Ioctl(SeatIoctl.TrackKeys, command) >= 0; }
     public bool TrackSize(int handle, int edges, int minimumWidth, int minimumHeight)
     {
         Flush(); Select(handle);
