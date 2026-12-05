@@ -1789,6 +1789,8 @@ namespace System.Runtime.InteropServices
                 nuint original = (nuint)Sys.Word(typeof(System.__ComObject));
                 nuint bytes = Meta.CloneBytes(original);
                 nuint copy = Meta.CloneInto(original, MarshalHeap.Alloc(bytes));
+                // No copy -- no memory, or a descriptor no class's -- is no Type to hand out.
+                if (copy == 0) throw new OutOfMemoryException();
                 Type made = Sys.As<Type>(copy);
                 // KEYED BY THE WORD ClsidOf READS, Sys.Word's: the address
                 // as a signed word widens with its sign, and a 32-bit
