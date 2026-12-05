@@ -416,8 +416,10 @@ public class Font : IDisposable
     /// a positive lfHeight and an lfWidth asks GDI: what a console's font
     /// size is. The size is then the CELL's height, not the em: a raster
     /// family's size is the one Windows' mapper scores best for that cell
-    /// height and width (BitmapFontSize.MatchingCell), and a scalable face,
-    /// which has no single cell width, takes the size as its em alone. A
+    /// height and width (BitmapFontSize.MatchingCell); a scalable face is
+    /// sized to the cell as win32k sizes it -- usWinAscent + usWinDescent
+    /// scaled to the height, VDMX's entry where it has one -- and stretched
+    /// across to the width over its stated average (TrueTypeMetrics). A
     /// width of 0 asks none, and the size is the em again, as for every
     /// other Font. Not .NET's: GDI+ has no width.
     /// </summary>
@@ -458,9 +460,16 @@ public class Font : IDisposable
                 }
                 else if (face != null)
                 {
+                    // AS WINDOWS REALISES IT (TrueTypeMetrics): the size an em
+                    // in pixels, or with a width asked a cell -- lfHeight
+                    // positive, lfWidth stretching it -- and the glyphs drawn
+                    // at Windows' ppem, through the stretch where there is one.
                     int px = (int)(Size + 0.5f);
                     if (px < 1) { px = 1; }
-                    _scaled = TrueTypeSize.For(face, px);
+                    TrueTypeMetrics m = TrueTypeMetrics.For(face, CellWidth != 0 ? px : -px, CellWidth);
+                    _metrics = m;
+                    _scaled = m.ScaleX == m.ScaleY ? TrueTypeSize.For(face, m.Ppem)
+                        : TrueTypeSize.ForMatrix(face, m.ScaleX, 0, 0, -m.ScaleY) ?? TrueTypeSize.For(face, m.Ppem);
                     _realBold = wantBold && FontFamily.BoldFace != null;
                 }
             }
@@ -469,6 +478,11 @@ public class Font : IDisposable
     }
 
     bool _realBold, _realItalic;
+
+    /// A TrueType face's TEXTMETRIC as Windows makes it, null for a raster
+    /// face or none (Scaled sets it).
+    TrueTypeMetrics? _metrics;
+    internal TrueTypeMetrics? Metrics { get { SizedFace? s = Scaled; return _metrics; } }
 
     /// The style still to be faked when drawing: bold only when the
     /// family had no bold face of its own, italic unless the size makes it
@@ -520,7 +534,7 @@ public class Font : IDisposable
     /// From the top of a line down to its baseline: thirteen rows of the
     /// system font's sixteen, the face's own ascent (a raster size's,
     /// stretched) otherwise.
-    public int Ascent { get { SizedFace? s = Scaled; return s == null ? 13 : s.Ascent; } }
+    public int Ascent { get { SizedFace? s = Scaled; return s == null ? 13 : _metrics != null ? _metrics.Ascent : s.Ascent; } }
 
     public bool Bold { get { return (Style & FontStyle.Bold) != 0; } }
     public bool Italic { get { return (Style & FontStyle.Italic) != 0; } }
@@ -535,10 +549,17 @@ public class Font : IDisposable
     /// setup, 0x77E25286, adds tmExternalLeading only for
     /// DT_EXTERNALLEADING) and what dialog units are counted in
     /// (GetCharDimensions' cy).
-    internal int TextHeight { get { SizedFace? s = Scaled; return s == null ? 16 : s.Ascent + s.Descent; } }
+    internal int TextHeight { get { SizedFace? s = Scaled; return s == null ? 16 : _metrics != null ? _metrics.Ascent + _metrics.Descent : s.Ascent + s.Descent; } }
 
     /// tmExternalLeading: the line spacing beyond the cell.
-    internal int ExternalLeading { get { int e = Height - TextHeight; return e > 0 ? e : 0; } }
+    internal int ExternalLeading
+    {
+        get
+        {
+            if (Metrics is TrueTypeMetrics m) return m.ExternalLeading;
+            int e = Height - TextHeight; return e > 0 ? e : 0;
+        }
+    }
 
     /// <summary>
     /// TEXTMETRIC's tmAveCharWidth: what DrawText's tab stops are counted
@@ -558,10 +579,10 @@ public class Font : IDisposable
             if (s == null) { return 8; }
             BitmapFontSize? raster = s as BitmapFontSize;
             if (raster != null) { return raster.AverageWidth; }
-            TrueTypeSize? outline = s as TrueTypeSize;
-            int stated = outline != null ? outline.AverageWidth : 0;
-            // A made-up bold widens every glyph by one, and its average with
-            // them (0xA0033C7B's bold one), as TextWidth's advances are.
+            // Windows' (TrueTypeMetrics), one more for a made-up bold, which
+            // widens every glyph by one (0xA0033C7B's bold one), as
+            // TextWidth's advances are.
+            int stated = _metrics != null ? _metrics.AveCharWidth : 0;
             if (stated > 0 && (Synthetic & FontStyle.Bold) != 0) stated++;
             return stated > 0 ? stated : DialogUnitWidth;
         }

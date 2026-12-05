@@ -162,6 +162,14 @@ public class TrueTypeFace : FontFace
     public int Ascender, Descender, LineGap;
     public int AverageCharWidth;
 
+    /// WINDOWS' OWN VERTICAL METRICS, font units, as ttfd reads them: OS/2's
+    /// usWinAscent and usWinDescent, or hhea's ascender and -descender for a
+    /// face with no OS/2 table; hhea's advanceWidthMax (MaxCharInc); and the
+    /// average width Windows states -- xAvgCharWidth, half the widest
+    /// advance where that is 0, two thirds of it with no OS/2 table at all
+    /// (the GUI module's RealizedFont, win32k's IFIMETRICS fill).
+    public int WinAscent, WinDescent, MaxCharInc, WindowsAverageWidth;
+
     // What the hinter needs to size its machine, from maxp.
     public int MaxPoints, MaxContours, MaxCompositePoints, MaxCompositeContours;
     public int MaxZones, MaxTwilightPoints, MaxStorage, MaxFunctionDefs, MaxInstructionDefs, MaxStack;
@@ -196,6 +204,62 @@ public class TrueTypeFace : FontFace
     public int U8(int at) { return _data.At(at); }
     public int U16(int at) { return (U8(at) << 8) | U8(at + 1); }
     public int S16(int at) { int v = U16(at); return v >= 0x8000 ? v - 0x10000 : v; }
+
+    // ---- VDMX, as Windows reads it (the GUI module's RealizedFont, 0xA0032A61) ----
+
+    /// The VDMX group Windows takes at 96 by 96: the first ratio for any
+    /// charset that covers 1:1. Its offset, or 0.
+    int VdmxGroup()
+    {
+        int length;
+        int v = Table("VDMX", out length);
+        if (v == 0 || length < 6) return 0;
+        int ratios = U16(v + 4);
+        for (int i = 0; i < ratios; i++)
+        {
+            int r = v + 6 + i * 4;
+            int charset = U8(r), x = U8(r + 1), yStart = U8(r + 2), yEnd = U8(r + 3);
+            if (charset != 1) continue;
+            if (x == 0 || (yStart <= x && x <= yEnd)) return v + U16(v + 6 + ratios * 4 + i * 2);
+        }
+        return 0;
+    }
+
+    /// Whether the face has a VDMX group Windows reads.
+    public bool HasVdmx { get { return VdmxGroup() != 0; } }
+
+    /// The entry for an em of `ppem`: its yMax and -yMin.
+    public bool VdmxEntry(int ppem, out int ascent, out int descent)
+    {
+        ascent = 0; descent = 0;
+        int g = VdmxGroup();
+        if (g == 0 || ppem >= 255) return false;
+        int recs = U16(g), start = U8(g + 2), end = U8(g + 3);
+        if (ppem < start || ppem > end) return false;
+        for (int i = 0; i < recs; i++)
+        {
+            int e = g + 4 + i * 6;
+            if (U16(e) == ppem) { ascent = S16(e + 2); descent = -S16(e + 4); return true; }
+        }
+        return false;
+    }
+
+    /// The first entry exactly `height` tall (yMax - yMin), scanning up.
+    public bool VdmxCell(int height, out int ppem, out int ascent, out int descent)
+    {
+        ppem = 0; ascent = 0; descent = 0;
+        int g = VdmxGroup();
+        if (g == 0 || height >= 255) return false;
+        int recs = U16(g);
+        for (int i = 0; i < recs; i++)
+        {
+            int e = g + 4 + i * 6;
+            int tall = S16(e + 2) - S16(e + 4);
+            if (tall == height) { ppem = U16(e); ascent = S16(e + 2); descent = -S16(e + 4); return true; }
+            if (tall > height) break;
+        }
+        return false;
+    }
     public int S8(int at) { int v = U8(at); return v >= 0x80 ? v - 0x100 : v; }
     int U32(int at) { return (U16(at) << 16) | U16(at + 2); }
 
@@ -254,6 +318,11 @@ public class TrueTypeFace : FontFace
         int os2Length;
         int os2 = Table("OS/2", out os2Length);
         AverageCharWidth = os2 != 0 && os2Length >= 4 ? S16(os2 + 2) : 0;
+        MaxCharInc = U16(_hhea + 10);
+        bool hasWin = os2 != 0 && os2Length >= 78;
+        WinAscent = hasWin ? U16(os2 + 74) : Ascender;
+        WinDescent = hasWin ? U16(os2 + 76) : -Descender;
+        WindowsAverageWidth = os2 == 0 ? 2 * MaxCharInc / 3 : AverageCharWidth != 0 ? AverageCharWidth : MaxCharInc / 2;
 
         GlyphCount = U16(_maxp + 4);
         MaxPoints = U16(_maxp + 6);
@@ -3113,6 +3182,96 @@ class TrueTypeRaster
 /// on a machine of this period: a screen of text is a few hundred
 /// lookups and a few dozen rasterisations, not one per letter per frame.
 /// </summary>
+/// <summary>
+/// A TRUETYPE FACE'S TEXTMETRIC AS WINDOWS MAKES IT for a LOGFONT height and
+/// width (win32k, its TrueType driver inside it; the GUI module's
+/// RealizedFont.FromTrueType, read from the same binary): the y scale S,
+/// 16.16 rounded half up -- |h| / unitsPerEm for an em (a negative h),
+/// h / (usWinAscent + usWinDescent) for a cell (0xA0087D87, 0xA0031786);
+/// ppem round(unitsPerEm * S); ascent and descent usWinAscent and
+/// usWinDescent scaled, or a VDMX entry where the face has one for the
+/// request -- the entry of that ppem for an em, the first exactly the
+/// cell's height for a cell, else the search from S's ppem (0xA00321F6,
+/// 0xA0032939), the scale then snapped to the ppem; the x scale lfWidth /
+/// fwdAveCharWidth where a width is asked (0xA0088146), S otherwise; and
+/// the leadings and widths at those scales (0xA0033C7B).
+/// </summary>
+public sealed class TrueTypeMetrics
+{
+    public int Ppem, Ascent, Descent, InternalLeading, ExternalLeading, AveCharWidth, MaxCharWidth;
+    /// The scales the glyphs are drawn at, pixels per font unit, 16.16.
+    public long ScaleX, ScaleY;
+
+    /// The tallest asked, as the GUI module bounds it: a glyph's bitmap is its height squared.
+    const int MostHeight = 4096;
+
+    public static TrueTypeMetrics For(TrueTypeFace face, int h, int width)
+    {
+        int upem = face.UnitsPerEm, cell = Math.Max(1, face.WinAscent + face.WinDescent);
+        bool em = h < 0;
+        int magnitude = Math.Min(Math.Max(Math.Abs(h), 1), MostHeight);
+        long scale = em ? (((long)magnitude << 16) + upem / 2) / upem : (((long)magnitude << 16) + cell / 2) / cell;
+        int ascent = (int)((face.WinAscent * scale + 0x8000) >> 16), descent = (int)((face.WinDescent * scale + 0x8000) >> 16);
+        int ppem = (int)((upem * scale + 0x8000) >> 16);
+        long snapped = scale;
+        int va, vd;
+        if (em)
+        {
+            if (face.VdmxEntry(ppem, out va, out vd)) { ascent = va; descent = vd; snapped = Fix(ppem, upem); }
+        }
+        else
+        {
+            int request = (int)((cell * scale + 0x8000) >> 16);
+            int vp;
+            if (face.VdmxCell(request, out vp, out va, out vd)) { ppem = vp; ascent = va; descent = vd; snapped = Fix(ppem, upem); }
+            else if (face.HasVdmx)
+            {
+                // From S's ppem, down while too tall, up while too short,
+                // stopping at the first change of direction with the largest
+                // ppem shorter than asked.
+                int p = ppem, direction = 0, best = -1;
+                for (int step = 0; step < 256 && p > 0; step++)
+                {
+                    int ha, hd;
+                    int height = face.VdmxEntry(p, out ha, out hd) ? ha + hd : (int)(((long)p * cell * 2 + upem) / (2L * upem));
+                    if (height == request) { best = p; break; }
+                    if (height > request) { if (direction > 0) break; direction = -1; p--; }
+                    else { best = p; if (direction < 0) break; direction = 1; p++; }
+                }
+                if (best > 0)
+                {
+                    ppem = best;
+                    snapped = Fix(ppem, upem);
+                    if (face.VdmxEntry(ppem, out va, out vd)) { ascent = va; descent = vd; }
+                }
+            }
+        }
+        if (ppem < 1) ppem = 1;
+        TrueTypeMetrics m = new TrueTypeMetrics();
+        m.Ppem = ppem;
+        m.Ascent = ascent;
+        m.Descent = descent;
+        m.InternalLeading = ascent + descent - (int)((upem * scale + 0x8000) >> 16);
+        int gap = Math.Max(0, (int)(short)(face.LineGap + face.Ascender - face.Descender - face.WinAscent - face.WinDescent));
+        m.ExternalLeading = (int)((gap * scale + 0x8000) >> 16);
+        m.ScaleY = snapped;
+        int average = face.WindowsAverageWidth;
+        // A WIDTH ASKED STRETCHES THE FACE TO IT: x scale lfWidth over the
+        // stated average, refused (the em's own) where the average scales
+        // to nothing or the width is 256 times it (0xA0088120-0xA0088140).
+        long xScale = scale;
+        int averagePixels = (int)((average * scale + 0x8000) >> 16);
+        if (width > 0 && average > 0 && averagePixels > 0 && width / 256 < averagePixels)
+            xScale = (((long)width << 16) + average / 2) / average;
+        m.ScaleX = xScale == scale ? snapped : xScale;
+        m.AveCharWidth = (int)((average * xScale + 0x8000) >> 16);
+        m.MaxCharWidth = (int)((face.MaxCharInc * xScale + 0x8000) >> 16);
+        return m;
+    }
+
+    static long Fix(int ppem, int upem) { return (((long)ppem << 16) + upem / 2) / upem; }
+}
+
 public class TrueTypeSize : SizedFace
 {
     readonly TrueTypeFace _face;
