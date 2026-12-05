@@ -922,7 +922,9 @@ public class Control : IWin32Window
     /// </summary>
     internal virtual bool ProcessDialogKey(Keys key, int modifiers) { return false; }
 
-    public virtual string Text { get { return _text; } set { _text = value; OnTextChanged(EventArgs.Empty); Invalidate(); } }
+    // THE SAME TEXT AGAIN CHANGES NOTHING, as .NET's Control.Text: no
+    // TextChanged, and a box's caret, selection and undo stay as they are.
+    public virtual string Text { get { return _text; } set { value ??= ""; if (value == _text) return; _text = value; OnTextChanged(EventArgs.Empty); Invalidate(); } }
     public Color BackColor { get { return _back; } set { _back = value; Invalidate(); } }
 
     /// What is really behind this control's own drawing: its own
@@ -4895,8 +4897,7 @@ public class TextBox : Control
         if (put.Length > 0)
         {
             int after = _caret + put.Length;
-            Own(Text.Substring(0, _caret) + put + Text.Substring(_caret));
-            _caret = _anchor = Clamp(after);
+            if (Own(Text.Substring(0, _caret) + put + Text.Substring(_caret))) _caret = _anchor = Clamp(after);
         }
         _typedTo = typing ? _caret : -1;
         Invalidate();
@@ -4937,10 +4938,9 @@ public class TextBox : Control
         if (at < 0) { at = 0; }
         int tail = 0;
         while (tail < shorter - at && text[text.Length - 1 - tail] == back[back.Length - 1 - tail]) { tail++; }
-        Own(back);
         // A TextChanged handler of the program's that set Text took the
         // change over: nothing of it is left to undo.
-        if (Text != back) { ClearUndo(); _caret = Clamp(_caret); _anchor = Clamp(_anchor); Invalidate(); return; }
+        if (!Own(back)) { ClearUndo(); _caret = Clamp(_caret); _anchor = Clamp(_anchor); Invalidate(); return; }
         _anchor = Clamp(at); _caret = Clamp(back.Length - tail);
         _undoText = text; _undoAt = at;
         _typedTo = -1;
@@ -4949,7 +4949,15 @@ public class TextBox : Control
 
     /// The text changed by the box itself, as an edit; any other change of
     /// Text is the program's (WM_SETTEXT), which empties the undo buffer.
-    void Own(string text) { _owning = true; try { Text = text; } finally { _owning = false; } }
+    /// False when a TextChanged handler of the program's set Text in turn:
+    /// the program's text stands, with the caret it put (0), and the
+    /// caller's caret for its own edit is not laid over it.
+    bool Own(string text)
+    {
+        _owning = true;
+        try { Text = text; } finally { _owning = false; }
+        return Text == text;
+    }
     bool _owning;
 
     /// Nothing left to undo (EM_EMPTYUNDOBUFFER).
@@ -5051,18 +5059,29 @@ public class TextBox : Control
         while (fit > 0) { int wide = Font.TextWidth(shown, fit - 1, 1); if (tail + wide > inside) break; tail += wide; fit--; }
         // THE WHOLE SPANS' WIDTHS, kerning included, as the measure above
         // and Wine's position of a character take them: the walks summed
-        // characters alone, which kerning leaves a pixel or two off.
+        // characters alone, which kerning leaves a pixel or two off. (The
+        // left-of-box walk above is not settled: a third of the width before
+        // the caret is a goal, not a bound, and a pixel either way keeps the
+        // caret shown.)
         goal = Settle(shown, goal, caret, inside - third);
         fit = Settle(shown, fit, shown.Length, inside);
         _first = WholeRune(shown, goal < fit ? goal : fit);
     }
 
     /// The earliest start whose span to `end` is within `room`, by its
-    /// whole width, near the estimate `at`.
+    /// whole width, near the estimate `at`: stepped a whole character (a
+    /// surrogate pair as one) at a time, so no span measured starts on the
+    /// second half of a pair, which the measure takes for a '?'.
     int Settle(string shown, int at, int end, int room)
     {
-        while (at < end && Font.TextWidth(shown, at, end - at) > room) at++;
-        while (at > 0 && Font.TextWidth(shown, at - 1, end - at + 1) <= room) at--;
+        at = WholeRune(shown, at);
+        while (at < end && Font.TextWidth(shown, at, end - at) > room) at = WholeRune(shown, at + 1) == at && at + 2 <= end ? at + 2 : at + 1;
+        while (at > 0)
+        {
+            int before = WholeRune(shown, at - 1);
+            if (Font.TextWidth(shown, before, end - before) > room) break;
+            at = before;
+        }
         return at;
     }
 
@@ -5149,8 +5168,7 @@ public class TextBox : Control
     {
         int from = SelectionStart, count = SelectionLength;
         if (count == 0) return false;
-        Own(Text.Substring(0, from) + Text.Substring(from + count));
-        _caret = _anchor = Clamp(from);
+        if (Own(Text.Substring(0, from) + Text.Substring(from + count))) _caret = _anchor = Clamp(from);
         return true;
     }
 
@@ -5172,7 +5190,7 @@ public class TextBox : Control
             // caret to the new length, and a decrement after that took it one
             // place too far, so the next letter landed inside the word.
             if (SelectionLength > 0) { ReplaceSelection("", false); }
-            else if (_caret > 0) { int at = _caret - 1; Remember(false, at); _typedTo = -1; Own(Text.Substring(0, at) + Text.Substring(_caret)); _caret = _anchor = Clamp(at); }
+            else if (_caret > 0) { int at = _caret - 1; Remember(false, at); _typedTo = -1; if (Own(Text.Substring(0, at) + Text.Substring(_caret))) _caret = _anchor = Clamp(at); }
             e.Handled = true;
         }
         // The edit control's control characters (EditWndProc's WM_CHAR):
@@ -5217,8 +5235,7 @@ public class TextBox : Control
             if (from >= 0 && to <= Text.Length && to > from)
             {
                 Remember(false, from); _typedTo = -1;
-                Own(Text.Substring(0, from) + Text.Substring(to));
-                _caret = _anchor = Clamp(from);
+                if (Own(Text.Substring(0, from) + Text.Substring(to))) _caret = _anchor = Clamp(from);
             }
             Invalidate();
             return;
