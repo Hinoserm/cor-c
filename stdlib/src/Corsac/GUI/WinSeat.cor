@@ -443,8 +443,8 @@ static class WinSeat
                 // console sets both; the minimum wins where they cross.
                 if (w.MaxW > 0) { StoreInt(lParam + 32, w.MaxW); if (LoadInt(lParam + 8) > w.MaxW) StoreInt(lParam + 8, w.MaxW); }
                 if (w.MaxH > 0) { StoreInt(lParam + 36, w.MaxH); if (LoadInt(lParam + 12) > w.MaxH) StoreInt(lParam + 12, w.MaxH); }
-                if (w.MinW > 0) { StoreInt(lParam + 24, w.MinW); if (LoadInt(lParam + 32) < w.MinW) StoreInt(lParam + 32, w.MinW); }
-                if (w.MinH > 0) { StoreInt(lParam + 28, w.MinH); if (LoadInt(lParam + 36) < w.MinH) StoreInt(lParam + 36, w.MinH); }
+                if (w.MinW > 0) { StoreInt(lParam + 24, w.MinW); if (LoadInt(lParam + 32) < w.MinW) StoreInt(lParam + 32, w.MinW); if (LoadInt(lParam + 8) < w.MinW) StoreInt(lParam + 8, w.MinW); }
+                if (w.MinH > 0) { StoreInt(lParam + 28, w.MinH); if (LoadInt(lParam + 36) < w.MinH) StoreInt(lParam + 36, w.MinH); if (LoadInt(lParam + 12) < w.MinH) StoreInt(lParam + 12, w.MinH); }
                 return 0;
             case WmSetCursor:
                 if (((int)lParam & 0xFFFF) == 1 && wParam == hwnd)      // HTCLIENT, ours
