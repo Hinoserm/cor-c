@@ -2261,10 +2261,15 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     public bool SetOwner(int handle, int owner) { Flush(); Select(handle); return Ioctl(SeatIoctl.OwnerSet, owner) >= 0; }
 
     /// <summary>
-    /// `handle` enabled or disabled (EnableWindow, WS_DISABLED): a disabled
-    /// window's presses reach no one -- the main button's brings up its
-    /// enabled popup -- and the keyboard it had, or a focus asked for it,
-    /// goes to that popup.
+    /// `handle` enabled or disabled (EnableWindow, WS_DISABLED), as win32k
+    /// treats one: its presses reach no one -- the main button's brings up
+    /// its enabled popup -- and a focus asked for it is refused (xxxSetFocus);
+    /// the taskbar's activation of it activates the popup. Disabled while it
+    /// has the keyboard, it keeps the focus and its keys are dropped, so the
+    /// foreground stays with this program (xxxEnableWindow's SetFocus(NULL)),
+    /// only the machine's own keys working (Alt+Tab, Ctrl+Esc, hot keys);
+    /// its menu bar, accelerators and Alt+F4 are refused, and a mouse capture
+    /// it held is let go.
     /// </summary>
     public bool SetEnabled(int handle, bool enabled) { Flush(); Select(handle); return Ioctl(SeatIoctl.EnabledSet, enabled ? 1 : 0) >= 0; }
 

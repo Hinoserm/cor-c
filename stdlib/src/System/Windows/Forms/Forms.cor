@@ -1575,8 +1575,9 @@ public class Form : ScrollableControl
     internal bool ModalBlocked { get { return ModalBlocks > 0; } }
 
     /// One more dialog shutting this form out; the first disables its
-    /// window at the seat (EnableWindow(FALSE)), where a press then goes to
-    /// the enabled popup and the keyboard leaves it.
+    /// window at the seat (EnableWindow(FALSE)), where a press then brings
+    /// up the enabled popup, a focus asked for it is refused, and keys it
+    /// still has the focus for are dropped until the dialog takes it.
     internal void Block() { if (ModalBlocks++ == 0) SendEnabled(); }
 
     /// One dialog fewer; the last enables the window again.
@@ -8145,7 +8146,8 @@ public static class Application
             && (m.Kind < Seat.ShellCreated || m.Kind > Seat.ShellTray)) return;
         // A WINDOW SHUT OUT BY A DIALOG (ModalBlocked). The seat has it
         // disabled (SetEnabled): its presses reach no one, the main button's
-        // bringing up its enabled popup, and a focus asked for it goes there.
+        // bringing up its enabled popup; a focus asked for it is refused, its
+        // keys are dropped, and raising it raises the dialog it owns above it.
         // What still comes here -- its taking the focus, a restore from the
         // taskbar, a press the seat let through before it was disabled --
         // brings the dialog up instead; the rest of the mouse, its caption
