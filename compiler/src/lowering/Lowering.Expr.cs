@@ -3087,10 +3087,14 @@ public sealed partial class Lowering
     ///
     /// C#'s ARRAY COVARIANCE for `object[]`: any array whose elements are
     /// references is one, `string[]` included, and an array of values is not.
-    /// The descriptor's flags say exactly that (TypeFlagReferenceElements). Covariance between
-    /// two class element types (`Dog[] is Animal[]`) would need the element's
-    /// own descriptor in the array's, which it does not carry; such a test
-    /// answers for the exact type only.
+    /// The descriptor's flags say exactly that (TypeFlagReferenceElements).
+    /// Between two class element types (`Dog[] is Animal[]`), and between
+    /// integral value elements alike once their sign is folded (`(object)
+    /// new int[1] is uint[]`, an int enum's array, as the CLR casts arrays),
+    /// the array's own element (word 10, ElementIdentity) is asked of the
+    /// wanted one (Runtime.ArrayOf, ElementFits) when the descriptors differ.
+    /// Any other value element -- bool, char, a float, a struct -- folds with
+    /// nothing, and its test is the one compare.
     /// </summary>
     private VReg ArrayTest(VReg obj, Type array)
     {
@@ -3116,9 +3120,11 @@ public sealed partial class Lowering
             VReg kind = _e.Binary(Opcode.And, flags, 3 | TypeFlagReferenceElements);
             _e.CopyTo(result, R(_e.Binary(Opcode.Eq, R(kind), Imm(1 | TypeFlagReferenceElements, IrTypes.Word), IrType.I32)));
         }
-        // COVARIANCE BETWEEN REFERENCE ELEMENTS: a Dog[] is an Animal[]. Not
-        // the exact descriptor, then asked of the element's (Runtime.ArrayOf).
-        else if (ElementDescriptor(element.AsNonNullable()) is string wantedElement && RuntimeMethod("ArrayOf", 2) is MethodSymbol arrayOf)
+        // COVARIANCE BETWEEN REFERENCE ELEMENTS: a Dog[] is an Animal[]; and
+        // integral arrays folded by sign. Not the exact descriptor, then
+        // asked of the element's (Runtime.ArrayOf).
+        else if ((FoldsIntegral(element) ? ElementIdentity(element) : ElementDescriptor(element.AsNonNullable())) is string wantedElement
+                 && RuntimeMethod("ArrayOf", 2) is MethodSymbol arrayOf)
         {
             Block other = _f.NewBlock("arrcov");
             _e.Branch(result, end, other);
@@ -3131,6 +3137,18 @@ public sealed partial class Lowering
         _e.Jump(end);
         _e.SetBlock(end);
         return result;
+    }
+
+    /// Whether an array element folds with another by sign
+    /// (GetNormalizedIntegralArrayElementType): an integral primitive, nint
+    /// and nuint included, or an enum (whose kind is its underlying's) --
+    /// never bool, char or a float, never a Nullable.
+    private static bool FoldsIntegral(Type element)
+    {
+        if (element.IsArray || element.IsPointer || element.IsNullableValue || element.ParamName is not null) return false;
+        if (element.Symbol is { Kind: TypeKind.Enum }) return true;
+        return element.Symbol is null && element.Prim is Prim.I8 or Prim.I16 or Prim.I32 or Prim.I64
+            or Prim.U8 or Prim.U16 or Prim.U32 or Prim.U64 or Prim.NInt or Prim.NUInt;
     }
 
     /// <summary>The object when it is an array of the type, null otherwise.</summary>

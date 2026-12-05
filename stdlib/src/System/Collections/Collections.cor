@@ -2428,6 +2428,7 @@ sealed class __Rectangular2<T> : __RectangularArray, IEnumerable<T> {
         throw new IndexOutOfRangeException();
     }
     internal override object? FlatGet(int at) => items[at];
+    internal override Array Items => items;
     internal override void FlatSet(int at, object? value) { items[at] = __Rectangular.Element<T>(value); }
 
     public object Clone() => new __Rectangular2<T>(rows, columns, (T[])items.Clone());
@@ -2481,6 +2482,7 @@ sealed class __Rectangular3<T> : __RectangularArray, IEnumerable<T> {
         throw new IndexOutOfRangeException();
     }
     internal override object? FlatGet(int at) => items[at];
+    internal override Array Items => items;
     internal override void FlatSet(int at, object? value) { items[at] = __Rectangular.Element<T>(value); }
 
     public object Clone() => new __Rectangular3<T>(planes, rows, columns, (T[])items.Clone());

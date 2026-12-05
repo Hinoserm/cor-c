@@ -21407,9 +21407,8 @@ public abstract class Array : IList, ICollection {
     private void OneDimension() {
         if (this is __RectangularArray) throw new ArgumentException("Array was not a one-dimensional array.");
     }
-    // AN ELEMENT BY ITS PLACE IN ROW-MAJOR ORDER, whatever the rank: what
-    // Copy and Clear walk, as .NET's do over a rectangular array.
-    private static object? FlatGet(Array array, int at) => array is __RectangularArray rectangular ? rectangular.FlatGet(at) : array.GetValue(at);
+    // AN ELEMENT SET BY ITS PLACE IN ROW-MAJOR ORDER, whatever the rank:
+    // what Clear walks, as .NET's does over a rectangular array.
     private static void FlatSet(Array array, int at, object? value) {
         if (array is __RectangularArray rectangular) rectangular.FlatSet(at, value);
         else array.SetValue(value, at);
@@ -21444,12 +21443,15 @@ public abstract class Array : IList, ICollection {
     // THE NON-GENERIC FORMS, .NET's own: any array into any other, decided
     // before the first element by the two arrays' elements (Runtime.
     // ArrayAssign, CoreCLR's CanAssignArrayType) -- refused whole with
-    // ArrayTypeMismatchException, or copied an element at a time through
-    // GetValue and SetValue: widened as SetValue widens, boxed, unboxed or
-    // cast with each element checked (InvalidCastException at the first that
-    // does not fit, those before it kept), an overlap within one array copied
-    // as a memmove would. Arrays of one element type take the generic forms
-    // below, the better match.
+    // ArrayTypeMismatchException; a simple copy moved whole, as CoreCLR
+    // memmoves one (Runtime.ArrayMoveKind: bytes, or references with their
+    // barriers); anything else an element at a time through GetValue and
+    // SetValue: widened as SetValue widens, boxed, unboxed or cast with each
+    // element checked (InvalidCastException at the first that does not
+    // fit, those before it kept). An overlap within one array is copied as
+    // a memmove would. A rectangular array is its row-major vector
+    // (__RectangularArray.Items), of the same rank as the other. Arrays of
+    // one element type take the generic forms below, the better match.
     public static void Copy(Array sourceArray, Array destinationArray, int length) {
         Copy(sourceArray, 0, destinationArray, 0, length);
     }
@@ -21466,27 +21468,48 @@ public abstract class Array : IList, ICollection {
         if (destinationIndex < 0) throw new ArgumentOutOfRangeException("destinationIndex", "Number was less than the array's lower bound in the first dimension.");
         if (sourceArray.Length - sourceIndex < length) throw new ArgumentException("Source array was not long enough. Check the source index, length, and the array's lower bounds.", "sourceArray");
         if (destinationArray.Length - destinationIndex < length) throw new ArgumentException("Destination array was not long enough. Check the destination index, length, and the array's lower bounds.", "destinationArray");
-        nuint wanted = Runtime.ArrayElementOf(destinationArray);
-        int how = Runtime.ArrayAssign(Runtime.ArrayElementOf(sourceArray), wanted);
+        Array source = sourceArray is __RectangularArray sr ? sr.Items : sourceArray;
+        Array destination = destinationArray is __RectangularArray dr ? dr.Items : destinationArray;
+        nuint wanted = Runtime.ArrayElementOf(destination);
+        nuint had = Runtime.ArrayElementOf(source);
+        // AN ARRAY WHOSE ELEMENT NAMES NO TYPE (pointers): copied into its
+        // own type only.
+        int how = wanted == 0 || had == 0 ? (Runtime.SameDescriptor(source, destination) ? Runtime.CopySimple : Runtime.CopyWrong)
+            : Runtime.ArrayAssign(had, wanted);
         if (how == Runtime.CopyWrong) throw new ArrayTypeMismatchException("Source array type cannot be assigned to destination array type.");
-        bool check = how == Runtime.CopyCast || how == Runtime.CopyUnbox;
-        if (ReferenceEquals(sourceArray, destinationArray) && sourceIndex < destinationIndex) {
-            for (int i = length - 1; i >= 0; i--) CopyOne(sourceArray, sourceIndex + i, destinationArray, destinationIndex + i, wanted, check, how);
+        bool same = ReferenceEquals(source, destination);
+        if (how == Runtime.CopySimple && length != 0) {
+            int move = Runtime.ArrayMoveKind(source, destination);
+            if (move == 1) {
+                nuint stride = Runtime.ArrayStride(source);
+                Sys.MemoryMove(Runtime.NativeData(destination) + (nuint)destinationIndex * stride,
+                    Runtime.NativeData(source) + (nuint)sourceIndex * stride, (nuint)length * stride, same);
+                return;
+            }
+            if (move == 2) {
+                Span<object?>.Move(Sys.As<object?[]>(source), sourceIndex, Sys.As<object?[]>(destination), destinationIndex, length);
+                return;
+            }
+        }
+        if (same && sourceIndex < destinationIndex) {
+            for (int i = length - 1; i >= 0; i--) CopyOne(source, sourceIndex + i, destination, destinationIndex + i, wanted, how);
             return;
         }
-        for (int i = 0; i < length; i++) CopyOne(sourceArray, sourceIndex + i, destinationArray, destinationIndex + i, wanted, check, how);
+        for (int i = 0; i < length; i++) CopyOne(source, sourceIndex + i, destination, destinationIndex + i, wanted, how);
     }
 
-    /// One element of a decided copy (Copy): checked first where the
-    /// decision was to cast or unbox each, as CoreCLR's CastCheckEachElement
-    /// and UnboxEachElement refuse it.
-    static void CopyOne(Array source, int from, Array destination, int to, nuint wanted, bool check, int how) {
-        object? value = FlatGet(source, from);
-        if (check && !Runtime.ElementAccepts(wanted, value)) {
-            if (value == null) throw new InvalidCastException("Null object cannot be converted to a value type.");
+    /// One element of a decided copy (Copy), of two vectors: checked first
+    /// where the decision was to cast or unbox each, as CoreCLR refuses it --
+    /// CastCheckEachElement with the cast's own message (ChkCastAny),
+    /// UnboxEachElement with the down-cast message, a null into a value
+    /// array included (Nullable's take it, ElementAccepts).
+    static void CopyOne(Array source, int from, Array destination, int to, nuint wanted, int how) {
+        object? value = source.GetValue(from);
+        if ((how == Runtime.CopyCast || how == Runtime.CopyUnbox) && !Runtime.ElementAccepts(wanted, value)) {
+            if (how == Runtime.CopyCast) Runtime.ArrayCopyRefused(Sys.ObjectAddress(value!), wanted);
             throw new InvalidCastException("At least one element in the source array could not be cast down to the destination array type.");
         }
-        FlatSet(destination, to, value);
+        destination.SetValue(value, to);
     }
     public static void Copy(Array sourceArray, long sourceIndex, Array destinationArray, long destinationIndex, long length) {
         Copy(sourceArray, Index(sourceIndex), destinationArray, Index(destinationIndex), Index(length));
@@ -24322,6 +24345,10 @@ abstract class __RectangularArray : Array, IList, ICollection {
     internal abstract int LengthOf(int dimension);
     internal abstract object? FlatGet(int at);
     internal abstract void FlatSet(int at, object? value);
+    /// Its elements in row-major order, the vector T[] it keeps: what
+    /// Array.Copy decides and moves by, as .NET copies a rectangular array
+    /// as its flat run of elements.
+    internal abstract Array Items { get; }
 
     /// The element's place in row-major order: as many indices as
     /// dimensions, each inside its own length.

@@ -2272,7 +2272,8 @@ public sealed partial class Lowering
     /// </summary>
     private string? ElementIdentity(Type element)
     {
-        if (element.IsPointer) return null;
+        // An unfixed type parameter first, bare or under a `?`: no type to name.
+        if (element.IsPointer || element.ParamName is not null || element.IsNullableValue && element.Underlying.ParamName is not null) return null;
         if (element.IsNullableValue) return NullableDescriptor(element);
         if (ElementDescriptor(element) is string reference) return reference;
         if (element.Symbol is { Kind: TypeKind.Struct or TypeKind.Enum }) return BoxDescriptor(element.AsNonNullable());
@@ -2779,9 +2780,9 @@ public sealed partial class Lowering
         // (RelatedParameterType). What Type.GetElementType answers, what
         // Array.Copy decides by before the first element (CanAssignArrayType),
         // and what covariance tests (Runtime.ArrayStoreCheck, ArrayOf,
-        // DescribedAs), which tell a reference element from a value one by the
-        // array's ReferenceElements flag. None only for a pointer element and
-        // a type parameter no copy has fixed.
+        // ElementFits), which tell a reference element from a value one by the
+        // element's own value flag (TypeValueFlag). None only for a pointer
+        // element and a type parameter no copy has fixed.
         if (!isString && elementType is not null && ElementIdentity(Unannotated(elementType)) is string elementDesc)
         {
             HeadRef(item, DescElement, elementDesc, DataField.Identity);
