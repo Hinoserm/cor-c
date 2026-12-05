@@ -7140,6 +7140,9 @@ public static class Gc
         bool captured = step < GcThreads.BufferCount() && GcThreads.BufferBase(step) == first;
         if (captured || HeapChunks.Owner(page) != 0)
         {
+            // Not swept, but its bits checked all the same: a thread's own
+            // page is where frees by hand land (FreeOwnBlock, ClassFree).
+            if (_verify || _verifyGenerations || VerifyMarks || VerifyHeap) VerifyMarkBits(page);
             OldCardsOfPage(page, 1);
             _sweepLive = _sweepLive + (long)HeapChunks.LiveBlocks(page);
             _sweepLiveBytes = _sweepLiveBytes + (long)(end - first);
@@ -7190,6 +7193,7 @@ public static class Gc
                 }
                 // AN OLD BLOCK'S HEADER IS LEFT AS IT IS (SameHeader): scanned,
                 // its mark bit its stamp's.
+                if (marked && (word & FlagScan) == 0 && (_verify || _verifyGenerations || VerifyMarks || VerifyHeap)) SayUnscanned(page, block, word);
                 if (_generational && marked)
                 {
                     if (word != (size | FlagScan)) StampClass(block, size, FlagScan);
@@ -13743,7 +13747,15 @@ public static class Gc
         if (stamp >= HeapChunks.Claiming) return false;
         if (_collecting && stamp == _cycle) return true;
         if (_collecting && !_minor) return false;
-        return _lastCompleted != 0 && stamp - _lastMajor <= _lastCompleted - _lastMajor;
+        return CompletedSinceMajor(stamp);
+    }
+
+    /// A stamp of a cycle completed since the last major: an unsigned window,
+    /// so a wrap of the counter changes nothing between two majors. The
+    /// sticky rule MarksValid and EnsureMarks both apply.
+    static bool CompletedSinceMajor(nuint stamp)
+    {
+        return stamp < HeapChunks.Claiming && _lastCompleted != 0 && stamp - _lastMajor <= _lastCompleted - _lastMajor;
     }
 
     /// <summary>
@@ -13815,6 +13827,37 @@ public static class Gc
     }
 
     static long _markBitReports;
+    static long _unscannedReports;
+
+    /// <summary>
+    /// The sweep met a block MARKED AND NEVER SCANNED: every block a cycle
+    /// marks has its scan flag by the end of the mark (ClaimScan, a leaf's
+    /// MarkBlock, a stop block's), and every old one has it from the sweep
+    /// that made it old. A set bit on a header without it is a bit no mark
+    /// of this cycle set and no earlier sweep stamped -- one left behind on
+    /// a granule -- or a mark whose block was never queued or popped; the
+    /// sweep is about to stamp it old, and what it holds would never be
+    /// traced. Said before that stamp hides it.
+    /// </summary>
+    static void SayUnscanned(nuint chunk, nuint block, nuint word)
+    {
+        if (_unscannedReports >= 20) return;
+        _unscannedReports = _unscannedReports + 1;
+        _verifyReports = _verifyReports + 1;
+        SayNumber("gc verify unscanned: marked block without its scan flag ", block);
+        SayNumber("gc verify unscanned:   header ", word);
+        SayNumber("gc verify unscanned:   kind ", Sys.ReadAddress(block + KindAt));
+        SayNumber("gc verify unscanned:   vtable ", Sys.ReadAddress(block + HeaderBytes));
+        SayNumber("gc verify unscanned:   chunk ", chunk);
+        SayNumber("gc verify unscanned:   chunk stamp ", HeapChunks.MarkCycle(chunk));
+        SayNumber("gc verify unscanned:   chunk young ", HeapChunks.IsYoung(chunk) ? 1 : 0);
+        SayNumber("gc verify unscanned:   cycle ", _cycle);
+        SayNumber("gc verify unscanned:   minor ", _minor ? 1 : 0);
+        SayNumber("gc verify unscanned:   concurrent ", _concurrent ? 1 : 0);
+        SayNumber("gc verify unscanned:   last major ", _lastMajor);
+        SayNumber("gc verify unscanned:   last completed ", _lastCompleted);
+        SayFreed("gc verify unscanned:   block", block + HeaderBytes);
+    }
 
     /// <summary>
     /// Corsac.GC.Verify (and VerifyMarks, VerifyHeap, the checked frees),
@@ -13883,7 +13926,7 @@ public static class Gc
             if (stamp == _cycle) return;
             if (stamp != HeapChunks.Claiming)
             {
-                if (_minor && stamp != HeapChunks.NoCycle && _lastCompleted != 0 && stamp - _lastMajor <= _lastCompleted - _lastMajor) return;
+                if (_minor && CompletedSinceMajor(stamp)) return;
                 if (HeapChunks.CasMarkCycle(chunk, stamp, HeapChunks.Claiming) == stamp)
                 {
                     HeapChunks.ResetMarkBits(chunk);
@@ -13920,10 +13963,13 @@ public static class Gc
     /// </summary>
     static bool MarkBlock(nuint chunk, nuint block, bool leaf, nuint tail)
     {
-        nuint word = Sys.ReadAddress(block);
-        if ((word & FlagFree) != 0) return false;
+        if ((Sys.ReadAddress(block) & FlagFree) != 0) return false;
         EnsureMarks(chunk);
         if (!HeapChunks.TrySetBit(chunk, HeapChunks.MarksOf(chunk), block)) return false;
+        // THE HEADER READ ONCE THE BIT IS WON, not before EnsureMarks, which
+        // may wait out another thread's claim: the flag written fresh is
+        // from the header as it is now.
+        nuint word = Sys.ReadAddress(block);
         nuint fresh = leaf ? word | FlagScan : word & ~(nuint)FlagScan;
         if (fresh != word)
         {
@@ -17491,6 +17537,7 @@ public static class Gc
                         // a block here is a kilobyte or more, and its footer
                         // another cache line, dirtied and written back for
                         // every old array a minor sweep passed.
+                        if (marked && (word & FlagScan) == 0 && (_verify || _verifyGenerations || VerifyMarks || VerifyHeap)) SayUnscanned(chunk, block, word);
                         nuint flags = _generational && marked ? (nuint)FlagScan : 0;
                         if (word != (size | flags) || Sys.ReadAddress(block + size - FooterBytes) != (size | flags))
                         {
