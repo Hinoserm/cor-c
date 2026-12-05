@@ -7429,7 +7429,10 @@ public static class Gc
 
     static void SweepPagesTogether()
     {
-        if (Workers == 0 || _census || _heapCheck || _verify || _deadCensus || _concurrent || AllocSamples.Tracking || HeapChunks.HeapBytes < WorkersWorthBytes) return;
+        // Not while the bits are verified after each sweep (VerifyMarkBits),
+        // which the workers' sweep (SweepPageAlone) does not do.
+        if (Workers == 0 || _census || _heapCheck || _verify || _verifyGenerations || VerifyMarks || VerifyHeap || _deadCensus || _concurrent
+            || AllocSamples.Tracking || HeapChunks.HeapBytes < WorkersWorthBytes) return;
         const int w = WordSize.Bytes;
         nuint chunks = 0;
         for (nuint each = HeapChunks.Newest(); each != 0; each = HeapChunks.Next(each)) chunks = chunks + 1;

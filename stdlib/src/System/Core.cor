@@ -10631,6 +10631,7 @@ public readonly struct Memory<T> {
     private readonly int count;
 
     public Memory(T[]? array) {
+        if (array != null) { Span<T>.Exact(array); }
         items = array;
         from = 0;
         count = array == null ? 0 : array.Length;
@@ -10640,6 +10641,7 @@ public readonly struct Memory<T> {
         if (array == null) {
             if (start != 0 || length != 0) { throw new ArgumentOutOfRangeException(); }
         }
+        else if (Span<T>.Refused(array)) { throw new ArrayTypeMismatchException(); }
         else if (start < 0 || length < 0 || start > array.Length - length) {
             throw new ArgumentOutOfRangeException();
         }
@@ -10746,6 +10748,7 @@ public unsafe readonly ref struct Span<T> {
 
     /// No array is an empty span, as .NET's constructor makes it.
     public Span(T[]? source) {
+        if (source != null) { Exact(source); }
         owner = source;
         offset = 0;
         count = source == null ? 0 : source.Length;
@@ -10756,6 +10759,7 @@ public unsafe readonly ref struct Span<T> {
         if (source == null) {
             if (start != 0 || length != 0) { throw new ArgumentOutOfRangeException(); }
         }
+        else if (Refused(source)) { throw new ArrayTypeMismatchException(); }
         else if ((uint)start > (uint)source.Length || (uint)length > (uint)(source.Length - start)) {
             throw new ArgumentOutOfRangeException();
         }
@@ -10851,9 +10855,26 @@ public unsafe readonly ref struct Span<T> {
         return ref *element;
     }
 
-    /// `n` elements from one array's place to another's (List's moves).
+    /// <summary>
+    /// A WRITABLE WINDOW ONLY ON AN ARRAY OF EXACTLY T[], as .NET's Span and
+    /// Memory refuse one: a string[] held as object[] would take any object
+    /// written through it, past the store check an element's store makes.
+    /// </summary>
+    internal static bool Refused(T[] array) => !typeof(T).IsValueType && array.GetType() != typeof(T[]);
+
+    /// The refusal, ArrayTypeMismatchException with .NET's default message.
+    internal static void Exact(T[] array) { if (Refused(array)) { throw new ArrayTypeMismatchException(); } }
+
+    /// `n` elements from one array's place to another's (List's moves). A
+    /// destination that is not exactly T[] -- an array of a type derived from
+    /// T, held as T[] -- takes each element through a checked store, as an
+    /// element's store would (ArrayTypeMismatchException), never the raw move.
     internal static void Move(T[] source, int at, T[] into, int to, int n) {
         if (n == 0) { return; }
+        if (Refused(into) && !ReferenceEquals(source, into)) {
+            for (int i = 0; i < n; i++) { into[to + i] = source[at + i]; }
+            return;
+        }
         Move(source, Sys.ArrayData(source) + (nuint)at * (nuint)sizeof(T), into, Sys.ArrayData(into) + (nuint)to * (nuint)sizeof(T), n);
     }
 
@@ -10949,6 +10970,7 @@ public static class MemoryExtensions {
             if (start != 0) { throw new ArgumentOutOfRangeException(); }
             return default;
         }
+        Span<T>.Exact(items);
         if ((uint)start > (uint)items.Length) { throw new ArgumentOutOfRangeException(); }
         return new Span<T>(items, start, items.Length - start);
     }
@@ -21708,6 +21730,13 @@ public abstract class Array : IList, ICollection {
         if ((uint)(intoAt + howMany) > (uint)into.Length) {
             throw new ArgumentException("Destination array was not long enough. Check the destination index, length, and the array's lower bounds.", "destinationArray");
         }
+        // TWO ARRAYS OF DIFFERENT TYPES -- a T[] that is an array of a
+        // derived type, or a reference array held as another's -- take the
+        // non-generic copy, decided as CoreCLR decides it (a cast checked
+        // each element, its refusal InvalidCastException): .NET has no
+        // generic Array.Copy, and C# picks this one for them through array
+        // covariance.
+        if (!Runtime.SameDescriptor(from, into)) { Copy((Array)from, fromAt, (Array)into, intoAt, howMany); return; }
         // ONE MOVE, overlapping or not: a block of bytes where the elements
         // hold no reference, a store an element where they do (Span.Move).
         Span<T>.Move(from, fromAt, into, intoAt, howMany);

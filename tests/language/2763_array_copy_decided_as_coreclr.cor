@@ -1,0 +1,66 @@
+// test: array_copy_decided_as_coreclr
+// expect-exit: 0
+// expect-output:
+// uint 4294967295 7
+// sbyte -1
+// int? 0 False 5 True
+// unbox InvalidCastException: At least one element in the source array could not be cast down to the destination array type.
+// null InvalidCastException: At least one element in the source array could not be cast down to the destination array type.
+// cast InvalidCastException: Unable to cast object of type 'System.Int32' to type 'System.String'.
+// kept a
+// mismatch ArrayTypeMismatchException
+// rect 4 3
+// widen 7
+// span ArrayTypeMismatchException: Attempted to access an element as a type incompatible with the array.
+// memory ArrayTypeMismatchException
+// list InvalidCastException
+// readonly 1
+//
+// Array.Copy decided before the first element as CoreCLR's
+// CanAssignArrayType decides it: sign-folded integer arrays moved as bytes,
+// a Nullable's array unboxed into, a refused unbox or cast in CoreCLR's
+// words with what came before kept, a rectangular array copied as its
+// row-major run, a primitive widened. And no generic way past the store
+// check: a Span or Memory over a string[] held as object[] refused as .NET
+// refuses it, a List's CopyTo into one a cast checked each element (Array.Copy's).
+using System;
+
+static class Program
+{
+    static int Main()
+    {
+        uint[] u = new uint[2];
+        Array.Copy((Array)new int[] { -1, 7 }, (Array)u, 2);
+        Console.WriteLine("uint " + u[0] + " " + u[1]);
+        sbyte[] sb = new sbyte[1];
+        Array.Copy((Array)new byte[] { 255 }, (Array)sb, 1);
+        Console.WriteLine("sbyte " + sb[0]);
+        int?[] n = new int?[2];
+        Array.Copy(new object?[] { null, 5 }, n, 2);
+        Console.WriteLine("int? " + n[0].GetValueOrDefault() + " " + n[0].HasValue + " " + n[1] + " " + n[1].HasValue);
+        try { Array.Copy(new object[] { 1L }, new int[1], 1); } catch (InvalidCastException e) { Console.WriteLine("unbox InvalidCastException: " + e.Message); }
+        try { Array.Copy(new object?[] { null }, new int[1], 1); } catch (InvalidCastException e) { Console.WriteLine("null InvalidCastException: " + e.Message); }
+        string[] s = new string[2];
+        try { Array.Copy(new object[] { "a", 1 }, s, 2); } catch (InvalidCastException e) { Console.WriteLine("cast InvalidCastException: " + e.Message); }
+        Console.WriteLine("kept " + s[0]);
+        try { Array.Copy(new string[1], new int[1], 1); } catch (ArrayTypeMismatchException) { Console.WriteLine("mismatch ArrayTypeMismatchException"); }
+        int[,] r = { { 1, 2 }, { 3, 4 } };
+        long[,] w = new long[2, 2];
+        Array.Copy(r, w, 4);
+        Console.WriteLine("rect " + w[1, 1] + " " + w[1, 0]);
+        long[] wide = new long[1];
+        Array.Copy(new int[] { 7 }, wide, 1);
+        Console.WriteLine("widen " + wide[0]);
+        object[] held = new string[1];
+        try { Span<object> bad = new Span<object>(held); Console.WriteLine("span made " + bad.Length); }
+        catch (ArrayTypeMismatchException e) { Console.WriteLine("span ArrayTypeMismatchException: " + e.Message); }
+        try { Memory<object> bad = new Memory<object>(held, 0, 1); Console.WriteLine("memory made " + bad.Length); }
+        catch (ArrayTypeMismatchException) { Console.WriteLine("memory ArrayTypeMismatchException"); }
+        System.Collections.Generic.List<object> items = new System.Collections.Generic.List<object> { 3 };
+        try { items.CopyTo(held, 0); Console.WriteLine("list copied " + held[0]); }
+        catch (InvalidCastException) { Console.WriteLine("list InvalidCastException"); }
+        ReadOnlySpan<object> view = new ReadOnlySpan<object>(new string[] { "x" });
+        Console.WriteLine("readonly " + view.Length);
+        return 0;
+    }
+}

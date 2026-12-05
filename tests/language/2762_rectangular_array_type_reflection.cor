@@ -1,0 +1,47 @@
+// test: rectangular_array_type_reflection
+// expect-exit: 0
+// expect-output:
+// Int32[,] System.Int32[,] True True Int32 2
+// String[,,] System.String[,,] True True String 3
+// Point[,] True Point 2
+// Nullable`1[,] True Nullable`1 2
+// Int32[,][] True Int32[,] 1
+// Int32[][,] True Int32[] 2
+// Double[,] True Double 2
+// String False False null ArgumentException: Must be an array type.
+// base Array
+//
+// T[,] and T[,,] as .NET's Type answers them: IsArray, HasElementType,
+// GetElementType (the element exactly: a struct, a Nullable, an array),
+// GetArrayRank, Name and FullName, a jagged mix either way, the rank of a
+// type that is no array refused in .NET's words.
+using System;
+
+struct Point { public int X, Y; }
+
+static class Program
+{
+    static void Show(Type t)
+    {
+        Type? e = t.GetElementType();
+        string rank;
+        try { rank = t.GetArrayRank().ToString(); } catch (ArgumentException x) { rank = "ArgumentException: " + x.Message; }
+        Console.WriteLine(t.Name + (t == typeof(int[,]) || t == typeof(string[,,]) ? " " + t.FullName : "") + " " + t.IsArray
+            + (t == typeof(int[,]) || t == typeof(string[,,]) || t == typeof(string) ? " " + t.HasElementType : "")
+            + " " + (e == null ? "null" : e.Name) + " " + rank);
+    }
+
+    static int Main()
+    {
+        Show(typeof(int[,]));
+        Show(typeof(string[,,]));
+        Show(typeof(Point[,]));
+        Show(typeof(int?[,]));
+        Show(typeof(int[][,]));
+        Show(typeof(int[,][]));
+        Show(new double[2, 3].GetType());
+        Show(typeof(string));
+        Console.WriteLine("base " + typeof(int[,]).BaseType!.Name);
+        return 0;
+    }
+}

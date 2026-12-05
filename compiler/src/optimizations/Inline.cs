@@ -1592,8 +1592,14 @@ public sealed class Inline : IParallelModulePass
                         // descriptors), which names the bases a type test
                         // walks: taken for making them, every class with a
                         // subclass was made, and a base nothing makes an object
-                        // of kept its own methods in its slots.
-                        if (byMade && !descriptor && !d.Name.StartsWith("dd_", StringComparison.Ordinal) && Escape.IsDescriptor(r.Symbol)) Made(r.Symbol);
+                        // of kept its own methods in its slots. Nor does an
+                        // identity record ("$shape": a generic interface's or
+                        // class's arguments, a rectangular array's element), which
+                        // names types for comparison only: taken for making them,
+                        // a T[,] of a struct kept the struct's box's methods in a
+                        // program that never boxes one.
+                        if (byMade && !descriptor && !d.Name.StartsWith("dd_", StringComparison.Ordinal) && !d.Name.EndsWith("$shape", StringComparison.Ordinal)
+                            && Escape.IsDescriptor(r.Symbol)) Made(r.Symbol);
                     }
                     continue;
                 }

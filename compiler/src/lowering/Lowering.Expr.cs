@@ -1911,6 +1911,10 @@ public sealed partial class Lowering
         // AN ARRAY'S ELEMENT AND RANK, a vector's or a rectangular array's,
         // asked of the runtime (TypeArrayElement, TypeArrayRank): null and 0
         // for any type that is no array.
+        if (target.Prim == Prim.Type && m.Name == "ArrayRank$" && RuntimeMethod("TypeArrayRank", 1) is null)
+        {
+            throw new InvalidOperationException("the runtime has no TypeArrayRank");
+        }
         if (target.Prim == Prim.Type && m.Name is "ArrayElement$" or "ArrayRank$"
             && RuntimeMethod(m.Name == "ArrayRank$" ? "TypeArrayRank" : "TypeArrayElement", 1) is MethodSymbol asked)
         {

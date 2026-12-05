@@ -1,0 +1,21 @@
+// test: console_beep_unix
+// expect-exit: 0
+// expect-output:
+// beep done
+// PlatformNotSupportedException: Operation is not supported on this platform.
+//
+// Console.Beep as .NET on Unix: the bell only to a terminal (this output is
+// redirected, so nothing is written), and a tone not supported at all.
+using System;
+
+static class Program
+{
+    static int Main()
+    {
+        Console.Beep();
+        Console.WriteLine("beep done");
+        try { Console.Beep(440, 100); }
+        catch (PlatformNotSupportedException e) { Console.WriteLine("PlatformNotSupportedException: " + e.Message); }
+        return 0;
+    }
+}

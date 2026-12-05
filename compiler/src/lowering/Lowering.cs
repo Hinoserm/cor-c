@@ -3011,7 +3011,8 @@ public sealed partial class Lowering
     /// its array's -- and one for each class its shared code makes over them
     /// (TypeDecl.CanonMade), 0 where that one did not resolve. The
     /// canonical copy's own objects answer object. Null for a class with no
-    /// shared copy in its chain, whose word stays zero and is never read.
+    /// shared copy, identified class or rectangular array's class in its
+    /// chain, whose word stays zero and is never read.
     /// </summary>
     private Dictionary<(string, int), ClosureInfo>? _canonLambdas;
 
@@ -3196,9 +3197,11 @@ public sealed partial class Lowering
 
     /// <summary>
     /// Whether a class has an identity record in its type context (TypeContext):
-    /// a generic class's instantiation over references only -- what a shared
-    /// method copy's type argument can be -- with no more arguments than a
-    /// record holds.
+    /// a generic class's instantiation over arguments a shape names (a
+    /// reference, a number's or an enum's box) -- what a shared method
+    /// copy's type argument can be -- with no more arguments than a record
+    /// holds. A rectangular array's class has one too, whatever its element
+    /// (TypeContext, RectangularRank).
     /// </summary>
     private static bool ClassIdentified(TypeSymbol s)
         => s.Kind == TypeKind.Class && s.Decl is { Specialised: true, Template: not null } d && d.TemplateArgs.Count > 0
@@ -3419,9 +3422,11 @@ public sealed partial class Lowering
     /// as a shared copy's type context names it, a number's or an enum's
     /// box's. What Runtime.ShapedAs reads of each interface an object lists, to find
     /// IList of string when a shared method copy knows only at run time that
-    /// its U is string. Only for an interface whose every argument has one:
-    /// not over a struct, a pointer, a Nullable, an array or anything made
-    /// over a shared copy's own word. Read from the interface alone, so every
+    /// its U is string. Only for a type whose every argument has one: not over
+    /// a struct, a pointer, a Nullable, an array or anything made over a
+    /// shared copy's own word -- but for a rectangular array's class, whose
+    /// element is named by its exact identity where a shape names none
+    /// (ElementIdentity), for Type.GetElementType. Read from the interface alone, so every
     /// unit's copy is the same bytes and the same relocations, as the
     /// descriptor is.
     /// </summary>
@@ -3851,9 +3856,10 @@ public sealed partial class Lowering
 
     /// <summary>
     /// A class descriptor's flags word (DescFlags), the one answer its own
-    /// descriptor and every unit's shadow of it give: equatable by a typed
-    /// Equals, a delegate's object, a multicast one, abstract or static, and
-    /// fields that own nothing.
+    /// descriptor and every unit's shadow of it give: a rectangular array's
+    /// class and its rank (RectangularFlags), equatable by a typed Equals, a
+    /// delegate's object, a multicast one, abstract or static, and fields
+    /// that own nothing.
     /// </summary>
     private int ClassFlags(TypeSymbol t)
         => t.Kind != TypeKind.Class ? 0

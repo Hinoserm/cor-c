@@ -412,20 +412,25 @@ public static class Console
     /// Beep), the arguments checked as .NET's are.
     public static void Beep(int frequency, int duration)
     {
+        // .NET's words (System.Console's ArgumentOutOfRange_BeepFrequency;
+        // ThrowIfNegativeOrZero for the duration).
         if (frequency < 37 || frequency > 32767)
-            throw new ArgumentOutOfRangeException("frequency", frequency, "Console.Beep's frequency must be between 37 and 32767.");
-        if (duration <= 0)
-            throw new ArgumentOutOfRangeException("duration", duration, "Positive number required.");
+            throw new ArgumentOutOfRangeException("frequency", frequency, "The frequency must be between 37 and 32767.");
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(duration, "duration");
         Beep((uint)frequency, (uint)duration);
     }
 #else
-    /// .NET's Console.Beep on Unix: the terminal's bell, written to a
-    /// terminal and not into a redirected output (ConsolePal.Unix).
+    /// .NET's Console.Beep on Unix: the terminal's bell, written straight
+    /// to standard output's terminal -- not through Out, which SetOut may
+    /// have taken elsewhere -- and not into a redirected output
+    /// (ConsolePal.Unix).
     public static void Beep()
     {
         if (IsOutputRedirected) return;
-        Out.Write('\a');
         Out.Flush();
+        Stream terminal = OpenStandardOutput();
+        terminal.WriteByte(7);
+        terminal.Flush();
     }
 
     /// A tone is Windows' alone: on Unix, .NET's PlatformNotSupportedException.
