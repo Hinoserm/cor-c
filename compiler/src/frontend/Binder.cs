@@ -24350,6 +24350,14 @@ public sealed partial class Binder
                 return Type.TypeHandle.AsNullable();
             }
 
+            // AN ARRAY'S RANK, the library's own (Type.GetArrayRank): 1 for a
+            // vector, 2 or 3 for a rectangular array, 0 for any other type.
+            if (m.Name == "ArrayRank$" && target.Prim == Prim.Type && !BindingProgramCode()
+                && (_scope ?? _thisType)?.Decl is { } rankOwner && (rankOwner.File == "<prelude>" || ClassLibrarySide(rankOwner)))
+            {
+                return Type.I32;
+            }
+
             // ITS ASSEMBLY, which is the program's: one image holds every
             // type (System.Reflection.Assembly). The Type is still evaluated,
             // as reading a member of it would be.

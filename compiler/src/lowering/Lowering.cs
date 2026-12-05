@@ -3030,7 +3030,7 @@ public sealed partial class Lowering
 
     private string? TypeContext(TypeSymbol t, List<TypeSymbol> chain)
     {
-        if (!chain.Any(SharedContext) && !chain.Any(ClassIdentified))
+        if (!chain.Any(SharedContext) && !chain.Any(ClassIdentified) && !chain.Any(c => RectangularRank(c) > 0))
         {
             return null;
         }
@@ -3049,7 +3049,9 @@ public sealed partial class Lowering
             // class form). A depth that is no shared copy has no entries.
             // Named "k_", no descriptor's prefix: named "t_", the link indexed
             // the record as one more class (VirtualTargets.IsDescriptor).
-            string? identity = ClassIdentified(chain[d]) ? ShapeRecord(chain[d], "k_" + ClassDescriptor(chain[d])[2..]) : null;
+            // A RECTANGULAR ARRAY'S CLASS has one whatever its element, for
+            // Type.GetElementType (Runtime.TypeArrayElement).
+            string? identity = ClassIdentified(chain[d]) || RectangularRank(chain[d]) > 0 ? ShapeRecord(chain[d], "k_" + ClassDescriptor(chain[d])[2..]) : null;
             if (!SharedContext(chain[d]))
             {
                 if (identity is not null)
@@ -3437,9 +3439,14 @@ public sealed partial class Lowering
         }
         int count = t.TemplateArgTypes.Count;
         List<string> identities = new(count);
+        bool rectangular = RectangularRank(t) > 0;
         foreach (Type a in t.TemplateArgTypes)
         {
-            if (ShapeDescriptor(a) is not string identity) return null;
+            // A rectangular array's element by its exact identity where a
+            // shape names none (a struct, a Nullable, an array): typeof(T),
+            // as an array's word 10 names it (ElementIdentity).
+            string? identity = ShapeDescriptor(a) ?? (rectangular ? ElementIdentity(Unannotated(a)) : null);
+            if (identity is null) return null;
             identities.Add(identity);
         }
         // 32-bit words (DescriptorLayout): the family (31 bits), the count,
@@ -3844,11 +3851,35 @@ public sealed partial class Lowering
     /// </summary>
     private int ClassFlags(TypeSymbol t)
         => t.Kind != TypeKind.Class ? 0
-            : (EquatableSlot is not null && TypedEquals(t) is not null ? TypeFlagEquatable : 0)
+            : RectangularFlags(RectangularRank(t))
+            | (EquatableSlot is not null && TypedEquals(t) is not null ? TypeFlagEquatable : 0)
             | (DelegateObject(t) ? TypeFlagDelegateObject : 0)
             | (MulticastObject(t) ? TypeFlagMulticastObject : 0)
             | (t.Decl is { } declared && (declared.Mods.HasFlag(Mods.Abstract) || declared.Mods.HasFlag(Mods.Static)) ? TypeFlagAbstract : 0)
             | (CopiedChain(t) ? TypeFlagFieldsOwnNothing : 0);
+
+    /// <summary>
+    /// A RECTANGULAR ARRAY'S CLASS (the class library's __Rectangular2 and
+    /// __Rectangular3 of an element, Parser's T[,] and T[,,]), and rank three
+    /// beside it: flag bits no descriptor of any kind has. Not a box's kind
+    /// bits (12-19), which an unbox's kinship test reads from any object's
+    /// descriptor, nor an interface's ArrayFace (2048), which DescribedAs
+    /// reads from a wanted class too. What Type.IsArray and GetArrayRank read
+    /// (IntrinsicMember, Runtime.TypeArrayRank); its element is its type
+    /// context's identity record's argument (TypeContext,
+    /// Runtime.TypeArrayElement).
+    /// </summary>
+    private const int TypeFlagRectangular = 0x40000000, TypeFlagRankThree = unchecked((int)0x80000000);
+
+    private static int RectangularFlags(int rank) => rank == 2 ? TypeFlagRectangular : rank == 3 ? TypeFlagRectangular | TypeFlagRankThree : 0;
+
+    /// <summary>The rank of a rectangular array's class, 0 for any other type.</summary>
+    private static int RectangularRank(TypeSymbol t)
+    {
+        if (t.Kind != TypeKind.Class || t.Decl is not { Specialised: true, Template: string template } || t.TemplateArgTypes.Count != 1) return 0;
+        string name = template[(template.LastIndexOf('.') + 1)..];
+        return name == CompilerAbi.Rectangular + "2" ? 2 : name == CompilerAbi.Rectangular + "3" ? 3 : 0;
+    }
 
     /// <summary>DescGcFlags on a class: it gives its storage back when freed (Runtime.FreeStorageOf, IOwnsStorage).</summary>
     private const long GcOwnsStorage = 2;

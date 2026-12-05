@@ -1828,7 +1828,7 @@ public sealed partial class Lowering
         => (m.Name == "Length" && (target.IsArray || target.Prim == Prim.String))
         || (m.Name == "LongLength" && target.IsArray)
         || (m.Name is "Name" or "FullName" or "Namespace" or "IsValueType" or "IsEnum" or "IsInterface" or "IsPrimitive" or "IsArray" or "IsClass" or "IsAbstract"
-            or "NullableUnderlying$" or "ArrayElement$" or "BaseDescriptor$" or "Descriptor$" && target.Prim == Prim.Type);
+            or "NullableUnderlying$" or "ArrayElement$" or "ArrayRank$" or "BaseDescriptor$" or "Descriptor$" && target.Prim == Prim.Type);
 
     /// <summary>
     /// Such a member of the value `obj` holds.
@@ -1851,8 +1851,12 @@ public sealed partial class Lowering
                 "IsPrimitive" => TypeFlagPrimitive, "IsArray" => 1, "IsAbstract" => TypeFlagAbstract | TypeFlagInterface,
                 _ => TypeFlagValue | TypeFlagInterface,
             };
+            // AN ARRAY: a vector (kind 1), or a rectangular array's class
+            // (TypeFlagRectangular).
             VReg masked = m.Name == "IsArray"
-                ? _e.Binary(Opcode.Eq, R(_e.Binary(Opcode.And, flags, 3)), Imm(1, IrType.I32), IrType.I32)
+                ? _e.Binary(Opcode.Or,
+                    R(_e.Binary(Opcode.Eq, R(_e.Binary(Opcode.And, flags, 3)), Imm(1, IrType.I32), IrType.I32)),
+                    R(_e.Binary(Opcode.Ne, R(_e.Binary(Opcode.And, flags, TypeFlagRectangular)), Imm(0, IrType.I32), IrType.I32)), IrType.I32)
                 : _e.Binary(Opcode.Ne, R(_e.Binary(Opcode.And, flags, bits)), Imm(0, IrType.I32), IrType.I32);
             return m.Name == "IsClass" ? _e.Binary(Opcode.Eq, R(masked), Imm(0, IrType.I32), IrType.I32) : masked;
         }
@@ -1904,9 +1908,21 @@ public sealed partial class Lowering
             _e.SetBlock(underlyingEnd);
             return underlying;
         }
+        // AN ARRAY'S ELEMENT AND RANK, a vector's or a rectangular array's,
+        // asked of the runtime (TypeArrayElement, TypeArrayRank): null and 0
+        // for any type that is no array.
+        if (target.Prim == Prim.Type && m.Name is "ArrayElement$" or "ArrayRank$"
+            && RuntimeMethod(m.Name == "ArrayRank$" ? "TypeArrayRank" : "TypeArrayElement", 1) is MethodSymbol asked)
+        {
+            Require(asked);
+            VReg answer = _e.Call(CallLabel(asked), IrTypes.Of(asked.Returns), R(AsParam(obj, asked.Params[0].Type)))!;
+            if (m.Name == "ArrayRank$") return answer.Type == IrType.I32 ? answer : _e.Unary(Opcode.Trunc64, R(answer), IrType.I32);
+            return answer;
+        }
         // AN ARRAY'S ELEMENT (ElementIdentity): its element word where its
         // flags say an array -- kind 1, a string being kind 3 -- null for any
-        // other type, whose word 10 means something else.
+        // other type, whose word 10 means something else. (A runtime without
+        // TypeArrayElement: vectors only.)
         if (target.Prim == Prim.Type && m.Name == "ArrayElement$")
         {
             VReg kindFlags = Numbered(_e, _e.Load(IrType.I32, obj, Head(DescFlags), 4, false));

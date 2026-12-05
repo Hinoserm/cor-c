@@ -23848,14 +23848,25 @@ static partial class SystemType
         return typeof(object);
     }
 
-    /// .NET's Type.GetElementType: an array's element type -- what its
-    /// descriptor names (Lowering.ElementIdentity), typeof(element) exactly --
-    /// and null for any type that is no array (or an array of pointers).
+    /// .NET's Type.GetElementType: an array's element type -- what a
+    /// vector's descriptor names (Lowering.ElementIdentity), a rectangular
+    /// array's class its type context (Runtime.TypeArrayElement),
+    /// typeof(element) exactly -- and null for any type that is no array
+    /// (or an array of pointers).
     public static Type? GetElementType(Type self) { return self.ArrayElement$; }
 
     /// .NET's Type.HasElementType: an array's, here (no pointer or by-ref
     /// Type is made).
     public static bool HasElementTypeOf$(Type self) { return self.ArrayElement$ != null; }
+
+    /// .NET's Type.GetArrayRank: 1 for T[], 2 for T[,], 3 for T[,,];
+    /// ArgumentException for a type that is no array, in .NET's words.
+    public static int GetArrayRank(Type self)
+    {
+        int rank = self.ArrayRank$;
+        if (rank == 0) throw new ArgumentException("Must be an array type.");
+        return rank;
+    }
 
     /// .NET's Type.IsSubclassOf: a class below `c` in this one's chain; never
     /// the type itself.

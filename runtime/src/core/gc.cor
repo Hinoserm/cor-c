@@ -7244,7 +7244,7 @@ public static class Gc
         HeapChunks.SetLive(page, live, liveBytes);
         HeapChunks.SetLargestHole(page, freeBytes);
         HeapChunks.SetYoung(page, stillYoung);
-        if (_verify) VerifyMarkBits(page);
+        if (_verify || _verifyGenerations || VerifyMarks || VerifyHeap) VerifyMarkBits(page);
         _sweepLive = _sweepLive + (long)live;
         _sweepLiveBytes = _sweepLiveBytes + (long)liveBytes;
         PlacePage(page, live, head, freeBytes, end - first);
@@ -13800,7 +13800,8 @@ public static class Gc
     static long _markBitReports;
 
     /// <summary>
-    /// Corsac.GC.Verify, after a chunk's sweep: THE BITS' INVARIANT -- in a
+    /// Corsac.GC.Verify (and VerifyMarks, VerifyHeap, the checked frees),
+    /// after a chunk's sweep: THE BITS' INVARIANT -- in a
     /// chunk whose stamp vouches for its marks, every set bit is on a block
     /// the sweep kept (a header with a size, not free), at a block's start
     /// (a start bit of this cycle's table, where the table is this cycle's),
@@ -17496,7 +17497,7 @@ public static class Gc
             }
             HeapChunks.SetLive(chunk, live, liveBytes);
             HeapChunks.SetLargestHole(chunk, largest);
-            if (_verify) VerifyMarkBits(chunk);
+            if (_verify || _verifyGenerations || VerifyMarks || VerifyHeap) VerifyMarkBits(chunk);
             HeapChunks.SetYoung(chunk, stillYoung);
         }
 

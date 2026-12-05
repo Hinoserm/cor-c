@@ -5818,6 +5818,43 @@ public static partial class Runtime
         return 0;
     }
 
+    /// <summary>
+    /// A TYPE'S ARRAY RANK (Type.GetArrayRank, IsArray): 1 for a vector
+    /// (kind 1), 2 or 3 for a rectangular array's class (Lowering's
+    /// TypeFlagRectangular and TypeFlagRankThree), 0 for any other type.
+    /// </summary>
+    public static int TypeArrayRank(nuint desc)
+    {
+        if (desc == 0) return 0;
+        nuint flags = Meta.Word(desc, Meta.FlagsWord);
+        if ((flags & 3) == 1) return 1;
+        if ((flags & RectangularFlag) == 0) return 0;
+        return (flags & RankThreeFlag) != 0 ? 3 : 2;
+    }
+
+    const nuint RectangularFlag = 0x40000000, RankThreeFlag = 0x80000000;
+
+    /// <summary>
+    /// A TYPE'S ARRAY ELEMENT (Type.GetElementType): a vector's word 10; a
+    /// rectangular array's the argument its type context's identity record
+    /// names at the class's own depth (Lowering.TypeContext, as ShapedAs
+    /// reads one); 0 for any other type and an array of pointers.
+    /// </summary>
+    public static nuint TypeArrayElement(nuint desc)
+    {
+        int rank = TypeArrayRank(desc);
+        if (rank == 0) return 0;
+        if (rank == 1) return Meta.HeadIdentity(desc, Meta.ElementWord);
+        nuint context = Meta.HeadRef(desc, Meta.TypeContextWord);
+        int depth = Meta.Int(desc, Meta.DepthWord);
+        if (context == 0 || depth < 0) return 0;
+        nuint table = Meta.Ref(context, (nuint)depth * 4);
+        if (table == 0) return 0;
+        nuint record = Meta.Identity(table + (1 + Meta.Count(table)) * 4, 0);
+        if (record == 0 || (nuint)Sys.Read32(record + 4) != 1) return 0;
+        return Meta.Identity(record, 8);
+    }
+
     /// An array's element stride in bytes (its descriptor's size word).
     public static nuint ArrayStride(object array)
     {
