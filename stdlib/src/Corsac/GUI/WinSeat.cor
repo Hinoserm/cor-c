@@ -77,6 +77,7 @@ static class WinSeat
     [DllImport("user32")] static extern int SetWindowPos(nuint hwnd, nuint after, int x, int y, int w, int h, int flags);
     [DllImport("user32")] static extern int DestroyWindow(nuint hwnd);
     [DllImport("user32")] static extern int SetWindowLongW(nuint hwnd, int index, int value);
+    [DllImport("user32")] static extern int EnableWindow(nuint hwnd, int enable);
     [DllImport("user32")] static extern int GetWindowLongW(nuint hwnd, int index);
     [DllImport("user32")] static extern int AdjustWindowRectEx(nuint rect, int style, int menu, int ex);
     [DllImport("user32")] static extern int SetWindowTextW(nuint hwnd, nuint text);
@@ -1581,6 +1582,22 @@ static class WinSeat
                 GC.KeepAlive(argb);
                 return 0;
             }
+            case SeatIoctl.OwnerSet:
+            {
+                // GWL_HWNDPARENT (-8): Windows' own owner, which its own
+                // disabled-window handling follows.
+                w = Selected();
+                if (w == null) return -BadF;
+                Window? owner = null;
+                if (arg != 0 && !_windows.TryGetValue((int)arg, out owner)) return -Inval;
+                SetWindowLongW(w.Hwnd, -8, owner == null ? 0 : (int)owner.Hwnd);
+                return 0;
+            }
+            case SeatIoctl.EnabledSet:
+                w = Selected();
+                if (w == null) return -BadF;
+                EnableWindow(w.Hwnd, arg != 0 ? 1 : 0);
+                return 0;
             case SeatIoctl.FrameIconImage:
                 w = Selected();
                 if (w != null) SendMessageW(w.Hwnd, WmSetIcon, 0, (nuint)arg);

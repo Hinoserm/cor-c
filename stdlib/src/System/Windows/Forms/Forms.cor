@@ -1571,6 +1571,21 @@ public class Form : ScrollableControl
     /// Shut out by a dialog: no mouse, and a press brings the dialog up.
     internal bool ModalBlocked { get { return ModalBlocks > 0; } }
 
+    /// One more dialog shutting this form out; the first disables its
+    /// window at the seat (EnableWindow(FALSE)), where a press then goes to
+    /// the enabled popup and the keyboard leaves it.
+    internal void Block() { if (ModalBlocks++ == 0) SendEnabled(); }
+
+    /// One dialog fewer; the last enables the window again.
+    internal void Unblock() { if (--ModalBlocks == 0) SendEnabled(); }
+
+    /// The window's enabled state to the seat, as the modal state has it.
+    void SendEnabled()
+    {
+        if (_handle == 0) return;
+        try { Seat.Current.SetEnabled(_handle, !ModalBlocked); } catch (IOException) { }
+    }
+
     bool _wantsDrops, _dropRegistered;
 
     /// A control of this form allows drops: the window registered with the
@@ -2088,6 +2103,8 @@ public class Form : ScrollableControl
             base.SetBounds(at.X, at.Y, Width, Height);
         }
         _handle = seat.CreateWindow(Left, Top, Width, Height);
+        // A form shut out before it had a window starts disabled.
+        if (ModalBlocked) SendEnabled();
         seat.SetTitle(_handle, Text);
         // Every control takes double clicks (Windows Forms' CS_DBLCLKS): the
         // seat says which presses are (DoubleClick events).
@@ -7881,15 +7898,17 @@ public static class Application
         if (PanScroll.Active) PanScroll.End();
         Control? focused = _focus;
         List<Form> shut = new List<Form>();
-        if (scope == ModalScope.Owner) { if (owner != null && !owner.IsClosed) { owner.ModalBlocks++; shut.Add(owner); } }
-        else foreach (Form other in _forms) { if (other != dialog && !other.IsClosed) { other.ModalBlocks++; shut.Add(other); } }
+        if (scope == ModalScope.Owner) { if (owner != null && !owner.IsClosed) { owner.Block(); shut.Add(owner); } }
+        else foreach (Form other in _forms) { if (other != dialog && !other.IsClosed) { other.Block(); shut.Add(other); } }
         dialog.ModalEnd = () =>
         {
             bool wasActive = _active == dialog;
-            foreach (Form other in shut) other.ModalBlocks--;
+            foreach (Form other in shut) other.Unblock();
             shut.Clear();
             Form? back = dialog.ModalOwner;
             dialog.ModalOwner = null;
+            // A dialog that stays (hidden) owns nothing any more.
+            if (!dialog.IsClosed && dialog.Handle != 0) { try { Seat.Current.SetOwner(dialog.Handle, 0); } catch (IOException) { } }
             while (back != null && (back.IsClosed || back == dialog)) back = back.ModalOwner;
             if (!wasActive || back == null || !back.Visible || back.ModalBlocked || back.WindowState == FormWindowState.Minimized) return;
             _active = back;
@@ -7941,6 +7960,10 @@ public static class Application
     static DialogResult Loop(Form dialog)
     {
         dialog.Show();
+        // The seat told whose popup the dialog is, so that a press on its
+        // shut-out owner brings it up there (DWP_GetEnabledPopup).
+        Form? owner = dialog.ModalOwner;
+        if (owner != null && owner.Handle != 0 && dialog.Handle != 0) { try { Seat.Current.SetOwner(dialog.Handle, owner.Handle); } catch (IOException) { } }
         dialog.Activate();
         // SNAP TO: the pointer onto the dialog's default button, as Windows'
         // dialog manager puts it there when the user has asked for that.

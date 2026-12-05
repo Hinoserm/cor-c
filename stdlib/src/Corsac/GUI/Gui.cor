@@ -89,6 +89,8 @@ public enum SeatIoctl : long
     TrackMove = 0x47550039,
     TrackSize = 0x4755003A,
     TrackKeys = 0x475500A0,                       // argument: SC_MOVE (0xF010) or SC_SIZE (0xF000)
+    OwnerSet = 0x475500A1,                        // argument: the owner's handle; 0 for none
+    EnabledSet = 0x475500A2,                      // argument: 1 enabled, 0 disabled
     FrameStyle = 0x4755003B,
     FrameExStyle = 0x4755003C,
     FrameIcon = 0x4755003D,
@@ -2248,6 +2250,23 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     /// already running or the window is not shown.
     /// </summary>
     public bool BeginMoveSize(int handle, int command) { Flush(); Select(handle); return Ioctl(SeatIoctl.TrackKeys, command) >= 0; }
+
+    /// <summary>
+    /// `handle`'s owner (GWL_HWNDPARENT): `owner` one of this program's
+    /// windows, or 0 for none. A press on a disabled window raises and
+    /// focuses the enabled popup it owns, directly or through its own
+    /// (win32k DWP_GetEnabledPopup). False when the seat refuses it: an
+    /// owner not this program's, or a chain that leads back to the window.
+    /// </summary>
+    public bool SetOwner(int handle, int owner) { Flush(); Select(handle); return Ioctl(SeatIoctl.OwnerSet, owner) >= 0; }
+
+    /// <summary>
+    /// `handle` enabled or disabled (EnableWindow, WS_DISABLED): a disabled
+    /// window's presses reach no one -- the main button's brings up its
+    /// enabled popup -- and the keyboard it had, or a focus asked for it,
+    /// goes to that popup.
+    /// </summary>
+    public bool SetEnabled(int handle, bool enabled) { Flush(); Select(handle); return Ioctl(SeatIoctl.EnabledSet, enabled ? 1 : 0) >= 0; }
 
     public void ResizeWindow(int handle, int w, int h)
     {
