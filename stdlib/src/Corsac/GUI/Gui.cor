@@ -2295,7 +2295,7 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
         byte[] args = new byte[8];
         PutWord(args, 0, (int)token);
         PutWord(args, 4, result);
-        Flush();
+        // No flush first: the reply selects no window, and a sender waits on it.
         return Ioctl(SeatIoctl.MessageReply, Sys.ArrayData(args)) >= 0;
     }
 

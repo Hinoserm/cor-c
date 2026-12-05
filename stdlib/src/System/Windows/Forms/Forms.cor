@@ -8092,25 +8092,32 @@ public static class Application
         return TopModal();
     }
 
-    /// <summary>
-    /// A Windows program's message to `f`'s window: its WndProc runs on it,
-    /// and a sender waiting (`token` not 0) gets m.Result back -- at once,
-    /// whatever happened: the form gone, or the window procedure throwing,
-    /// the answer is 0 and the sender never hangs.
-    /// </summary>
     // The first record of a Windows program's message (37), until its second (38).
     static bool _messagePending;
     static int _messageWindow, _messageMsg, _messageWParam;
 
+    /// <summary>
+    /// A Windows program's message to `f`'s window: its WndProc runs on it,
+    /// and a sender waiting (`token` not 0) gets m.Result back -- at once,
+    /// whatever happened: the form gone, or the window procedure throwing,
+    /// the answer is 0 and the sender never hangs. WParam is unsigned
+    /// (UINT_PTR), LParam signed (LONG_PTR), as Windows widens them; HWnd is
+    /// the seat's handle of the window, the one the sender named.
+    /// </summary>
     internal static void WindowsMessage(Form? f, int window, int msg, long wParam, long lParam, uint token)
     {
         Message m = new Message();
         m.Kind = 37; m.Window = window; m.HWnd = window; m.Msg = msg;
         m.WParam = (nint)wParam; m.LParam = (nint)lParam;
-        try { if (f != null && !f.IsClosed && !(_crashing && f != _crashBox)) f.DispatchRaw(ref m); }
+        bool answered = false;
+        try
+        {
+            if (f != null && !f.IsClosed && !(_crashing && f != _crashBox)) f.DispatchRaw(ref m);
+            answered = true;
+        }
         finally
         {
-            if (token != 0) { try { Seat.Current.MessageReply(token, (int)m.Result); } catch (IOException) { } }
+            if (token != 0) { try { Seat.Current.MessageReply(token, answered ? (int)m.Result : 0); } catch (Exception) { } }
         }
     }
 
@@ -8596,6 +8603,8 @@ public static class Application
                 // A Windows program's message to a window (SendMessage,
                 // PostMessage): msg and wParam here, the token and lParam in
                 // the record the seat puts right behind it (38).
+                // One still waiting for its 38 is lost: nothing is owed for it
+                // (its token is in the 38 that never came).
                 _messageWindow = m.Window; _messageMsg = m.A; _messageWParam = m.B; _messagePending = true;
                 break;
             case 38:
@@ -8610,7 +8619,7 @@ public static class Application
                     break;
                 }
                 _messagePending = false;
-                WindowsMessage(f, m.Window, _messageMsg, _messageWParam, m.B, token);
+                WindowsMessage(f, m.Window, _messageMsg, (long)(uint)_messageWParam, m.B, token);
                 break;
             }
             case 22:
