@@ -276,6 +276,9 @@ public static class ObjectLinkCommand
         IrArchivePool archivePool = new();
         foreach ((string _, ObjectFile obj) in inputs) obj.ArchivePool = archivePool;
         TargetContract.Validate(inputs);
+        // NO OBJECT COMPILED FOR WINDOWS in the ELF image this command makes,
+        // refused with the contracts first read, before any pass runs on it.
+        Linker.RefuseWindowsObjects(inputs);
         // A LONG-MODE IMAGE'S PROCESSOR IS A LONG-MODE ONE (X86Cpu.ParseLongMode),
         // its contract SSE2's: --cpu names it as for compile.
         bool longModeImage = inputs.Any(input => TargetContract.IsLongMode(input.Item2));
@@ -482,12 +485,9 @@ public static class ObjectLinkCommand
         // its objects once, so it takes them out here: their memory goes
         // before the image is laid out.
         // The native ABI contract taken first: a shared link exports it and
-        // holds its libraries to it (LibraryContract). And what reads it in
-        // the link asked first, before it goes: no object compiled for
-        // Windows links into an ELF image (Linker.RefuseWindowsObjects, which
-        // the link would ask of the contract no longer there).
+        // holds its libraries to it (LibraryContract). (Objects compiled for
+        // Windows were refused with the contracts first read, above.)
         byte[]? contract = LibraryContract.Of(inputs);
-        Linker.RefuseWindowsObjects(inputs);
         foreach (var input in inputs)
             input.Item2.Sections.RemoveAll(section => Linker.ConsumedContract(section.Name)
                 || section.Name == UsesNotes.SectionName

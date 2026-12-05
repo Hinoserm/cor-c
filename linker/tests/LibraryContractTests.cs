@@ -73,6 +73,15 @@ public static class LibraryContractTests
         File.WriteAllBytes(to, bytes);
     }
 
+    /// <summary>The same unit for Linux (no thread-block claim of Windows'): what a shared object is linked from.</summary>
+    static ObjectFile ElfUnit(bool absolute)
+    {
+        ObjectFile o = Unit(absolute);
+        o.Sections.RemoveAll(s => s.Name == TargetContract.SectionName);
+        new TargetContract(0, requiresManagedLayouts: true, requiresCodeGenerationContract: true, absoluteSlots: absolute).Attach(o);
+        return o;
+    }
+
     /// <summary>A table naming `target` from a metadata field of `kind` (DescriptorLayout: its pending word, a MetaRef).</summary>
     static ObjectFile Naming(bool absolute, string target, DescriptorLayout.FieldKind kind)
     {
@@ -135,9 +144,37 @@ public static class LibraryContractTests
             Check(refusal.Contains("absolute.dll: its vtable slots are absolute", StringComparison.Ordinal) && !refusal.Contains("ordinary.dll", StringComparison.Ordinal),
                 "beside an ordinary DLL, the runtime DLL alone is held to the contract: " + refusal);
             // A LIBRARY NOT OURS (the C library, no DT_CORSAC_IMAGE), used: left alone.
-            ObjectFile callsPrintf = User(false, 0);
-            callsPrintf.Symbols.Add(new Symbol { Name = "printf" });
-            if (File.Exists("/lib64/libc.so.6")) Agree(new[] { ("image", callsPrintf) }, new[] { "/lib64/libc.so.6" }, pe: false);
+            // A shared object not ours: one of ours with its DT_CORSAC_IMAGE
+            // tag made another (an OS tag no reader knows), so it is any
+            // linker's -- used, of the other slot encoding, and left alone.
+            string foreign = Path.Combine(work, "libforeign.so");
+            byte[] foreignBytes = Linker.LinkShared(new[] { ("lib", ElfUnit(true)) }, "libforeign.so");
+            byte[] tag = { 0x09, 0x0C, 0x00, 0x60, 0, 0, 0, 0 };
+            int tagAt = foreignBytes.AsSpan().IndexOf(tag);
+            Check(tagAt >= 0 && ElfReader.IsCorsacImage(foreignBytes), "a shared object of ours carries DT_CORSAC_IMAGE");
+            foreignBytes[tagAt] = 0xFF;
+            foreignBytes[tagAt + 1] = 0x0B;
+            File.WriteAllBytes(foreign, foreignBytes);
+            Check(!ElfReader.IsCorsacImage(File.ReadAllBytes(foreign)), "the patched shared object is no image of ours");
+            Agree(new[] { ("image", User(false, 0)) }, new[] { foreign }, pe: false);
+            // A DLL OF OURS KNOWN BY ITS CONTRACT ALONE: the only name the
+            // image takes from it is no managed one, and it is held to it.
+            ObjectFile contracted = Unit(true);
+            Section addText = new(".text.add", SectionKind.Code);
+            addText.Bytes.Add(0xC3);
+            contracted.Sections.Add(addText);
+            contracted.Symbols.Add(new Symbol { Name = "Add", Section = addText, Offset = 0, Size = 1, IsFunction = true });
+            string contractedDll = Path.Combine(work, "contracted.dll");
+            File.WriteAllBytes(contractedDll, Linker.LinkPe(new[] { ("lib", contracted) }, new Linker.PeOptions { Dll = true, ExportAll = true, Name = "contracted.dll" }));
+            ObjectFile onlyAdd = User(false);
+            onlyAdd.Symbols.RemoveAll(sym => sym.Name == "m_Lib_Run");
+            onlyAdd.Symbols.Add(new Symbol { Name = "Add" });
+            Check(Refused(() => Agree(new[] { ("image", onlyAdd) }, new[] { contractedDll }, pe: true), "contracted.dll: its vtable slots are absolute"),
+                "a DLL exporting its contract is held to it whatever names the image takes from it");
+            // A CONTRACT HANDED TO A LINK must be the one its objects carry.
+            byte[] relativeContract = LibraryContract.Of(new[] { ("image", User(false, 0)) })!;
+            Check(Refused(() => Linker.LinkShared(new[] { ("lib", ElfUnit(true)) }, "libmixed.so", contract: relativeContract), "the contract handed to the link is not the one its objects carry"),
+                "a link handed another contract than its objects carry");
             // A LIBRARY THAT CANNOT BE READ: refused, naming it.
             Check(Refused(() => Agree(new[] { ("image", User(false)) }, new[] { Path.Combine(work, "gone.dll") }, pe: true), "gone.dll"),
                 "a library that is not there is not refused by name");
@@ -155,10 +192,7 @@ public static class LibraryContractTests
 
             // A SHARED OBJECT TOO: it exports its contract, and one of another encoding is refused.
             string so = Path.Combine(work, "libabs.so");
-            ObjectFile elfUnit = Unit(true);
-            elfUnit.Sections.RemoveAll(s => s.Name == TargetContract.SectionName);
-            new TargetContract(0, requiresManagedLayouts: true, requiresCodeGenerationContract: true, absoluteSlots: true).Attach(elfUnit);
-            File.WriteAllBytes(so, Linker.LinkShared(new[] { ("lib", elfUnit) }, "libabs.so"));
+            File.WriteAllBytes(so, Linker.LinkShared(new[] { ("lib", ElfUnit(true)) }, "libabs.so"));
             said = ElfReader.ExportedBytes(File.ReadAllBytes(so), LibraryContract.Symbol, TargetContract.Size);
             Check(said is not null && TargetContract.MadeWithAbsoluteSlots(said), "a shared object exports its contract");
             Check(Refused(() => Agree(new[] { ("image", User(false, 0)) }, new[] { so }, pe: false), "libabs.so: its vtable slots are absolute"),
@@ -208,6 +242,13 @@ public static class LibraryContractTests
             finally { Console.SetError(saved); }
             Check(code != 0 && stderr.ToString().Contains("was compiled for Windows", StringComparison.Ordinal),
                 "corc link took a Windows object into an ELF image: " + stderr);
+            // And into a flat image, refused before any pass.
+            StringWriter flatErr = new();
+            try { Console.SetError(flatErr); code = Corsac.ObjectLinkCommand.Run(new[] { winObject, "--flat", "--entry", "m_Lib_Run", "-o", Path.Combine(work, "win.bin") }); }
+            catch (LinkException e) { flatErr.Write(e.Message); code = 1; }
+            finally { Console.SetError(saved); }
+            Check(code != 0 && flatErr.ToString().Contains("was compiled for Windows", StringComparison.Ordinal),
+                "corc link took a Windows object into a flat image: " + flatErr);
             Console.WriteLine("  library contracts: exported by DLLs and shared objects, agreed or refused by name; PE identity fields read the IAT, a same field is refused");
         }
         finally { Directory.Delete(work, recursive: true); }

@@ -67,7 +67,8 @@ public static class LibraryContract
     /// contract `mine`: its layout version and its slot encoding. A library
     /// offered and not used -- every file of a library directory is offered --
     /// says nothing of the image. Ours: a shared object by DT_CORSAC_IMAGE; a
-    /// DLL by the managed names (m_, t_) the link takes from it. Any other --
+    /// DLL by the contract it exports, or (one older than the contract) by a
+    /// method or type name of ours the link takes from it (Managed). Any other --
     /// a C library, a system DLL, an ordinary DLL's [DllExport]s -- is left
     /// alone. An image or a library whose contract claims nothing (assembly
     /// alone) agrees with anything.
@@ -131,13 +132,14 @@ public static class LibraryContract
     }
 
     /// <summary>
-    /// A managed name this toolchain gives (Lowering): a method (m_, mx_, mc_),
-    /// a type's descriptor (t_, i_, q_, b_, v_), its tables (tc_) or its
-    /// layout's name (z_) -- what only a DLL of ours exports.
+    /// A method's or a class's name as this toolchain gives them (Lowering:
+    /// m_, mx_, mc_, t_), by which an older DLL of ours -- one exporting no
+    /// contract -- is known; every DLL of ours made since exports its
+    /// contract. Not the one-letter prefixes of the other tables (i_, q_,
+    /// b_, v_, z_): a C library's own names begin so (zlib's z_deflate), and
+    /// a foreign DLL taken for ours would be refused.
     /// </summary>
     static bool Managed(string name)
-    {
-        int cut = name.IndexOf('_');
-        return cut > 0 && name.AsSpan(0, cut) is "m" or "mx" or "mc" or "t" or "i" or "q" or "b" or "v" or "tc" or "z";
-    }
+        => name.StartsWith("m_", StringComparison.Ordinal) || name.StartsWith("mx_", StringComparison.Ordinal)
+        || name.StartsWith("mc_", StringComparison.Ordinal) || name.StartsWith("t_", StringComparison.Ordinal);
 }
