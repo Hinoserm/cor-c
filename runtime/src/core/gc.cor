@@ -842,9 +842,11 @@ public static class Gc
     /// What the free journal says of the block at `payload`, said: its word
     /// (FreedAt) and the cycle now. Nothing when the journal is off.
     // NOTHING MADE TO SAY IT: called inside a collection -- a sweep with the
-    // heap lock held, a mark -- where a string joined is an allocation that
-    // waits on the very collection saying it (a kernel hung at boot so). The
-    // label and its tail are written one after the other.
+    // heap lock held, a mark -- where a string joined is an allocation, and
+    // one that leaves the thread's cache (AllocSlow) asks for the heap lock
+    // the sweep holds and waits on the collection saying it: the likeliest
+    // cause of a kernel's hang at boot with the free journal and the checks
+    // on. The label and its tail are written one after the other.
     public static void SayFreed(string what, nuint payload)
     {
         if (_journalAddr == 0) return;
