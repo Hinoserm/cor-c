@@ -862,6 +862,36 @@ public static class Gc
     }
     static long _oldCardsReports;
     static long _aloneSaid;
+    static long _staleSaid;
+
+    /// <summary>
+    /// A WORD THAT NAMES A BLOCK FREED BY HAND, laid out again since: what
+    /// compiled code frees itself (Runtime.Free, an owned field, FreeHeld)
+    /// it proved no live slot will read, and a slot it left behind -- a dead
+    /// local in an async machine's frame, a field of an object already
+    /// garbage -- still names the address, where the next block of that size
+    /// now lies, young and unmarked. A verifier's report, not a lost mark.
+    /// Told by the free journal (gc.freejournal=1): said on a line of its
+    /// own, a few, counted apart from the reports. False, and nothing said,
+    /// when the journal is off or names no free by hand of that address.
+    /// </summary>
+    public static long StaleWords;
+    static bool SayStale(nuint holder, nuint at, nuint target)
+    {
+        long freed = FreedAt(target + HeaderBytes);
+        if (freed < 0 || (freed & 4) == 0) return false;
+        StaleWords = StaleWords + 1;
+        if (_staleSaid < 8)
+        {
+            _staleSaid = _staleSaid + 1;
+            SayNumber("gc verify stale: a word naming a block freed by hand and laid out again, holder ", holder);
+            SayNumber("gc verify stale:   offset ", at - holder);
+            SayNumber("gc verify stale:   holder's vtable ", Sys.ReadAddress(holder + HeaderBytes));
+            SayNumber("gc verify stale:   block ", target);
+            SayNumber("gc verify stale:   journal word ", freed);
+        }
+        return true;
+    }
 
     /// Corsac.GC.Verify: after a minor cycle has marked, every old block is
     /// read word by word, and a word that lands on a young block this cycle
@@ -896,7 +926,8 @@ public static class Gc
                         {
                             nuint seen = Sys.ReadAddress(target);
                             nuint home = HeapChunks.OfSnapshot(target + HeaderBytes);
-                            if ((seen & FlagFree) == 0 && home != 0 && !IsMarked(home, target) && !Newcomer(home, target, seen))
+                            if ((seen & FlagFree) == 0 && home != 0 && !IsMarked(home, target) && !Newcomer(home, target, seen)
+                                && !SayStale(block, p, target))
                             {
                                 SayNumber("gc verify: old block ", block);
                                 SayNumber("gc verify:   kind ", Sys.ReadAddress(block + KindAt));
@@ -980,7 +1011,8 @@ public static class Gc
                                 // the marker rightly never reads it, and forty such
                                 // reports in one int[] were all the verifier said.
                                 && !NumbersOnly(block)
-                                && (reads || _verifyUnread < 8))
+                                && (reads || _verifyUnread < 8)
+                                && !(reads && SayStale(block, p, target)))
                             {
                                 if (!reads) _verifyUnread = _verifyUnread + 1;
                                 SayNumber("gc verify major: marked block ", block);
@@ -8943,8 +8975,8 @@ public static class Gc
         SayNumber("gc: majors asked ", MajorsAsked);
         SayNumber("gc: concurrent cycles ", ConcurrentCycles);
         SayNumber("gc: given up ", Aborted);
-        // Never above 0 (ResetUntrustedMarks, StampFresh): a chunk a marker
-        // had to make ready itself, the claim others wait out.
+        // Expected 0 (ResetUntrustedMarks, StampFresh): a chunk a marker had
+        // to make ready itself, the claim others wait out.
         SayNumber("gc: chunks made ready by a marker ", LazyClaims);
         SayNumber("gc: given up, no snapshot ", GaveUpNoSnapshot);
         SayNumber("gc: given up, stop list overflowed ", GaveUpStopList);
@@ -14037,8 +14069,8 @@ public static class Gc
                     // the checks, should one be missed.
                     Sys.AtomicAdd(Sys.AddressOf(ref LazyClaims), 1u);
                     nuint tb = Sys.ThreadBlock();
-                    // Not said from inside a barrier or an allocation (an
-                    // interrupt's handler among them): only counted there.
+                    // Not said from inside the allocator or a barrier
+                    // (Tls.InAlloc): only counted there.
                     if (Checking() && LazyClaims <= 8 && tb != 0 && Sys.ReadAddress(tb + Tls.InAlloc) == 0)
                     {
                         SayNumber("gc verify: a chunk made ready by a marker, not before the mark ", chunk);
@@ -14859,7 +14891,9 @@ public static class Gc
             // A step that threw leaves no stop open: refills would stay off.
             _stopOpen = false;
             // Nor a cycle's stamp for chunks laid out after it (FinishCycle
-            // and GiveUp reset it on the paths that end).
+            // and GiveUp reset it on the paths that end). Only that: a cycle
+            // that threw leaves _collecting and the control words set, and
+            // the heap no further collection.
             HeapChunks.FreshStamp = HeapChunks.NoCycle;
             if (_heapCheck)
             {
@@ -18151,8 +18185,6 @@ public static class HeapChunks
         }
     }
 
-    /// The chunk's mark bits no cycle's (a page laid out anew): the next mark
-    /// into it resets them first.
     /// <summary>
     /// The stamp a chunk laid out now is born with: the cycle under way
     /// once its marks have been made ready (Gc.ResetUntrustedMarks), else
