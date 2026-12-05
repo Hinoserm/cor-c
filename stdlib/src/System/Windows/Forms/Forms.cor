@@ -4618,6 +4618,103 @@ public class TextBox : Control
     /// Room for `count` more characters beside the selection's.
     bool Fits(int count) { return _maxLength == 0 || Text.Length - SelectionLength + count <= _maxLength; }
 
+    /// <summary>
+    /// The selection replaced by `text`, as EM_REPLACESEL does it: the
+    /// selection deleted, then as much of `text` as the limit leaves room
+    /// for put in, the caret after it. The change can be undone.
+    /// </summary>
+    void ReplaceSelection(string text, bool typing)
+    {
+        Remember(typing);
+        DeleteSelection();
+        int room = _maxLength == 0 ? text.Length : _maxLength - Text.Length;
+        if (room < 0) { room = 0; }
+        string put = text.Length > room ? text.Substring(0, room) : text;
+        if (put.Length > 0)
+        {
+            int after = _caret + put.Length;
+            Own(Text.Substring(0, _caret) + put + Text.Substring(_caret));
+            _caret = _anchor = after;
+        }
+        _typedTo = typing ? _caret : -1;
+        Invalidate();
+    }
+
+    // ONE LEVEL OF UNDO, the edit control's: what the text and selection
+    // were before the last change, a run of typing counted as one change
+    // (_typedTo is where it has reached, -1 when the last change was not
+    // typing). Undo puts that back and keeps what it replaced, so a second
+    // Undo does the change again.
+    string? _undoText;
+    int _undoCaret, _undoAnchor, _typedTo = -1;
+
+    void Remember(bool typing)
+    {
+        if (typing && _typedTo >= 0 && _typedTo == _caret && SelectionLength == 0) { return; }
+        _undoText = Text; _undoCaret = _caret; _undoAnchor = _anchor;
+    }
+
+    /// Whether there is a change to undo (.NET's CanUndo, EM_CANUNDO).
+    public bool CanUndo { get { return _undoText != null; } }
+
+    /// The last change undone; done again by a second Undo (EM_UNDO).
+    public void Undo()
+    {
+        if (_undoText == null) { return; }
+        string text = Text;
+        int caret = _caret, anchor = _anchor;
+        Own(_undoText);
+        _caret = Clamp(_undoCaret); _anchor = Clamp(_undoAnchor);
+        _undoText = text; _undoCaret = caret; _undoAnchor = anchor;
+        _typedTo = -1;
+        Invalidate();
+    }
+
+    /// The text changed by the box itself, as an edit; any other change of
+    /// Text is the program's (WM_SETTEXT), which empties the undo buffer.
+    void Own(string text) { _owning = true; try { Text = text; } finally { _owning = false; } }
+    bool _owning;
+
+    /// Nothing left to undo (EM_EMPTYUNDOBUFFER).
+    public void ClearUndo() { _undoText = null; _typedTo = -1; }
+
+    /// The selection to the clipboard (WM_COPY); not from a password box,
+    /// and nothing when nothing is selected.
+    public void Copy()
+    {
+        if (PasswordChar != '\0' || SelectionLength == 0) { return; }
+        try { Clipboard.SetText(SelectedText); } catch (Exception) { }
+    }
+
+    /// The selection to the clipboard and out of the text (WM_CUT); not in
+    /// a read-only or password box.
+    public void Cut()
+    {
+        if (ReadOnly || PasswordChar != '\0' || SelectionLength == 0) { return; }
+        Copy();
+        ReplaceSelection("", false);
+    }
+
+    /// <summary>
+    /// The clipboard's text in place of the selection (WM_PASTE), up to its
+    /// first line break -- a one-line box takes one line (a CR before the LF
+    /// dropped too) -- and as much as MaxLength has room for. A password box
+    /// with nothing to paste still loses its selection. Not in a read-only box.
+    /// </summary>
+    public void Paste()
+    {
+        if (ReadOnly) { return; }
+        string text = "";
+        try { if (Clipboard.ContainsText()) { text = Clipboard.GetText(); } } catch (Exception) { }
+        if (text.Length == 0 && PasswordChar == '\0') { return; }
+        int line = text.IndexOf('\n');
+        if (line >= 0) { text = text.Substring(0, line > 0 && text[line - 1] == '\r' ? line - 1 : line); }
+        ReplaceSelection(text, false);
+    }
+
+    /// `text` in place of the selection, as a paste of it.
+    public void Paste(string text) { if (!ReadOnly) { ReplaceSelection(text ?? "", false); } }
+
     public TextBox() { BackColor = SystemColors.Window; ForeColor = SystemColors.WindowText; Width = 100; Height = 20; }
     public int SelectionStart { get { return _caret < _anchor ? _caret : _anchor; } set { _caret = _anchor = Clamp(value); Invalidate(); } }
     public int SelectionLength
@@ -4625,7 +4722,7 @@ public class TextBox : Control
         get { return _caret < _anchor ? _anchor - _caret : _caret - _anchor; }
         set { _caret = Clamp(SelectionStart + (value < 0 ? 0 : value)); Invalidate(); }
     }
-    public string SelectedText { get { return Text.Substring(SelectionStart, SelectionLength); } }
+    public string SelectedText { get { return Text.Substring(SelectionStart, SelectionLength); } set { ReplaceSelection(value ?? "", false); } }
     public void SelectAll() { _anchor = 0; _caret = Text.Length; Invalidate(); }
     public void Select(int start, int length) { _anchor = Clamp(start); _caret = Clamp(start + length); Invalidate(); }
     int Clamp(int at) { return at < 0 ? 0 : at > Text.Length ? Text.Length : at; }
@@ -4698,7 +4795,7 @@ public class TextBox : Control
     {
         int from = SelectionStart, count = SelectionLength;
         if (count == 0) return false;
-        Text = Text.Substring(0, from) + Text.Substring(from + count);
+        Own(Text.Substring(0, from) + Text.Substring(from + count));
         _caret = _anchor = from;
         return true;
     }
@@ -4706,8 +4803,12 @@ public class TextBox : Control
     protected override void OnKeyPress(KeyPressEventArgs e)
     {
         base.OnKeyPress(e);
-        if (e.Handled || ReadOnly) return;
+        if (e.Handled) return;
         char c = e.KeyChar;
+        // A read-only box still selects all and copies.
+        if (c == (char)1) { SelectAll(); e.Handled = true; return; }
+        if (c == (char)3) { Copy(); e.Handled = true; return; }
+        if (ReadOnly) return;
         // XP's edit control hides the pointer as it takes a character, if
         // the user has "Hide pointer while typing" on (the seat asks).
         if (c >= ' ' || c == '\b') { try { Seat.Current.VanishPointer(); } catch (IOException) { } }
@@ -4716,18 +4817,22 @@ public class TextBox : Control
             // The caret moves BEFORE the text changes: setting Text clamps the
             // caret to the new length, and a decrement after that took it one
             // place too far, so the next letter landed inside the word.
-            if (!DeleteSelection() && _caret > 0) { int at = _caret - 1; Text = Text.Substring(0, at) + Text.Substring(_caret); _caret = _anchor = at; }
+            if (SelectionLength > 0) { ReplaceSelection("", false); }
+            else if (_caret > 0) { Remember(false); _typedTo = -1; int at = _caret - 1; Own(Text.Substring(0, at) + Text.Substring(_caret)); _caret = _anchor = at; }
             e.Handled = true;
         }
-        else if (c == (char)1) { SelectAll(); e.Handled = true; }             // Ctrl+A
-        else if (c >= ' ' && c < (char)127)
+        // The edit control's control characters (EditWndProc's WM_CHAR):
+        // ^C copy (above), ^V paste, ^X cut, ^Z undo; ^A selects all.
+        else if (c == (char)0x16) { Paste(); e.Handled = true; }
+        else if (c == (char)0x18) { Cut(); e.Handled = true; }
+        else if (c == (char)0x1A) { Undo(); e.Handled = true; }
+        else if (c >= ' ' && c != (char)127)
         {
-            // The selection goes whatever happens; the character only if
-            // there is room once it has (EDIT_EM_ReplaceSel's order).
-            DeleteSelection();
-            if (!Fits(1)) { e.Handled = true; Invalidate(); return; }
-            int after = _caret + 1;
-            Text = Text.Substring(0, _caret) + c + Text.Substring(_caret); _caret = _anchor = after;
+            // Any character but the controls and DEL, each half of a
+            // surrogate pair in turn. The selection goes whatever happens;
+            // the character only if there is room once it has
+            // (EDIT_EM_ReplaceSel's order).
+            ReplaceSelection(c.ToString(), true);
             e.Handled = true;
         }
         Invalidate();
@@ -4743,15 +4848,26 @@ public class TextBox : Control
         else if (e.KeyCode == Keys.End) _caret = Text.Length;
         else if (e.KeyCode == Keys.Delete)
         {
-            if (!ReadOnly && !DeleteSelection() && _caret < Text.Length) Text = Text.Substring(0, _caret) + Text.Substring(_caret + 1);
+            // Shift+Delete cuts a selection, as the edit control does.
+            if (e.Shift && !e.Control && SelectionLength > 0) { Cut(); return; }
+            if (ReadOnly) { return; }
+            if (SelectionLength > 0) { ReplaceSelection("", false); }
+            else if (_caret < Text.Length) { Remember(false); _typedTo = -1; Own(Text.Substring(0, _caret) + Text.Substring(_caret + 1)); }
             Invalidate();
+            return;
+        }
+        else if (e.KeyCode == Keys.Insert)
+        {
+            // Shift+Insert pastes, Ctrl+Insert copies.
+            if (e.Shift) { Paste(); } else if (e.Control) { Copy(); }
             return;
         }
         else return;
         if (!e.Shift) _anchor = _caret;              // a plain move collapses the selection
+        _typedTo = -1;                               // and typing after it is a new change
         if (_caret != was || !e.Shift) Invalidate();
     }
-    protected override void OnTextChanged(EventArgs e) { _caret = Clamp(_caret); _anchor = Clamp(_anchor); base.OnTextChanged(e); }
+    protected override void OnTextChanged(EventArgs e) { if (!_owning) { ClearUndo(); } _caret = Clamp(_caret); _anchor = Clamp(_anchor); base.OnTextChanged(e); }
 
     int ColumnAt(int x)
     {
@@ -4776,6 +4892,7 @@ public class TextBox : Control
     {
         _caret = ColumnAt(e.X);
         _anchor = _caret;
+        _typedTo = -1;
         _dragging = true;
         Invalidate();
         base.OnMouseDown(e);

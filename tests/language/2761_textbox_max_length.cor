@@ -11,11 +11,18 @@
 // over a selection abX
 // over all of a longer text Y
 // no limit abcdefgh
+// undo the typing [] redo [abcdef]
+// paste aXYdef undo abcdef
+// a new run cab undo ab
+// set by the program False
+// typed beyond ASCII caf\u00e9
 //
 // .NET's MaxLength: 32767 until set, 0 for no limit, a negative value
 // refused and the old one kept; text the program sets is never cut to it.
 // Typing (EDIT_EM_ReplaceSel): the selection is deleted, and the character
-// goes in only if the text then has room.
+// goes in only if the text then has room. One level of undo, the edit
+// control's: a run of typing is one change, a second undo redoes it, the
+// caret moved starts a new run, and text set by the program empties it.
 
 using System;
 using System.Windows.Forms;
@@ -59,5 +66,29 @@ static class Program
         free.MaxLength = 0;
         free.Type("abcdefgh");
         Console.WriteLine("no limit " + free.Text);
+
+        Box u = new Box();
+        u.Type("abc"); u.Type("def");
+        u.Undo();
+        string undone = "[" + u.Text + "]";
+        u.Undo();
+        Console.WriteLine("undo the typing " + undone + " redo [" + u.Text + "]");
+        u.Select(1, 2);
+        u.Paste("XY");
+        string pasted = u.Text;
+        u.Undo();
+        Console.WriteLine("paste " + pasted + " undo " + u.Text);
+        Box r = new Box();
+        r.Type("ab");
+        r.Select(0, 0);
+        r.Type("c");
+        string run = r.Text;
+        r.Undo();
+        Console.WriteLine("a new run " + run + " undo " + r.Text);
+        r.Text = "new";
+        Console.WriteLine("set by the program " + r.CanUndo);
+        Box w = new Box();
+        w.Type("caf\u00e9");
+        Console.WriteLine("typed beyond ASCII " + (w.Text == "caf\u00e9" ? "caf\\u00e9" : w.Text));
     }
 }
