@@ -237,6 +237,62 @@ public sealed class BitmapFontSize : SizedFace
 
     public BitmapFontSize(BitmapFontFace face) : this(face, 1, 1, false, false) { }
 
+    /// <summary>
+    /// THE SIZE WINDOWS' FONT MAPPER PICKS for an em of `pixels` among a
+    /// family's bitmap faces (win32k's per-face penalty, in the order it
+    /// adds them): a face is stretched only when it is smaller than asked
+    /// and the request is more than 7/4 of it, down by (H/4 + R) / H at most
+    /// 8 and across by as much at most 5, each scale paid for; then every
+    /// row short costs 150 and every row over 150 more than four rows' worth
+    /// short. The least wins, the first of equals. Bold is made where the
+    /// face is lighter than bold by more than 150, italic where the face is
+    /// upright -- the simulations the mapper asks bmfd for.
+    /// </summary>
+    public static BitmapFontSize Matching(List<BitmapFontFace> faces, int pixels, bool bold, bool italic)
+    {
+        if (pixels < 1) pixels = 1;
+        BitmapFontFace? best = null;
+        long least = long.MaxValue;
+        int bestXs = 1, bestYs = 1;
+        foreach (BitmapFontFace face in faces)
+        {
+            int h = face.Em;
+            if (h < 1) continue;
+            int ys = 1, xs = 1;
+            long penalty = 0;
+            if (h < pixels && (long)pixels * 4 > 7L * h)
+            {
+                ys = (h / 4 + pixels) / h;
+                if (ys > 8) ys = 8;
+            }
+            if (ys > 1)
+            {
+                // A tiny face is no face to stretch.
+                if (ys + 2 >= h) continue;
+                penalty += (20 * ys) | (5 * ys - 5);
+                xs = ys > 5 ? 5 : ys;
+                penalty += 20 * xs + 50;
+                if (xs != ys) penalty += 4 * ((100 * ys + xs / 2) / xs);
+            }
+            int high = h * ys;
+            penalty += high <= pixels ? 150L * (pixels - high) : 150L * (high - pixels + 4);
+            if (penalty < least)
+            {
+                least = penalty;
+                best = face;
+                bestXs = xs;
+                bestYs = ys;
+            }
+        }
+        if (best == null)
+        {
+            best = faces[0];
+            bestXs = bestYs = 1;
+        }
+        int weight = best.Weight <= 0 || best.Weight > 1000 ? 400 : best.Weight;
+        return new BitmapFontSize(best, bestXs, bestYs, bold && 700 - weight > 150, italic && !best.Italic);
+    }
+
     public override FontFace Face { get { return _face; } }
     public BitmapFontFace Bitmap { get { return _face; } }
 

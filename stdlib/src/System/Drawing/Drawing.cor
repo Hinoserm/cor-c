@@ -422,7 +422,17 @@ public class Font : IDisposable
                 bool wantBold = (Style & FontStyle.Bold) != 0;
                 TrueTypeFace? face = wantBold && FontFamily.BoldFace != null ? FontFamily.BoldFace : FontFamily.Face;
 
-                if (face != null)
+                // A RASTER FAMILY: the size Windows' mapper picks for this em,
+                // made bold or italic by the size itself, as bmfd makes them.
+                List<BitmapFontFace>? sizes = FontFamily.Bitmaps;
+                if (sizes != null && sizes.Count > 0)
+                {
+                    int px = (int)(Size + 0.5f);
+                    _scaled = BitmapFontSize.Matching(sizes, px, wantBold, (Style & FontStyle.Italic) != 0);
+                    _realBold = true;
+                    _realItalic = true;
+                }
+                else if (face != null)
                 {
                     int px = (int)(Size + 0.5f);
                     if (px < 1) { px = 1; }
@@ -434,13 +444,21 @@ public class Font : IDisposable
         }
     }
 
-    bool _realBold;
+    bool _realBold, _realItalic;
 
     /// The style still to be faked when drawing: bold only when the
-    /// family had no bold face of its own, italic always.
+    /// family had no bold face of its own, italic unless the size makes it
+    /// (a raster size makes both).
     internal FontStyle Synthetic
     {
-        get { SizedFace? s = Scaled; return _realBold ? (Style & ~FontStyle.Bold) : Style; }
+        get
+        {
+            SizedFace? s = Scaled;
+            FontStyle left = Style;
+            if (_realBold) left &= ~FontStyle.Bold;
+            if (_realItalic) left &= ~FontStyle.Italic;
+            return left;
+        }
     }
 
     /// <summary>

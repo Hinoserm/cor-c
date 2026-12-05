@@ -19,14 +19,20 @@ public enum GenericFontFamilies { Serif, SansSerif, Monospace }
 /// <summary>
 /// A typeface: what a Font is drawn with, apart from its size and style.
 /// The built-in "System" family is the kernel's fixed 8-by-16 bitmap face,
-/// used until a program loads a scalable one of its own; every other
-/// FontFamily wraps a parsed TrueType face and draws proportionally,
-/// grid-fitted at whatever size a Font asks for.
+/// used until a program loads a scalable one of its own. An installed
+/// family is a parsed TrueType face, drawn proportionally and grid-fitted
+/// at whatever size a Font asks for -- or, where the font store has only
+/// Windows' raster faces of that name (Terminal, MS Sans Serif, Courier),
+/// their sizes, one of which a Font picks as Windows' mapper does.
 /// </summary>
 public sealed class FontFamily : IDisposable
 {
     readonly string _name;
     internal readonly TrueTypeFace? Face;
+
+    /// A raster family's faces instead (Windows' .FON files, BitmapFont.cor),
+    /// one a size, smallest first; null for a scalable family.
+    internal readonly List<BitmapFontFace>? Bitmaps;
 
     /// The family's own bold design, where a file for one was found. A
     /// Font asked for bold draws with this rather than thickening the
@@ -46,6 +52,7 @@ public sealed class FontFamily : IDisposable
         _name = found._name;
         Face = found.Face;
         BoldFace = found.BoldFace;
+        Bitmaps = found.Bitmaps;
     }
 
     /// <summary>
@@ -64,6 +71,7 @@ public sealed class FontFamily : IDisposable
         _name = found == null ? "System" : found._name;
         Face = found == null ? null : found.Face;
         BoldFace = found == null ? null : found.BoldFace;
+        Bitmaps = found == null ? null : found.Bitmaps;
     }
 
     internal FontFamily(string name, TrueTypeFace? face)
@@ -72,27 +80,45 @@ public sealed class FontFamily : IDisposable
         Face = face;
     }
 
+    /// A raster family: its faces, one a size.
+    internal FontFamily(string name, List<BitmapFontFace> bitmaps)
+    {
+        _name = name;
+        Bitmaps = bitmaps;
+    }
+
+    /// The raster family's first size, the one its metrics are told in.
+    BitmapFontFace? FirstBitmap { get { return Bitmaps != null && Bitmaps.Count > 0 ? Bitmaps[0] : null; } }
+
     public string Name { get { return _name; } }
 
     /// Every style can be drawn: bold from the family's bold face where it
     /// has one and thickened where it has not, italic always by slanting.
     public bool IsStyleAvailable(FontStyle style) { return true; }
 
-    public int GetEmHeight(FontStyle style) { return Face == null ? 16 : Face.UnitsPerEm; }
+    // A raster family's are its first size's, in pixels: its design units.
+    public int GetEmHeight(FontStyle style)
+    {
+        BitmapFontFace? b = FirstBitmap;
+        return b != null ? b.Em : Face == null ? 16 : Face.UnitsPerEm;
+    }
 
     public int GetCellAscent(FontStyle style)
     {
-        return Face == null ? 13 : Scale(Face.Ascender);
+        BitmapFontFace? b = FirstBitmap;
+        return b != null ? b.Ascent : Face == null ? 13 : Scale(Face.Ascender);
     }
 
     public int GetCellDescent(FontStyle style)
     {
-        return Face == null ? 3 : Scale(-Face.Descender);
+        BitmapFontFace? b = FirstBitmap;
+        return b != null ? b.PixHeight - b.Ascent : Face == null ? 3 : Scale(-Face.Descender);
     }
 
     public int GetLineSpacing(FontStyle style)
     {
-        return Face == null ? 16 : Scale(Face.Ascender - Face.Descender + Face.LineGap);
+        BitmapFontFace? b = FirstBitmap;
+        return b != null ? b.PixHeight + b.ExternalLeading : Face == null ? 16 : Scale(Face.Ascender - Face.Descender + Face.LineGap);
     }
 
     int Scale(int units) { return Face == null ? units : units; }
@@ -248,11 +274,37 @@ public static class Installed
     /// kernel to ask, too.
     internal static SeatFont? Match(string family, int weight, bool italic, int character)
     {
+        return Match(family, weight, italic, character, true);
+    }
+
+    /// The same, bitmap faces among those the store may answer with when
+    /// `scalableOnly` is false.
+    internal static SeatFont? Match(string family, int weight, bool italic, int character, bool scalableOnly)
+    {
         IFontStore? store = FontStores.Current;
         if (store == null) return null;
-        try { return store.MatchFont(family, weight, italic, 5, character, true); }
+        try { return store.MatchFont(family, weight, italic, 5, character, scalableOnly); }
         catch (Exception) { return null; }
     }
+
+    /// A .FON file's faces, read once a file for the program's life; none
+    /// when it cannot be read.
+    static List<BitmapFontFace> ReadBitmaps(string path)
+    {
+        lock (_bitmaps)
+        {
+            List<BitmapFontFace>? had;
+            if (_bitmaps.TryGetValue(path, out had)) return had;
+            List<BitmapFontFace> read;
+            try { read = BitmapFontFace.FromFon(File.ReadAllBytes(path)); }
+            catch (IOException) { read = new List<BitmapFontFace>(); }
+            catch (UnauthorizedAccessException) { read = new List<BitmapFontFace>(); }
+            _bitmaps[path] = read;
+            return read;
+        }
+    }
+
+    static readonly Dictionary<string, List<BitmapFontFace>> _bitmaps = new Dictionary<string, List<BitmapFontFace>>();
 
     static bool Same(string a, string b)
     {
@@ -269,12 +321,35 @@ public static class Installed
 
     /// The family of that name, as the store has it; null when the store
     /// has no family of that name.
+    /// A raster family (Windows' .FON faces: Terminal, MS Sans Serif, ...)
+    /// is found where the store has no scalable face of that name.
     public static FontFamily? Find(string name)
     {
         if (name.Length == 0) { return null; }
         SeatFont? regular = Match(name, 400, false, 0);
-        if (regular == null || !Same(regular.Family, name)) { return null; }
-        return Made(regular);
+        if (regular != null && Same(regular.Family, name)) { return Made(regular); }
+        SeatFont? raster = Match(name, 400, false, 0, false);
+        if (raster == null || raster.Scalable || !Same(raster.Family, name)) { return null; }
+        return MadeBitmap(raster);
+    }
+
+    /// A raster family from the store's face: every size of that family in
+    /// its file (a file may hold two families, as smalle.fon does), smallest
+    /// first, so the first of equals the mapper keeps is the smaller.
+    static FontFamily? MadeBitmap(SeatFont raster)
+    {
+        List<BitmapFontFace> sizes = new List<BitmapFontFace>();
+        foreach (BitmapFontFace face in ReadBitmaps(raster.Path))
+        {
+            if (!Same(face.Face, raster.Family)) continue;
+            int at = sizes.Count;
+            while (at > 0 && sizes[at - 1].PixHeight > face.PixHeight) at--;
+            sizes.Insert(at, face);
+        }
+        if (sizes.Count == 0) { return null; }
+        FontFamily family = new FontFamily(raster.Family, sizes);
+        FontFamily.Register(family);
+        return family;
     }
 
     /// The family the store gives for a generic name (serif, sans-serif,
@@ -310,7 +385,7 @@ public static class Installed
         string[] names;
         IFontStore? store = FontStores.Current;
         if (store == null) return;
-        try { names = store.FontFamilies(true); }
+        try { names = store.FontFamilies(false); }
         catch (Exception) { return; }
         foreach (string name in names) { FontFamily.Find(name); }
     }
@@ -330,7 +405,9 @@ internal static class FontFallback
     /// there.
     public static SizedFace FaceFor(SizedFace scaled, int character, out int glyph)
     {
-        if (character < 0x20 || scaled.Face.HasGlyph(character)) { glyph = scaled.Face.GlyphIndex(character); return scaled; }
+        // A RASTER FACE DRAWS ITS DEFAULT GLYPH for what it has not, as
+        // Windows' bitmap driver does: no other face stands in for it.
+        if (character < 0x20 || scaled is BitmapFontSize || scaled.Face.HasGlyph(character)) { glyph = scaled.Face.GlyphIndex(character); return scaled; }
         SizedFace? other = For(scaled, character);
         if (other == null) { glyph = scaled.Face.GlyphIndex(character); return scaled; }
         glyph = other.Face.GlyphIndex(character);

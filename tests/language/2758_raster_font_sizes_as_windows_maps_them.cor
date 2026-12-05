@@ -1,0 +1,85 @@
+// test: raster font sizes picked and drawn as Windows' mapper and bmfd do
+// expect-exit: 0
+// expect-output:
+// 12 -> 12 x1,1
+// 13 -> 12 x1,1
+// 15 -> 12 x1,1
+// 16 -> 16 x1,1
+// 24 -> 12 x2,2
+// 32 -> 16 x2,2
+// cell 12 ascent 10 line 12 advance 8
+// diagonal True True False
+// stretched True True False
+// bold True advance 9 ink 9
+// italic ink 13
+// default glyph 0 for C
+//
+// A family of Windows raster faces (FNT resources: here three made in
+// memory, ems 8, 12 and 16, glyphs 'A' and 'B') sized as win32k's mapper
+// sizes one: a face smaller than asked is stretched only when the request
+// is more than 7/4 of it, by whole multiples, and every row short or over
+// is paid for, over more dearly. Bold and italic are bmfd's simulations:
+// one pixel wider and further, and a shear of (cell - 1) / 2.
+
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+
+static class Program
+{
+    static void Put16(byte[] b, int at, int v) { b[at] = (byte)v; b[at + 1] = (byte)(v >> 8); }
+    static void Put32(byte[] b, int at, int v) { Put16(b, at, v & 0xFFFF); Put16(b, at + 2, (v >> 16) & 0xFFFF); }
+
+    // One FNT 2.0 resource: 8-pixel-wide glyphs for 'A' (a diagonal) and
+    // 'B' (left half set), `h` rows, ascent h - 2, no leading.
+    static byte[] Fnt(int h)
+    {
+        int table = 0x76, bits = table + 3 * 4, name = bits + 2 * h;
+        byte[] d = new byte[name + 5];
+        Put16(d, 0, 0x200);
+        Put32(d, 2, d.Length);
+        Put16(d, 0x44, h * 3 / 4);
+        Put16(d, 0x46, 96);
+        Put16(d, 0x48, 96);
+        Put16(d, 0x4A, h - 2);
+        Put16(d, 0x53, 400);
+        Put16(d, 0x56, 8);
+        Put16(d, 0x58, h);
+        d[0x5A] = 0x30;
+        Put16(d, 0x5B, 8);
+        Put16(d, 0x5D, 8);
+        d[0x5F] = (byte)'A';
+        d[0x60] = (byte)'B';
+        Put16(d, 0x63, 2);
+        Put32(d, 0x69, name);
+        Put32(d, 0x71, bits);
+        for (int g = 0; g < 3; g++) { Put16(d, table + 4 * g, 8); Put16(d, table + 4 * g + 2, bits + (g < 2 ? g : 1) * h); }
+        for (int r = 0; r < h; r++) { d[bits + r] = (byte)(0x80 >> (r % 8)); d[bits + h + r] = 0xF0; }
+        d[name] = (byte)'T'; d[name + 1] = (byte)'e'; d[name + 2] = (byte)'s'; d[name + 3] = (byte)'t';
+        return d;
+    }
+
+    static void Main()
+    {
+        List<BitmapFontFace> faces = new List<BitmapFontFace>();
+        foreach (int h in new int[] { 8, 12, 16 }) faces.Add(BitmapFontFace.FromFnt(Fnt(h))!);
+        foreach (int px in new int[] { 12, 13, 15, 16, 24, 32 })
+        {
+            BitmapFontSize s = BitmapFontSize.Matching(faces, px, false, false);
+            Console.WriteLine(px + " -> " + s.Bitmap.PixHeight + " x" + s.Xs + "," + s.Ys);
+        }
+        BitmapFontSize twelve = BitmapFontSize.Matching(faces, 12, false, false);
+        int a = twelve.Face.GlyphIndex('A');
+        Console.WriteLine("cell " + twelve.Height + " ascent " + twelve.Ascent + " line " + twelve.LineSpacing + " advance " + twelve.Advance(a));
+        GlyphBitmap g = twelve.Glyph(a)!;
+        Console.WriteLine("diagonal " + g.At(0, 0) + " " + g.At(3, 3) + " " + g.At(4, 3));
+        BitmapFontSize big = BitmapFontSize.Matching(faces, 24, false, false);
+        GlyphBitmap s2 = big.Glyph(big.Face.GlyphIndex('A'))!;
+        Console.WriteLine("stretched " + s2.At(0, 0) + " " + s2.At(1, 1) + " " + s2.At(2, 1));
+        BitmapFontSize bold = BitmapFontSize.Matching(faces, 12, true, false);
+        Console.WriteLine("bold " + bold.Bold + " advance " + bold.Advance(a) + " ink " + bold.InkWidth(a));
+        BitmapFontSize italic = BitmapFontSize.Matching(faces, 12, false, true);
+        Console.WriteLine("italic ink " + italic.InkWidth(a));
+        Console.WriteLine("default glyph " + twelve.Face.GlyphIndex('C') + " for C");
+    }
+}
