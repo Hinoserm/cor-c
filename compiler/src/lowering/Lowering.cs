@@ -2457,6 +2457,12 @@ public sealed partial class Lowering
     /// </summary>
     private string FullTypeName(TypeSymbol t)
     {
+        // A RECTANGULAR ARRAY AS .NET NAMES IT, its element's name and its
+        // rank's commas -- System.Int32[,] -- not its class's.
+        if (RectangularRank(t) is int rank and > 0)
+        {
+            return DotNetTypeName(t.TemplateArgTypes[0]) + "[" + new string(',', rank - 1) + "]";
+        }
         if (t.Kind == TypeKind.Struct && t.Structural && IsTupleShape(t))
         {
             return TupleFullName(t.Fields.Where(f => !f.Static).Select(f => f.Type).ToList());
