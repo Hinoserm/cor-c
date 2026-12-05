@@ -1807,8 +1807,10 @@ public class Form : ScrollableControl
 
     /// <summary>
     /// WM_SYSCOMMAND: a caption button, the caption double-clicked, the
-    /// caption icon pressed, Alt+Space, or a system menu item chosen. The
-    /// window procedure has it first (a Message of kind 22, A the command,
+    /// caption icon pressed, Alt+Space, or a system menu item chosen --
+    /// every one the seat posts (WinSeat posts only minimize, maximize and
+    /// restore; Windows does the rest there). The window procedure has it
+    /// first (a Message of kind 22, A the command,
     /// B the point or key); one it marks Handled goes no further. Then it
     /// is done as DefWindowProc does it.
     /// </summary>
@@ -1836,7 +1838,7 @@ public class Form : ScrollableControl
     // THE WINDOW'S SYSTEM MENU, as GetSystemMenu gives it: Windows' own
     // items as MenuItems the program may change, its own after them.
     ContextMenu? _systemMenu;
-    MenuItem _scRestore = new MenuItem(), _scMove = new MenuItem(), _scSize = new MenuItem(), _scMinimize = new MenuItem(), _scMaximize = new MenuItem(), _scClose = new MenuItem();
+    MenuItem? _scRestore, _scMove, _scSize, _scMinimize, _scMaximize, _scClose;
 
     /// <summary>
     /// The menu the caption icon and Alt+Space open (GetSystemMenu): Restore,
@@ -1845,7 +1847,11 @@ public class Form : ScrollableControl
     /// WM_INITMENU: it fires as the menu opens, after the window's items
     /// have been enabled and greyed for its state, so the program may set
     /// its own (and override Windows'). An item of the program's runs its
-    /// Click; one of Windows' is a WM_SYSCOMMAND, through WndProc.
+    /// Click; one of Windows' is a WM_SYSCOMMAND, through WndProc. Not
+    /// .NET's: a .NET program reaches the menu through GetSystemMenu and
+    /// AppendMenu, which this stands for. On a seat where Windows runs the
+    /// window (WinSeat), Windows shows its own system menu and this one is
+    /// not used.
     /// </summary>
     public ContextMenu SystemMenu
     {
@@ -1870,7 +1876,9 @@ public class Form : ScrollableControl
     MenuItem SystemItem(ContextMenu menu, string text, int command)
     {
         MenuItem item = new MenuItem(text);
-        item.Click += (sender, e) => SystemCommand(command, 0);
+        // Chosen, it is WM_SYSCOMMAND with the pointer where it was, as the
+        // menu loop posts it.
+        item.Click += (sender, e) => { Point at = Cursor.Position; SystemCommand(command, (at.X & 0xFFFF) | (at.Y << 16)); };
         menu.MenuItems.Add(item);
         return item;
     }
@@ -1881,40 +1889,49 @@ public class Form : ScrollableControl
     /// minimized, or maximized with a maximize box; Minimize without a
     /// minimize box or when minimized, and Maximize without a maximize box
     /// or when maximized, greyed; Size only with a sizing frame and in the
-    /// normal state; Move not when minimized, nor when maximized with a
-    /// maximize box unless smaller than the work area (0xA006D506). Close
-    /// is the default item, Restore when minimized. A frame with neither
-    /// box nor sizing border has the dialog's menu (user32 0x77E1BEB3, the
-    /// CallHwndLock 0x4C path): Move and Close only. The seat has no
-    /// keyboard move or size loop to start, so Move and Size stay greyed
-    /// until it does.
+    /// normal state; Move not when maximized with a maximize box unless
+    /// smaller than the work area (0xA006D506), nor when minimized (this
+    /// seat hides a minimized window on the taskbar, ARW_HIDE, the case
+    /// 0xA0089A27 answers yes to). Close is the default item, Restore when
+    /// minimized, and the only one (SetMenuDefaultItem). A dialog frame --
+    /// WS_EX_DLGMODALFRAME, or WS_DLGFRAME without WS_BORDER -- with no box
+    /// and no sizing border (0xA003B2B4..0xA003B375) has the dialog's menu,
+    /// Move and Close (SetDialogSystemMenu, HwndLock 0x4C, R-dialogs.md).
+    /// The seat has no keyboard move or size loop to start, so Move and Size
+    /// stay greyed until it does.
     /// </summary>
     void SetSystemMenu()
     {
-        long style = FrameStyleBits();
+        ContextMenu menu = SystemMenu;
+        MenuItem? restoreItem = _scRestore, moveItem = _scMove, sizeItem = _scSize, minItem = _scMinimize, maxItem = _scMaximize, closeItem = _scClose;
+        if (restoreItem == null || moveItem == null || sizeItem == null || minItem == null || maxItem == null || closeItem == null) { return; }
+
+        long style = FrameStyleBits(), exStyle = FrameExStyleBits();
         bool minimized = (style & WsMinimize) != 0, maximized = (style & WsMaximize) != 0;
         bool minBox = (style & WsMinimizeBox) != 0, maxBox = (style & WsMaximizeBox) != 0, thick = (style & WsThickFrame) != 0;
-        bool dialog = !minBox && !maxBox && !thick;
+        bool dialogFrame = (exStyle & WsExDlgModalFrame) != 0 || (style & WsCaption) == WsDlgFrame;
+        bool dialog = dialogFrame && !minBox && !maxBox && !thick;
 
-        bool restore = minimized || (maxBox && maximized);
-        bool move = !minimized;
+        bool move = !minimized, size = thick && !minimized && !(maxBox && maximized);
         if (maxBox && maximized)
         {
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             move = Width < work.Width || Height < work.Height;
         }
-        bool size = thick && !minimized && !(maxBox && maximized);
-        const bool keyboardLoop = false;
 
-        _scRestore.Visible = !dialog; _scSize.Visible = !dialog; _scMinimize.Visible = !dialog; _scMaximize.Visible = !dialog;
-        _scRestore.Enabled = restore;
-        _scMove.Enabled = move && keyboardLoop;
-        _scSize.Enabled = size && keyboardLoop;
-        _scMinimize.Enabled = minBox && !minimized;
-        _scMaximize.Enabled = maxBox && !maximized;
-        _scClose.DefaultItem = !minimized;
-        _scRestore.DefaultItem = minimized;
+        restoreItem.Visible = !dialog; sizeItem.Visible = !dialog; minItem.Visible = !dialog; maxItem.Visible = !dialog;
+        restoreItem.Enabled = minimized || (maxBox && maximized);
+        moveItem.Enabled = move && KeyboardMoveSize;
+        sizeItem.Enabled = size && KeyboardMoveSize;
+        minItem.Enabled = minBox && !minimized;
+        maxItem.Enabled = maxBox && !maximized;
+        MenuItem chosen = minimized ? restoreItem : closeItem;
+        foreach (MenuItem item in menu.MenuItems) { item.DefaultItem = item == chosen; }
     }
+
+    /// Whether the seat can start a keyboard move or size loop (SC_MOVE,
+    /// SC_SIZE from the menu): not yet.
+    static readonly bool KeyboardMoveSize = false;
 
     /// <summary>
     /// Opens the system menu where the caption icon is: its top left at the
@@ -1927,7 +1944,7 @@ public class Form : ScrollableControl
         if (!_controlBox || !HasFrame || _handle == 0) return;
         ContextMenu menu = SystemMenu;
         SetSystemMenu();
-        int frame = (Width - ClientSize.Width) / 2;
+        int frame = FrameBorder();
         int x = Left + frame;
         int y = _state == FormWindowState.Minimized ? Top + Height : Top + frame + SystemInformation.CaptionHeight - 1;
         menu.SourceControl = this;
@@ -2076,6 +2093,7 @@ public class Form : ScrollableControl
         if (_dropRegistered) { Action<Form>? revoke = DragDrop_.ComRevoke; if (revoke != null) { try { revoke(this); } catch (Exception) { } } }
         if (_handle != 0) Seat.Current.DestroyWindow(_handle);
         _handle = 0;
+        if (_systemMenu != null) SystemMenus.Unregister(_systemMenu);
         OnFormClosed(EventArgs.Empty);
     }
 
@@ -6378,6 +6396,16 @@ internal static class SystemMenus
 
     internal static void Register(MenuSource m) { if (m.RootId == 0) m.RootId = NewId(); _roots[m.RootId] = m; }
 
+    /// The tree let go: out of the registry and the seat's keeping (a
+    /// closed form's system menu, which would otherwise hold the form).
+    internal static void Unregister(MenuSource m)
+    {
+        if (m.RootId == 0) return;
+        _roots.Remove(m.RootId);
+        if (m.Sent) { try { Seat.Current.DeleteMenu(m.RootId); } catch (IOException) { } }
+        m.Sent = false;
+    }
+
     internal static void Send(MenuSource m)
     {
         Register(m);
@@ -6554,11 +6582,11 @@ public class MenuItem : Menu
     internal override MenuSource Root { get { return Parent != null ? Parent.Root : this; } }
 
     public string Text { get { return _text; } set { _text = value; Root.Changed(); } }
-    public bool Checked { get { return _checked; } set { _checked = value; Root.Changed(); } }
-    public bool Enabled { get { return _enabled; } set { _enabled = value; Root.Changed(); } }
+    public bool Checked { get { return _checked; } set { if (_checked == value) return; _checked = value; Root.Changed(); } }
+    public bool Enabled { get { return _enabled; } set { if (_enabled == value) return; _enabled = value; Root.Changed(); } }
     public bool RadioCheck { get { return _radio; } set { _radio = value; Root.Changed(); } }
-    public bool DefaultItem { get { return _default; } set { _default = value; Root.Changed(); } }
-    public bool Visible { get { return _visible; } set { _visible = value; Root.Changed(); } }
+    public bool DefaultItem { get { return _default; } set { if (_default == value) return; _default = value; Root.Changed(); } }
+    public bool Visible { get { return _visible; } set { if (_visible == value) return; _visible = value; Root.Changed(); } }
     public Shortcut Shortcut { get { return _shortcut; } set { _shortcut = value; Root.Changed(); } }
     public bool ShowShortcut { get { return _showShortcut; } set { _showShortcut = value; Root.Changed(); } }
     public bool IsParent { get { return MenuItems.Count > 0; } }
