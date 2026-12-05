@@ -841,13 +841,21 @@ public static class Gc
 
     /// What the free journal says of the block at `payload`, said: its word
     /// (FreedAt) and the cycle now. Nothing when the journal is off.
+    // NOTHING MADE TO SAY IT: called inside a collection -- a sweep with the
+    // heap lock held, a mark -- where a string joined is an allocation that
+    // waits on the very collection saying it (a kernel hung at boot so). The
+    // label and its tail are written one after the other.
     public static void SayFreed(string what, nuint payload)
     {
         if (_journalAddr == 0) return;
-        SayNumber(what + " at ", payload);
-        SayNumber(what + ", its first word ", Sys.ReadAddress(payload));
-        SayNumber(what + ", freed: journal word ((cycle<<4)|1 minor|2 concurrent|4 by hand|8 in a collection), -1 none ", FreedAt(payload));
-        SayNumber(what + ", the cycle now ", _cycle);
+        Runtime.WriteLiteral(2, what);
+        SayNumber(" at ", payload);
+        Runtime.WriteLiteral(2, what);
+        SayNumber(", its first word ", Sys.ReadAddress(payload));
+        Runtime.WriteLiteral(2, what);
+        SayNumber(", freed: journal word ((cycle<<4)|1 minor|2 concurrent|4 by hand|8 in a collection), -1 none ", FreedAt(payload));
+        Runtime.WriteLiteral(2, what);
+        SayNumber(", the cycle now ", _cycle);
     }
     static long _oldCardsReports;
     static long _aloneSaid;
