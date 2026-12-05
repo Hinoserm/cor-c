@@ -2228,9 +2228,16 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     /// from the main button's press on the window until it comes up: the
     /// window, or an outline of it, follows the pointer in the GUI kernel,
     /// and the owner is told where it ended (the Moved and Sized events).
-    /// Edges: 1 left, 2 right, 4 top, 8 bottom. False when the button is
-    /// already up, and nothing is tracked.
+    /// False when the button is already up, and nothing is tracked.
     public bool TrackMove(int handle) { Flush(); Select(handle); return Ioctl(SeatIoctl.TrackMove, 0) >= 0; }
+
+    /// The size loop the same way, from the edges `edges` (1 left, 2 right,
+    /// 4 top, 8 bottom), no smaller than the minimum given.
+    public bool TrackSize(int handle, int edges, int minimumWidth, int minimumHeight)
+    {
+        Flush(); Select(handle);
+        return Ioctl(SeatIoctl.TrackSize, (edges & 0xF) | ((minimumWidth & 0x3FFF) << 4) | ((minimumHeight & 0x3FFF) << 18)) >= 0;
+    }
 
     /// <summary>
     /// The keyboard move or size loop on `handle` (DefWindowProc's SC_MOVE,
@@ -2241,11 +2248,6 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     /// already running or the window is not shown.
     /// </summary>
     public bool BeginMoveSize(int handle, int command) { Flush(); Select(handle); return Ioctl(SeatIoctl.TrackKeys, command) >= 0; }
-    public bool TrackSize(int handle, int edges, int minimumWidth, int minimumHeight)
-    {
-        Flush(); Select(handle);
-        return Ioctl(SeatIoctl.TrackSize, (edges & 0xF) | ((minimumWidth & 0x3FFF) << 4) | ((minimumHeight & 0x3FFF) << 18)) >= 0;
-    }
 
     public void ResizeWindow(int handle, int w, int h)
     {

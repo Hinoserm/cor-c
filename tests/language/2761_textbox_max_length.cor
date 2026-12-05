@@ -18,13 +18,16 @@
 // typed beyond ASCII caf\u00e9
 // refused at the limit keeps the undo []
 // undo selects what it put back abc [c]
+// delete keys: ac / ab / a / abc
+// undo where the change was abab [0,2]
 //
 // .NET's MaxLength: 32767 until set, 0 for no limit, a negative value
 // refused and the old one kept; text the program sets is never cut to it.
 // Typing (EDIT_EM_ReplaceSel): the selection is deleted, and the character
 // goes in only if the text then has room. One level of undo, the edit
 // control's: a run of typing is one change, a second undo redoes it, the
-// caret moved starts a new run, and text set by the program empties it.
+// caret moved starts a new run, text set by the program empties it, and
+// what an undo puts back is selected where the change was made.
 
 using System;
 using System.Windows.Forms;
@@ -32,6 +35,7 @@ using System.Windows.Forms;
 class Box : TextBox
 {
     public void Type(string keys) { foreach (char c in keys) OnKeyPress(new KeyPressEventArgs(c)); }
+    public void Key(Keys key) { OnKeyDown(new KeyEventArgs(key)); }
 }
 
 static class Program
@@ -103,5 +107,22 @@ static class Program
         back.Type("abc\b");
         back.Undo();
         Console.WriteLine("undo selects what it put back " + back.Text + " [" + back.SelectedText + "]");
+        // Delete removes right of the caret, Shift+Delete left of it,
+        // Ctrl+Delete to the end, Ctrl+Shift+Delete nothing.
+        Box d = new Box();
+        d.Text = "abc"; d.Select(1, 0); d.Key(Keys.Delete);
+        string d1 = d.Text;
+        d.Text = "abc"; d.Select(3, 0); d.Key(Keys.Delete | Keys.Shift);
+        string d2 = d.Text;
+        d.Text = "abc"; d.Select(1, 0); d.Key(Keys.Delete | Keys.Control);
+        string d3 = d.Text;
+        d.Text = "abc"; d.Select(1, 0); d.Key(Keys.Delete | Keys.Control | Keys.Shift);
+        Console.WriteLine("delete keys: " + d1 + " / " + d2 + " / " + d3 + " / " + d.Text);
+        // The first "ab" of "abab" deleted and undone: the selection is
+        // where the change was, not the second "ab".
+        Box rep = new Box();
+        rep.Text = "abab"; rep.Select(0, 2); rep.Key(Keys.Delete);
+        rep.Undo();
+        Console.WriteLine("undo where the change was " + rep.Text + " [" + rep.SelectionStart + "," + (rep.SelectionStart + rep.SelectionLength) + "]");
     }
 }

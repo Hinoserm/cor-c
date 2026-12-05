@@ -1831,10 +1831,13 @@ public class Form : ScrollableControl
         else if (code == ScMinimize) { if (_minimizeBox) WindowState = FormWindowState.Minimized; }
         else if (code == ScMaximize) { if (_maximizeBox) WindowState = FormWindowState.Maximized; }
         else if (code == ScRestore) WindowState = FormWindowState.Normal;
-        // The keyboard loops (xxxMoveSize, MVKEYMOVE / MVKEYSIZE), the seat's.
+        // The keyboard loops (xxxMoveSize, MVKEYMOVE / MVKEYSIZE), the seat's,
+        // when the window's state allows them, as its menu says.
         else if (code == ScMove || code == ScSize)
         {
-            if (_handle != 0 && HasFrame) { try { Seat.Current.BeginMoveSize(_handle, code); } catch (IOException) { } }
+            bool restore, move, size, dialog;
+            SystemStates(out restore, out move, out size, out dialog);
+            if (_handle != 0 && HasFrame && (code == ScMove ? move : size)) { try { Seat.Current.BeginMoveSize(_handle, code); } catch (IOException) { } }
         }
         else if (code == ScMouseMenu && (command & 0xF) == HtSysMenu) ShowSystemMenu();
         else if (code == ScKeyMenu && param == ' ') ShowSystemMenu();
@@ -1910,27 +1913,39 @@ public class Form : ScrollableControl
         MenuItem? restoreItem = _scRestore, moveItem = _scMove, sizeItem = _scSize, minItem = _scMinimize, maxItem = _scMaximize, closeItem = _scClose;
         if (restoreItem == null || moveItem == null || sizeItem == null || minItem == null || maxItem == null || closeItem == null) { return; }
 
-        long style = FrameStyleBits(), exStyle = FrameExStyleBits();
+        long style = FrameStyleBits();
         bool minimized = (style & WsMinimize) != 0, maximized = (style & WsMaximize) != 0;
-        bool minBox = (style & WsMinimizeBox) != 0, maxBox = (style & WsMaximizeBox) != 0, thick = (style & WsThickFrame) != 0;
-        bool dialogFrame = (exStyle & WsExDlgModalFrame) != 0 || (style & WsCaption) == WsDlgFrame;
-        bool dialog = dialogFrame && !minBox && !maxBox && !thick;
-
-        bool move = !minimized, size = thick && !minimized && !(maxBox && maximized);
-        if (maxBox && maximized)
-        {
-            Rectangle work = Screen.PrimaryScreen.WorkingArea;
-            move = Width < work.Width || Height < work.Height;
-        }
+        bool minBox = (style & WsMinimizeBox) != 0, maxBox = (style & WsMaximizeBox) != 0;
+        bool restore, move, size, dialog;
+        SystemStates(out restore, out move, out size, out dialog);
 
         restoreItem.Visible = !dialog; sizeItem.Visible = !dialog; minItem.Visible = !dialog; maxItem.Visible = !dialog;
-        restoreItem.Enabled = minimized || (maxBox && maximized);
+        restoreItem.Enabled = restore;
         moveItem.Enabled = move;
         sizeItem.Enabled = size;
         minItem.Enabled = minBox && !minimized;
         maxItem.Enabled = maxBox && !maximized;
         MenuItem chosen = minimized ? restoreItem : closeItem;
         foreach (MenuItem item in menu.MenuItems) { item.DefaultItem = item == chosen; }
+    }
+
+    /// The window's state as xxxSetSysMenu reads it: whether Restore, Move
+    /// and Size may be done, and whether the window has the dialog's menu.
+    void SystemStates(out bool restore, out bool move, out bool size, out bool dialog)
+    {
+        long style = FrameStyleBits(), exStyle = FrameExStyleBits();
+        bool minimized = (style & WsMinimize) != 0, maximized = (style & WsMaximize) != 0;
+        bool minBox = (style & WsMinimizeBox) != 0, maxBox = (style & WsMaximizeBox) != 0, thick = (style & WsThickFrame) != 0;
+        bool dialogFrame = (exStyle & WsExDlgModalFrame) != 0 || (style & WsCaption) == WsDlgFrame;
+        dialog = dialogFrame && !minBox && !maxBox && !thick;
+        restore = minimized || (maxBox && maximized);
+        move = !minimized;
+        size = thick && !minimized && !(maxBox && maximized);
+        if (maxBox && maximized)
+        {
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            move = Width < work.Width || Height < work.Height;
+        }
     }
 
     /// <summary>
@@ -4640,18 +4655,20 @@ public class TextBox : Control
         Invalidate();
     }
 
-    // ONE LEVEL OF UNDO, the edit control's: what the text and selection
-    // were before the last change, a run of typing counted as one change
-    // (_typedTo is where it has reached, -1 when the last change was not
-    // typing). Undo puts that back and keeps what it replaced, so a second
-    // Undo does the change again.
+    // ONE LEVEL OF UNDO, the edit control's: the text before the last
+    // change and where that change began (_undoAt), a run of typing counted
+    // as one change (_typedTo is where it has reached, -1 when the last
+    // change was not typing). Undo puts the text back and keeps what it
+    // replaced, so a second Undo does the change again.
     string? _undoText;
-    int _undoCaret, _undoAnchor, _typedTo = -1;
+    int _undoAt, _typedTo = -1;
 
-    void Remember(bool typing)
+    void Remember(bool typing) { Remember(typing, SelectionStart); }
+
+    void Remember(bool typing, int at)
     {
         if (typing && _typedTo >= 0 && _typedTo == _caret && SelectionLength == 0) { return; }
-        _undoText = Text; _undoCaret = _caret; _undoAnchor = _anchor;
+        _undoText = Text; _undoAt = at;
     }
 
     /// Whether there is a change to undo (.NET's CanUndo, EM_CANUNDO).
@@ -4660,21 +4677,25 @@ public class TextBox : Control
     /// <summary>
     /// The last change undone; done again by a second Undo (EM_UNDO). What
     /// it puts back is left selected, as EDIT_EM_Undo selects the text it
-    /// reinserts: the stretch where the two texts differ. Not in a
-    /// read-only box.
+    /// reinserts (undo_position .. + undo_insert_count): from where the
+    /// change began to where the two texts agree again to the end. Not in
+    /// a read-only box.
     /// </summary>
     public void Undo()
     {
         if (_undoText == null || ReadOnly) { return; }
         string text = Text, back = _undoText;
-        int caret = _caret, anchor = _anchor;
-        Own(back);
-        int same = 0, limit = text.Length < back.Length ? text.Length : back.Length;
-        while (same < limit && text[same] == back[same]) { same++; }
+        int at = _undoAt, shorter = text.Length < back.Length ? text.Length : back.Length;
+        if (at > shorter) { at = shorter; }
+        if (at < 0) { at = 0; }
         int tail = 0;
-        while (tail < limit - same && text[text.Length - 1 - tail] == back[back.Length - 1 - tail]) { tail++; }
-        _anchor = Clamp(same); _caret = Clamp(back.Length - tail);
-        _undoText = text; _undoCaret = caret; _undoAnchor = anchor;
+        while (tail < shorter - at && text[text.Length - 1 - tail] == back[back.Length - 1 - tail]) { tail++; }
+        Own(back);
+        // A TextChanged handler of the program's that set Text took the
+        // change over: nothing of it is left to undo.
+        if (Text != back) { ClearUndo(); _caret = Clamp(_caret); _anchor = Clamp(_anchor); Invalidate(); return; }
+        _anchor = Clamp(at); _caret = Clamp(back.Length - tail);
+        _undoText = text; _undoAt = at;
         _typedTo = -1;
         Invalidate();
     }
@@ -4809,7 +4830,7 @@ public class TextBox : Control
         int from = SelectionStart, count = SelectionLength;
         if (count == 0) return false;
         Own(Text.Substring(0, from) + Text.Substring(from + count));
-        _caret = _anchor = from;
+        _caret = _anchor = Clamp(from);
         return true;
     }
 
@@ -4831,7 +4852,7 @@ public class TextBox : Control
             // caret to the new length, and a decrement after that took it one
             // place too far, so the next letter landed inside the word.
             if (SelectionLength > 0) { ReplaceSelection("", false); }
-            else if (_caret > 0) { Remember(false); _typedTo = -1; int at = _caret - 1; Own(Text.Substring(0, at) + Text.Substring(_caret)); _caret = _anchor = at; }
+            else if (_caret > 0) { int at = _caret - 1; Remember(false, at); _typedTo = -1; Own(Text.Substring(0, at) + Text.Substring(_caret)); _caret = _anchor = Clamp(at); }
             e.Handled = true;
         }
         // The edit control's control characters (EditWndProc's WM_CHAR):
@@ -4862,14 +4883,23 @@ public class TextBox : Control
         else if (e.KeyCode == Keys.Delete)
         {
             // The edit control's (EDIT_WM_KeyDown VK_DELETE): Ctrl+Shift+Delete
-            // nothing; Shift+Delete cuts a selection, or with none deletes
-            // the character left of the caret; Delete removes the selection
-            // or the character right of it.
-            e.Handled = true;
+            // nothing; with a selection, Shift+Delete cuts it and Delete or
+            // Ctrl+Delete removes it; with none, Shift+Delete deletes the
+            // character left of the caret, Ctrl+Delete to the end of the
+            // line, Delete the character right of it.
             if (ReadOnly || (e.Shift && e.Control)) { return; }
-            if (SelectionLength > 0) { if (e.Shift) { Cut(); } else { ReplaceSelection("", false); } }
-            else if (e.Shift && _caret > 0) { Remember(false); _typedTo = -1; int at = _caret - 1; Own(Text.Substring(0, at) + Text.Substring(_caret)); _caret = _anchor = at; }
-            else if (!e.Shift && _caret < Text.Length) { Remember(false); _typedTo = -1; Own(Text.Substring(0, _caret) + Text.Substring(_caret + 1)); }
+            e.Handled = true;
+            int from = _caret, to = _caret;
+            if (SelectionLength > 0) { if (e.Shift) { Cut(); } else { ReplaceSelection("", false); } Invalidate(); return; }
+            if (e.Shift) { from = _caret - 1; }
+            else if (e.Control) { to = Text.Length; }
+            else { to = _caret + 1; }
+            if (from >= 0 && to <= Text.Length && to > from)
+            {
+                Remember(false, from); _typedTo = -1;
+                Own(Text.Substring(0, from) + Text.Substring(to));
+                _caret = _anchor = Clamp(from);
+            }
             Invalidate();
             return;
         }
