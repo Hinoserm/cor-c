@@ -16,6 +16,8 @@
 // a new run cab undo ab
 // set by the program False
 // typed beyond ASCII caf\u00e9
+// refused at the limit keeps the undo []
+// undo selects what it put back abc [c]
 //
 // .NET's MaxLength: 32767 until set, 0 for no limit, a negative value
 // refused and the old one kept; text the program sets is never cut to it.
@@ -90,5 +92,16 @@ static class Program
         Box w = new Box();
         w.Type("caf\u00e9");
         Console.WriteLine("typed beyond ASCII " + (w.Text == "caf\u00e9" ? "caf\\u00e9" : w.Text));
+        Box full = new Box();
+        full.MaxLength = 3;
+        full.Type("abc");
+        full.Select(3, 0);
+        full.Type("d");
+        full.Undo();
+        Console.WriteLine("refused at the limit keeps the undo [" + full.Text + "]");
+        Box back = new Box();
+        back.Type("abc\b");
+        back.Undo();
+        Console.WriteLine("undo selects what it put back " + back.Text + " [" + back.SelectedText + "]");
     }
 }
