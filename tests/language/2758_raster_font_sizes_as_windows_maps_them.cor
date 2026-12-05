@@ -16,6 +16,12 @@
 // width 8 -> 8x12
 // width 5 -> 5x12
 // width 0 -> 5x12
+// bold asked -> weight 700, made bold False
+// regular asked -> weight 400
+// italic asked -> italic True, slanted False
+// upright asked -> italic False
+// charset -> 0
+// em 12 -> 12, cell 13 -> 13
 //
 // A family of Windows raster faces (FNT resources: here three made in
 // memory, ems 8, 12 and 16, glyphs 'A' and 'B') sized as win32k's mapper
@@ -37,7 +43,9 @@ static class Program
     // 'B' (left half set), `h` rows, ascent h - 2, no leading.
     static byte[] Fnt(int h) { return Fnt(h, 8); }
 
-    static byte[] Fnt(int h, int w)
+    static byte[] Fnt(int h, int w) { return Fnt(h, w, 400, false, 0, 0); }
+
+    static byte[] Fnt(int h, int w, int weight, bool italic, int charset, int leading)
     {
         int table = 0x76, bits = table + 3 * 4, name = bits + 2 * h;
         byte[] d = new byte[name + 5];
@@ -47,7 +55,10 @@ static class Program
         Put16(d, 0x46, 96);
         Put16(d, 0x48, 96);
         Put16(d, 0x4A, h - 2);
-        Put16(d, 0x53, 400);
+        Put16(d, 0x4C, leading);
+        d[0x50] = (byte)(italic ? 1 : 0);
+        Put16(d, 0x53, weight);
+        d[0x55] = (byte)charset;
         Put16(d, 0x56, w);
         Put16(d, 0x58, h);
         d[0x5A] = 0x30;
@@ -97,5 +108,31 @@ static class Program
             BitmapFontSize c = BitmapFontSize.Matching(cells, 12, w, false, false);
             Console.WriteLine("width " + w + " -> " + c.Bitmap.PixWidth + "x" + c.Bitmap.PixHeight);
         }
+        // WEIGHT, SLANT AND CHARSET, scored a face at a time as the mapper
+        // scores them: a bold face beats a plain one made bold, an italic
+        // face a slanted upright one, an ANSI face an OEM one.
+        List<BitmapFontFace> weights = new List<BitmapFontFace>();
+        weights.Add(BitmapFontFace.FromFnt(Fnt(12, 8, 400, false, 0, 0))!);
+        weights.Add(BitmapFontFace.FromFnt(Fnt(12, 8, 700, false, 0, 0))!);
+        BitmapFontSize heavy = BitmapFontSize.Matching(weights, 12, 0, true, false);
+        Console.WriteLine("bold asked -> weight " + heavy.Bitmap.Weight + ", made bold " + heavy.Bold);
+        Console.WriteLine("regular asked -> weight " + BitmapFontSize.Matching(weights, 12, 0, false, false).Bitmap.Weight);
+        List<BitmapFontFace> slants = new List<BitmapFontFace>();
+        slants.Add(BitmapFontFace.FromFnt(Fnt(12, 8, 400, false, 0, 0))!);
+        slants.Add(BitmapFontFace.FromFnt(Fnt(12, 8, 400, true, 0, 0))!);
+        BitmapFontSize slanted = BitmapFontSize.Matching(slants, 12, 0, false, true);
+        Console.WriteLine("italic asked -> italic " + slanted.Bitmap.Italic + ", slanted " + slanted.Italic);
+        Console.WriteLine("upright asked -> italic " + BitmapFontSize.Matching(slants, 12, 0, false, false).Bitmap.Italic);
+        List<BitmapFontFace> sets = new List<BitmapFontFace>();
+        sets.Add(BitmapFontFace.FromFnt(Fnt(12, 8, 400, false, 255, 0))!);
+        sets.Add(BitmapFontFace.FromFnt(Fnt(12, 8, 400, false, 0, 0))!);
+        Console.WriteLine("charset -> " + BitmapFontSize.Matching(sets, 12, 0, false, false).Bitmap.CharSet);
+        // THE EM OR THE CELL: a face 13 rows with 2 of internal leading has an
+        // em of 11; asked by em 12 the 12-row face wins, by cell 13 it does.
+        List<BitmapFontFace> leads = new List<BitmapFontFace>();
+        leads.Add(BitmapFontFace.FromFnt(Fnt(12, 8, 400, false, 0, 0))!);
+        leads.Add(BitmapFontFace.FromFnt(Fnt(13, 8, 400, false, 0, 2))!);
+        Console.WriteLine("em 12 -> " + BitmapFontSize.Matching(leads, 12, 0, false, false).Bitmap.PixHeight
+            + ", cell 13 -> " + BitmapFontSize.MatchingCell(leads, 13, 8, false, false).Bitmap.PixHeight);
     }
 }

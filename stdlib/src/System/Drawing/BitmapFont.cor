@@ -47,16 +47,20 @@ public sealed class BitmapFontFace : FontFace
 
     public int GlyphCount { get { return Widths.Length; } }
 
-    /// dfMaxWidth, or the widest glyph where one is wider.
+    /// dfMaxWidth, or the widest glyph where one is wider; found once.
     public int CxMax
     {
         get
         {
+            if (_cxMax >= 0) return _cxMax;
             int widest = MaxWidth;
             foreach (int w in Widths) if (w > widest) widest = w;
+            _cxMax = widest;
             return widest;
         }
     }
+
+    int _cxMax = -1;
 
     /// The em: the cell less its internal leading.
     public int Em { get { return InternalLeading > 0 ? PixHeight - InternalLeading : PixHeight; } }
@@ -207,6 +211,73 @@ public sealed class BitmapFontFace : FontFace
         return found;
     }
 
+    /// The families a .FON file holds, each once, in the order its RT_FONT
+    /// resources name them -- read from their headers, no face copied out.
+    public static List<string> FamiliesInFon(byte[] image)
+    {
+        List<string> names = new List<string>();
+        if (image.Length < 0x40 || image[0] != 'M' || image[1] != 'Z') return names;
+        int ne = (int)U32(image, 0x3C);
+        if (ne <= 0 || ne + 0x40 > image.Length || image[ne] != 'N' || image[ne + 1] != 'E') return names;
+        int table = ne + U16(image, ne + 0x24);
+        if (table + 2 > image.Length) return names;
+        int shift = U16(image, table);
+        if (shift > 16) return names;
+        int at = table + 2;
+        while (at + 8 <= image.Length)
+        {
+            int type = U16(image, at);
+            if (type == 0) break;
+            int count = U16(image, at + 2);
+            at += 8;
+            for (int i = 0; i < count && at + 12 <= image.Length; i++)
+            {
+                if (type == 0x8008)
+                {
+                    long offset = (long)U16(image, at) << shift;
+                    long length = (long)U16(image, at + 2) << shift;
+                    if (offset > 0 && length >= 0x76 && offset + length <= image.Length)
+                    {
+                        string? name = NameAt(image, (int)offset, (int)length);
+                        if (name != null)
+                        {
+                            bool seen = false;
+                            foreach (string had in names) if (SameName(had, name)) { seen = true; break; }
+                            if (!seen) names.Add(name);
+                        }
+                    }
+                }
+                at += 12;
+            }
+        }
+        return names;
+    }
+
+    /// The face name (dfFace) of the FNT resource at `at`, or null.
+    static string? NameAt(byte[] image, int at, int length)
+    {
+        long face = U32(image, at + 0x69);
+        if (face <= 0 || face >= length) return null;
+        int start = at + (int)face, n = 0;
+        while (start + n < at + length && image[start + n] != 0) n++;
+        char[] name = new char[n];
+        for (int i = 0; i < n; i++) name[i] = (char)CodePage1252.Character(image[start + i]);
+        return new string(name);
+    }
+
+    static bool SameName(string a, string b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            int x = a[i], y = b[i];
+            if (x >= 'A' && x <= 'Z') x += 32;
+            if (y >= 'A' && y <= 'Z') y += 32;
+            if (x != y) return false;
+        }
+        return true;
+    }
+
     /// Whether the FNT resource at `at` names its face `family` (dfFace),
     /// case aside, without reading the rest of it.
     static bool NamedAt(byte[] image, int at, int length, string family)
@@ -297,6 +368,18 @@ public sealed class BitmapFontSize : SizedFace
     /// </summary>
     public static BitmapFontSize Matching(List<BitmapFontFace> faces, int pixels, int width, bool bold, bool italic)
     {
+        return Matching(faces, pixels, width, false, bold, italic);
+    }
+
+    /// The same for a cell `pixels` high and `width` wide: the mapper's
+    /// height for a positive lfHeight is the face's cell, not its em.
+    public static BitmapFontSize MatchingCell(List<BitmapFontFace> faces, int pixels, int width, bool bold, bool italic)
+    {
+        return Matching(faces, pixels, width, true, bold, italic);
+    }
+
+    static BitmapFontSize Matching(List<BitmapFontFace> faces, int pixels, int width, bool cell, bool bold, bool italic)
+    {
         if (pixels < 1) pixels = 1;
         if (width < 0) width = -width;
         BitmapFontFace? best = null, nearest = null;
@@ -305,7 +388,7 @@ public sealed class BitmapFontSize : SizedFace
         bool bestBold = false, bestItalic = false, nearestBold = false, nearestItalic = false;
         foreach (BitmapFontFace face in faces)
         {
-            int h = face.Em;
+            int h = cell ? face.PixHeight : face.Em;
             if (h < 1) continue;
             int ys = 1, xs = 1;
             long penalty = 0;
@@ -379,7 +462,12 @@ public sealed class BitmapFontSize : SizedFace
         }
         if (best == null)
         {
-            if (nearest == null) return For(faces[0], 1, 1, false, false);
+            if (nearest == null)
+            {
+                BitmapFontFace first = faces[0];
+                int firstWeight = first.Weight <= 0 || first.Weight > 1000 ? 400 : first.Weight;
+                return For(first, 1, 1, bold && 700 - firstWeight > 150 && firstWeight <= 400, italic && !first.Italic);
+            }
             best = nearest; bestXs = nearestXs; bestYs = nearestYs; bestBold = nearestBold; bestItalic = nearestItalic;
         }
         return For(best, bestXs, bestYs, bestBold, bestItalic);

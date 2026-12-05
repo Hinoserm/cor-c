@@ -412,12 +412,13 @@ public class Font : IDisposable
     }
 
     /// <summary>
-    /// A font asked by its cell, width as well as height, as a LOGFONT's
-    /// lfWidth and lfHeight ask GDI: what a console's font size is (Windows'
-    /// winsrv asks Terminal 8 by 12 so). A raster family's size is then the
-    /// one Windows' mapper scores best for both (BitmapFontSize.Matching);
-    /// a scalable face, which has no single cell width, takes the height
-    /// alone. Not .NET's: GDI+ has no width.
+    /// A font asked by its cell, width as well as height, as a LOGFONT with
+    /// a positive lfHeight and an lfWidth asks GDI: what a console's font
+    /// size is. The size is then the CELL's height, not the em: a raster
+    /// family's size is the one Windows' mapper scores best for that cell
+    /// height and width (BitmapFontSize.Matching), and a scalable face,
+    /// which has no single cell width, takes the size as its em alone. Not
+    /// .NET's: GDI+ has no width.
     /// </summary>
     public Font(FontFamily family, float size, int width) : this(family, size, width, FontStyle.Regular) { }
 
@@ -448,7 +449,9 @@ public class Font : IDisposable
                 if (sizes != null && sizes.Count > 0)
                 {
                     int px = (int)(Size + 0.5f);
-                    _scaled = BitmapFontSize.Matching(sizes, px, CellWidth, wantBold, (Style & FontStyle.Italic) != 0);
+                    _scaled = CellWidth != 0
+                        ? BitmapFontSize.MatchingCell(sizes, px, CellWidth, wantBold, (Style & FontStyle.Italic) != 0)
+                        : BitmapFontSize.Matching(sizes, px, 0, wantBold, (Style & FontStyle.Italic) != 0);
                     _realBold = true;
                     _realItalic = true;
                 }
@@ -1287,7 +1290,7 @@ public class Graphics : IDisposable
         // THE SYSTEM FACE IN ITS OWN 8-BY-16 CELL: each opaque glyph is the
         // whole cell, one operation of the seat's (DrawStringOpaque's way),
         // and no fill is needed under it.
-        bool wholeCells = scaled == null && cellAdvance == 8 && height == 16;
+        bool wholeCells = plain && scaled == null && cellAdvance == 8 && height == 16;
         if (row > 0 && !wholeCells)
         {
             if (plain) _target.Fill(x + tx + _originX, y + ty + _originY, row, height, background);

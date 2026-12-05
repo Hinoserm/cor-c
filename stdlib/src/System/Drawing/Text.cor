@@ -310,14 +310,11 @@ public static class Installed
         catch (UnauthorizedAccessException) { return new List<BitmapFontFace>(); }
         if (names == null)
         {
-            List<string> found = new List<string>();
-            foreach (BitmapFontFace face in BitmapFontFace.FromFon(image))
-            {
-                bool seen = false;
-                foreach (string name in found) if (Same(name, face.Face)) { seen = true; break; }
-                if (!seen) found.Add(face.Face);
-            }
-            lock (_fonFamilies) { _fonFamilies[path] = found.ToArray(); }
+            string[] found = BitmapFontFace.FamiliesInFon(image).ToArray();
+            lock (_fonFamilies) { _fonFamilies[path] = found; }
+            bool holds = false;
+            foreach (string name in found) if (Same(name, family)) { holds = true; break; }
+            if (!holds) return new List<BitmapFontFace>();
         }
         return BitmapFontFace.FromFon(image, family);
     }
@@ -341,10 +338,11 @@ public static class Installed
             string extension = Path.GetExtension(file);
             if (Same(extension, ".fon")) fon.Add(file);
         }
+        // In one order everywhere: the first of equal faces is the mapper's
+        // pick, and a folder's listing order is the file system's.
+        fon.Sort(string.CompareOrdinal);
         return fon;
     }
-
-
 
     static bool Same(string a, string b)
     {
@@ -386,7 +384,7 @@ public static class Installed
         files.Add(raster.Path);
         string own = Path.GetFileName(raster.Path);
         foreach (string other in FonFilesBeside(raster.Path))
-            if (Path.GetFileName(other) != own) files.Add(other);
+            if (!Same(Path.GetFileName(other), own)) files.Add(other);
         foreach (string file in files)
         {
             foreach (BitmapFontFace face in ReadBitmaps(file, raster.Family))

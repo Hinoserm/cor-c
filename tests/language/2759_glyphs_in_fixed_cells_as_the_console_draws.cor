@@ -5,6 +5,7 @@
 // glyphs 65@0 10@10 9@20 66@30
 // moved 1003,2004
 // whole cells: fills 0, glyphs 65@0 10@8
+// scaled cells filled True
 //
 // Windows' console draws a row with ExtTextOutW, ETO_OPAQUE and a dx
 // array: no character is a line break, a tab or a control, each cell is
@@ -29,6 +30,15 @@ class Recorder : IDrawingTarget
     public void Clip(int x, int y, int w, int h) { }
 }
 
+// A target with a path engine: what a transformed fill goes to.
+class PathRecorder : Recorder, IPathTarget
+{
+    public int Shapes;
+    object? _owner;
+    public object? StateOwner { get { return _owner; } set { _owner = value; } }
+    public void Geometry(int[] words, int count, int kind) { Shapes++; }
+}
+
 static class Program
 {
     static void Main()
@@ -50,5 +60,12 @@ static class Program
         Graphics w = new Graphics(whole, 0, 0, new Rectangle(0, 0, 100, 50));
         w.DrawGlyphsOpaque("A\n", system, Color.White, Color.Black, 0, 0, 8);
         Console.WriteLine("whole cells: fills " + whole.Fills.Count + ", glyphs " + string.Join(" ", whole.Glyphs));
+        // Under a scale the glyph is no longer the whole cell: the row is
+        // filled through the transform first, a shape for the path engine.
+        PathRecorder big = new PathRecorder();
+        Graphics b = new Graphics(big, 0, 0, new Rectangle(0, 0, 100, 100));
+        b.ScaleTransform(2, 2);
+        b.DrawGlyphsOpaque("A", system, Color.White, Color.Black, 0, 0, 8);
+        Console.WriteLine("scaled cells filled " + (big.Shapes > 0));
     }
 }
