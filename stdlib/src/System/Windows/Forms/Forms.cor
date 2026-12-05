@@ -5030,17 +5030,26 @@ public class TextBox : Control
         if (_first > shown.Length) _first = shown.Length;
         if (Font.TextWidth(shown) <= inside) { _first = 0; return; }
         int third = inside / 3;
-        int x = Font.TextWidth(shown, _first, caret - _first < 0 ? 0 : caret - _first);
-        if (caret < _first) x = -Font.TextWidth(shown, caret, _first - caret);
-        if (x > inside)
+        if (caret < _first)
         {
-            while (_first < caret && Font.TextWidth(shown, _first, caret - _first) > inside - third
-                   && Font.TextWidth(shown, _first, shown.Length - _first) > inside) _first++;
+            // LEFT OF THE BOX: back from the caret until a third of the width
+            // lies before it -- one walk of the characters passed, each
+            // measured once.
+            int first = caret, before = 0;
+            while (first > 0 && before < third) { first--; before += Font.TextWidth(shown, first, 1); }
+            _first = first;
+            return;
         }
-        else if (x < 0)
-        {
-            while (_first > 0 && (caret < _first || Font.TextWidth(shown, caret, _first - caret) < third)) _first--;
-        }
+        if (Font.TextWidth(shown, _first, caret - _first) <= inside) return;
+        // RIGHT OF THE BOX: the first character the caret's goal allows --
+        // back from the caret while the span stays within inside - third --
+        // and no later than the one that still keeps the text's end at the
+        // right edge (back from the end while it fits): the earlier of the two.
+        int goal = caret, span = 0;
+        while (goal > 0) { int wide = Font.TextWidth(shown, goal - 1, 1); if (span + wide > inside - third) break; span += wide; goal--; }
+        int fit = shown.Length, tail = 0;
+        while (fit > 0) { int wide = Font.TextWidth(shown, fit - 1, 1); if (tail + wide > inside) break; tail += wide; fit--; }
+        _first = goal < fit ? goal : fit;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -5048,7 +5057,6 @@ public class TextBox : Control
         Graphics g = e.Graphics;
         int w = Width, h = Height;
         g.FillRectangle(new SolidBrush(BackColor), 0, 0, w, h);
-        ControlPaint.DrawBorder3D(g, 0, 0, w, h, Border3DStyle.Sunken);
         string all = Shown();
         int left = 4, top = (h - Font.Height) / 2, inside = w - 2 * left;
         KeepCaretShown(all, inside);
@@ -5069,7 +5077,7 @@ public class TextBox : Control
         {
             g.DrawString(shown, Font, new SolidBrush(ForeColor), BackColor, left, top);
         }
-        // The border again over what ran past the right edge.
+        // The right margin cleared of what ran past it, then the border.
         g.FillRectangle(new SolidBrush(BackColor), w - left, 2, left - 2, h - 4);
         ControlPaint.DrawBorder3D(g, 0, 0, w, h, Border3DStyle.Sunken);
         // THE SYSTEM CARET, the seat's (Seat.CreateCaret): it draws it, blinks
@@ -5212,7 +5220,9 @@ public class TextBox : Control
         // they set is a WM_SETTEXT, not the box's edit.
         bool own = _owning;
         _owning = false;
-        if (!own) { ClearUndo(); }
+        // A Text the program set shows from its start, as WM_SETTEXT resets
+        // the edit control's scroll.
+        if (!own) { ClearUndo(); _first = 0; }
         _caret = Clamp(_caret); _anchor = Clamp(_anchor);
         base.OnTextChanged(e);
     }
@@ -5221,15 +5231,18 @@ public class TextBox : Control
     {
         // The boundary nearest the click: walk the text, from the first
         // character shown (_first), until the next letter's middle is past
-        // the pointer; left of the box, the characters scrolled out count
-        // back from it.
+        // the pointer. Outside the box -- a drag past its edge -- one
+        // character beyond the last shown on that side, so the text scrolls
+        // a character at a time as the edit control's does, not to the end.
         string shown = Shown();
         int at = _first > shown.Length ? shown.Length : _first, edge = 4;
-        while (x < edge && at > 0) { at--; edge -= Font.TextWidth(shown, at, 1); }
+        if (x < 0) return Clamp(at - 1);
+        int right = Width - 4;
 
         while (at < shown.Length)
         {
             int wide = Font.TextWidth(shown, at, 1);
+            if (x > right && edge + wide > right) return Clamp(at + 1);
             if (x < edge + (wide + 1) / 2) { break; }
             edge += wide;
             at++;
