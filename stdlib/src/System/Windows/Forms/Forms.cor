@@ -1796,7 +1796,8 @@ public class Form : ScrollableControl
     /// SetBounds) or by the user's size loop (the seat's FrameMinimum, never
     /// below SM_CXMINTRACK's MinimumWidth/MinimumHeight). As .NET's: a
     /// MaximumSize that is set becomes the union of the two, side by side the
-    /// larger (LayoutUtils.UnionSizes, a 0 side counted as 0), and a form
+    /// larger (LayoutUtils.UnionSizes, a 0 side counted as 0 -- so a side
+    /// the maximum left free becomes bounded by this minimum's), and a form
     /// smaller now grows to it.
     /// </summary>
     public Size MinimumSize
@@ -1807,13 +1808,16 @@ public class Form : ScrollableControl
             if (value.Width < 0 || value.Height < 0) throw new ArgumentOutOfRangeException("MinimumSize");
             if (value == _minimumSize) return;
             _minimumSize = value;
+            bool maximumMoved = false;
             if (!_maximumSize.IsEmpty)
             {
                 Size union = new Size(Math.Max(_maximumSize.Width, value.Width), Math.Max(_maximumSize.Height, value.Height));
-                if (union != _maximumSize) { _maximumSize = union; if (MaximumSizeChanged != null) MaximumSizeChanged(this, EventArgs.Empty); }
+                if (union != _maximumSize) { _maximumSize = union; maximumMoved = true; }
             }
             SendSizeLimits();
             if (Width < value.Width || Height < value.Height) SetBounds(Left, Top, Width, Height);
+            // Both events once the seat and the form have the new limits.
+            if (maximumMoved && MaximumSizeChanged != null) MaximumSizeChanged(this, EventArgs.Empty);
             if (MinimumSizeChanged != null) MinimumSizeChanged(this, EventArgs.Empty);
         }
     }
@@ -1834,13 +1838,15 @@ public class Form : ScrollableControl
             if (value.Width < 0 || value.Height < 0) throw new ArgumentOutOfRangeException("MaximumSize");
             if (value == _maximumSize) return;
             _maximumSize = value;
+            bool minimumMoved = false;
             if (!value.IsEmpty)
             {
                 Size meet = new Size(Math.Min(_minimumSize.Width, value.Width), Math.Min(_minimumSize.Height, value.Height));
-                if (meet != _minimumSize) { _minimumSize = meet; if (MinimumSizeChanged != null) MinimumSizeChanged(this, EventArgs.Empty); }
+                if (meet != _minimumSize) { _minimumSize = meet; minimumMoved = true; }
             }
             SendSizeLimits();
             if ((value.Width > 0 && Width > value.Width) || (value.Height > 0 && Height > value.Height)) SetBounds(Left, Top, Width, Height);
+            if (minimumMoved && MinimumSizeChanged != null) MinimumSizeChanged(this, EventArgs.Empty);
             if (MaximumSizeChanged != null) MaximumSizeChanged(this, EventArgs.Empty);
         }
     }
@@ -2206,7 +2212,7 @@ public class Form : ScrollableControl
         seat.SetDoubleClicks(_handle, true);
         // The frame, before the window is ever on the screen: the seat
         // draws it on the window's first surface.
-        _sentStyle = -1; _sentExStyle = -1; _iconSent = false;
+        _sentStyle = -1; _sentExStyle = -1; _iconSent = false; _limitsSent = false;
         SendFrame();
         SendMenu();
         if (DesktopSurface) seat.DesktopWindow(_handle);
