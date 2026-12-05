@@ -180,6 +180,7 @@ internal static class Program
         DeferredFpuFacts();
         PicExceptionEntry();
         PicRelativeSwitch();
+        SelfRelativeTablePending();
         string outDir = Path.Combine(Path.GetTempPath(), "corsac-x86tests");
         Directory.CreateDirectory(outDir);
 
@@ -504,6 +505,38 @@ internal static class Program
     /// entered at its first byte, and the linker refuses one whose entry is
     /// anywhere else.
     /// </summary>
+    /// <summary>
+    /// A SELF-RELATIVE TABLE'S WORDS (DataItem.SelfRelative, a type context's
+    /// argument table) pend with distance 0, each its own anchor; a table
+    /// anchored at its start pends with its word's offset.
+    /// </summary>
+    private static void SelfRelativeTablePending()
+    {
+        Module m = new("selfrel");
+        (Function f, Builder b) = New(m, "f", IrType.I32);
+        b.Ret(I(0));
+        _ = f;
+        DataItem self = new("ta_T$0", new byte[12]) { ReadOnly = true, Metadata = true, Align = 4, SelfRelative = true };
+        self.Relocs.Add(new DataReloc(4, "f", 0, DataField.Identity));
+        self.Relocs.Add(new DataReloc(8, "f", 0, DataField.Identity));
+        DataItem start = new("tc_T", new byte[12]) { ReadOnly = true, Metadata = true, Align = 4 };
+        start.Relocs.Add(new DataReloc(8, "f", 0, DataField.Same));
+        m.Data.Add(self);
+        m.Data.Add(start);
+        List<string> errors = new();
+        ObjectFile obj = new X86Backend().Generate(m, errors);
+        Check(errors.Count == 0, "the self-relative fixture generates without error: " + string.Join("; ", errors));
+        int Word(string name, int offset)
+        {
+            Symbol sym = obj.Symbols.Single(x => x.Name == name);
+            return BitConverter.ToInt32(sym.Section!.Bytes.Skip((int)sym.Offset + offset).Take(4).ToArray());
+        }
+        Check(Word("ta_T$0", 4) == (int)Corsac.Lang.Ir.DescriptorLayout.FieldKind.Identity
+            && Word("ta_T$0", 8) == (int)Corsac.Lang.Ir.DescriptorLayout.FieldKind.Identity,
+            "a self-relative table's words pend at distance 0");
+        Check(Word("tc_T", 8) == (8 | (int)Corsac.Lang.Ir.DescriptorLayout.FieldKind.Same), "a start-anchored table's word pends at its offset");
+    }
+
     private static void Flat()
     {
         Module m = new("flat");

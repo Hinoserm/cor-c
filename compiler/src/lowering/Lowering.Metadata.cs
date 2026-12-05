@@ -10,7 +10,9 @@ using Block = Corsac.Lang.Ir.Block;
 /// Every word of a descriptor and of the tables it names is 32 bits on both
 /// targets; every pointer among them is a relative reference from its
 /// record's anchor (a descriptor's: its start plus its head, where its vtable
-/// starts and what an object's word 0 holds; any other table's: its start),
+/// starts and what an object's word 0 holds; any other table's: its start,
+/// except a type context's argument table, each of whose entries is its own
+/// anchor -- ArgumentTable, ReadEntry),
 /// written as a DataReloc of a field kind (DataField) and read by LoadRef.
 /// One place for the offsets, so no builder or reader computes
 /// `k * w - DescriptorBytes` again. Design: ~/projects/corc-relative-references-design.md.
@@ -65,7 +67,8 @@ public sealed partial class Lowering
 
     /// <summary>
     /// The reference at `offset` from the anchor `anchor` holds (a type's
-    /// anchor: an object's word 0, or a table's start), decoded.
+    /// anchor: an object's word 0, or a table's start -- never an argument
+    /// table's entry, ReadEntry's), decoded.
     /// </summary>
     private VReg ReadRef(Builder e, Operand anchor, long offset, DataField field, bool nullable)
         => e.LoadRef(anchor, offset, 0, KindOf(field), nullable, field == DataField.Identity && MayBeIndirect);

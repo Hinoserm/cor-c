@@ -114,7 +114,6 @@ public sealed partial class Lowering
     /// <summary>Entry `slot` of `self`'s type context at `owner`'s depth; 0 where the table is shorter (another unit's).</summary>
     private VReg ContextEntryOrZero(VReg self, TypeSymbol owner, int slot)
     {
-        int w = _t.WordSize;
         VReg vt = _e.Load(IrTypes.Word, self, 0);
         VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
         VReg table = ReadRef(_e, context, (long)ContextDepth(owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);

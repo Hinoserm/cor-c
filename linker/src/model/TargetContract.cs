@@ -36,10 +36,12 @@ public sealed class TargetContract
     /// <summary>
     /// THE CONTRACT'S VERSION. 1: the metadata is relative (DescriptorLayout:
     /// 32-bit references from each record's anchor, the 80-byte descriptor
-    /// head); an object of version 0 holds absolute metadata and is rebuilt,
-    /// never translated.
+    /// head). 2: a type context's argument tables are self-relative, each
+    /// entry measured from its own word (DataItem.SelfRelative). An object of
+    /// an older version is rebuilt, never translated: one of version 1 would
+    /// link, and its shared method copies read wrong descriptors.
     /// </summary>
-    public const uint Version = 1;
+    public const uint Version = 2;
     /// <summary>
     /// i386's convention as these objects have it: 4, a function's first
     /// three machine words in EAX, EDX and ECX however it is called and
@@ -135,7 +137,9 @@ public sealed class TargetContract
     {
         uint version = BinaryPrimitives.ReadUInt32LittleEndian(contract.AsSpan(4));
         if (version == Version) return null;
-        return version == 0 ? "made before the relative metadata (contract version 0): compile it again" : "unsupported native ABI contract";
+        return version == 0 ? "made before the relative metadata (contract version 0): compile it again"
+            : version < Version ? $"made by an older metadata layout (contract version {version}, this link's {Version}): compile it again"
+            : "unsupported native ABI contract";
     }
 
     /// <summary>Whether an object's units say their vtable slots are absolute; false for none that says.</summary>

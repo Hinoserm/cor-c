@@ -109,6 +109,12 @@ public static class IrCodecTests
         Check(argumentsBack.SelfRelative && !decoded.SelfRelative && argumentsBack.AnchorOf(8) == 8 && decoded.AnchorOf(8) == 0,
             "A self-relative table's mark lost in the archive, or set where it was not");
         Reject(() => IrDataCodec.Write(new DataItem("t_A", new byte[84]) { Metadata = true, Descriptor = true, SelfRelative = true }));
+        // ...and read: the flags as one table that is self-relative and one that is not have them, the descriptor's set by hand.
+        byte[] selfBytes = IrDataCodec.Write(arguments), plainBytes = IrDataCodec.Write(new DataItem("ta_T$0", new byte[12]) { ReadOnly = true, Metadata = true, Align = 4 });
+        int flagAt = Enumerable.Range(0, selfBytes.Length).First(k => selfBytes[k] != plainBytes[k]);
+        byte[] selfDescriptor = (byte[])selfBytes.Clone(); selfDescriptor[flagAt - 1] = 1;
+        Check(selfBytes.Length == plainBytes.Length && plainBytes[flagAt - 1] == 0, "a self-relative flag follows the descriptor's");
+        Reject(() => IrDataCodec.Read(selfDescriptor));
         // A string object's mark (HasHeader: placed with the image's objects) survives the archive, and its absence does.
         DataItem literal = new("str_0", new byte[24]) { ReadOnly = true, HasHeader = true };
         Check(IrDataCodec.Read(IrDataCodec.Write(literal)).HasHeader && !decoded.HasHeader, "A string object's HasHeader lost in the archive, or set where it was not");

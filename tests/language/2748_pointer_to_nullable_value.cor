@@ -1,0 +1,43 @@
+// test: a pointer to a nullable value points at the Nullable, written or substituted
+// expect-exit: 0
+// expect-output:
+// 1 True 3 True
+// True 7 False
+// 1 null 3
+// 9 null
+//
+// `int?*` is a pointer to an int? (an unmanaged struct, as C# 8 reads it),
+// never a nullable pointer: no pointer is a value Nullable<T> holds. So is
+// `T*` over T = int?, which the copy over int? writes as one '?' and one
+// star. Read as a nullable pointer, it was a Nullable cell of an address:
+// Span<int?>'s indexer handed back a reference to a cell where the element
+// lay in line, and every read of one faulted.
+
+using System;
+
+static unsafe class P
+{
+    static ref T At<T>(nuint address) { T* element = (T*)address; return ref *element; }
+    static T Get<T>(nuint address) { T* element = (T*)address; return *element; }
+
+    static string Say(int? v) => v.HasValue ? v.Value.ToString() : "null";
+
+    static int Main()
+    {
+        int?[] a = new int?[] { 1, null, 3 };
+        fixed (int?* first = a)
+        {
+            int?* p = first;
+            Console.WriteLine(Say(*p) + " " + (p[1] == null) + " " + Say(p[2]) + " " + p->HasValue);
+            p[1] = 7;
+            Console.WriteLine((p[0] != null) + " " + Say(a[1]) + " " + !(p + 1)->HasValue);
+            p[1] = null;
+        }
+        Span<int?> s = new Span<int?>(a);
+        Console.WriteLine(Say(s[0]) + " " + Say(s[1]) + " " + Say(s[2]));
+        nuint data = Sys.ArrayData(a);
+        At<int?>(data) = 9;
+        Console.WriteLine(Say(Get<int?>(data)) + " " + Say(Get<int?>(data + (nuint)sizeof(int?))));
+        return 0;
+    }
+}

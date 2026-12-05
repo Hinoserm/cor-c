@@ -191,8 +191,8 @@ A SLOT is a relative reference to its function, 4 bytes, decoded by an add
 function's address, a machine word, as before. A whole world of images is
 one or the other (the `.corsac.abi` contract's flag), never mixed.
 
-Other metadata tables measure their references from their start, except a
-class's TYPE-ARGUMENT TABLE (word 10's type context names one per depth):
+The tables a descriptor names measure their references from their own
+start, except a class's TYPE-ARGUMENT TABLE (word 10's type context names one per depth):
 each of its entries is the distance from its own word, because a shared
 method copy is handed a run from the middle of it as its dictionary and
 reads that run knowing nothing of where the table begins.

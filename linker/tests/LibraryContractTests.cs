@@ -104,6 +104,17 @@ public static class LibraryContractTests
         string work = Directory.CreateTempSubdirectory("library-contract-").FullName;
         try
         {
+            // AN OLDER LAYOUT IS REFUSED BY ITS VERSION: version 1's argument
+            // tables were measured from their start (TargetContract.Version).
+            foreach ((uint version, string named) in new[] { (0u, "contract version 0"), (1u, "contract version 1"), (TargetContract.Version + 1, "unsupported") })
+            {
+                byte[] contract = new byte[TargetContract.Size];
+                BinaryPrimitives.WriteUInt32LittleEndian(contract.AsSpan(4), version);
+                Check(TargetContract.VersionFault(contract) is string fault && fault.Contains(named, StringComparison.Ordinal), "contract version " + version + " refused, naming it");
+            }
+            byte[] current = new byte[TargetContract.Size];
+            BinaryPrimitives.WriteUInt32LittleEndian(current.AsSpan(4), TargetContract.Version);
+            Check(TargetContract.VersionFault(current) is null, "this layout's version taken");
             // A RUNTIME DLL EXPORTS ITS CONTRACT, and reads it back.
             string relative = Path.Combine(work, "relative.dll"), absolute = Path.Combine(work, "absolute.dll");
             File.WriteAllBytes(relative, Linker.LinkPe(new[] { ("lib", Unit(false)) }, new Linker.PeOptions { Dll = true, ExportAll = true, Name = "relative.dll" }));

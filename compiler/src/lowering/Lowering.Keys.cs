@@ -94,11 +94,15 @@ public sealed partial class Lowering
     /// any the system library declares -- IComparable, IEquatable,
     /// IFormattable, IConvertible and the rest are .NET's numbers' own, and a
     /// box's descriptor lists none of them -- and any of their names wherever
-    /// declared.
+    /// declared. Decided by where the interface is written, never by what
+    /// this compile was given as a library: a routine's name says the answer
+    /// (KeyCompareStub), and a unit compiled with --lib, whose own interfaces
+    /// were "library" there and the program's in the unit that uses them,
+    /// certified one copy of a comparer calling another routine (test 1020).
     /// </summary>
     private static bool PrimitiveMayImplement(TypeSymbol s)
     {
-        if (SystemType(s) || IsLibrary(s) || s.Decl is not TypeDecl d
+        if (SystemType(s) || SystemCode(s) || s.Decl is not TypeDecl d
             || d.Namespace == "System" || d.Namespace.StartsWith("System.", StringComparison.Ordinal))
         {
             return true;

@@ -7225,6 +7225,19 @@ public sealed partial class Binder
             baseType = baseType.WithCanonParam(r.CanonIndex);
         }
 
+        // A '?' ON A POINTER'S TYPE IS ITS POINTEE'S. No pointer is a value
+        // Nullable<T> holds (C#'s CS0306), so `int?*` -- and `T*` over
+        // T = int?, which the substitution writes as one '?' and one star
+        // (Monomorphiser) -- points at an int?, an unmanaged struct, as C# 8
+        // reads it. Read as a nullable pointer it was a Nullable cell of an
+        // address: Span<int?>'s indexer handed back a reference to the cell
+        // its element was taken for, and every read of one faulted (1440).
+        bool pointeeNullable = r.PointerDepth > 0 && (r.ArrayRank > 0 ? r.ElementNullable : r.Nullable);
+        if (pointeeNullable && !baseType.Equals(Type.Void))
+        {
+            baseType = baseType.AsNullable();
+        }
+
         // POINTERS FIRST, then the array: `byte*[]` is an array OF pointers,
         // which is C#'s reading and the only one that makes sense -- an array
         // is a thing on the heap and a pointer is a number.
@@ -7238,7 +7251,7 @@ public sealed partial class Binder
             // THE ELEMENT'S '?' GOES ON THE ELEMENT, before the array is built
             // around it. `string?[]` is an array -- itself never null here --
             // whose entries may be; the array's own '?' is applied below.
-            if (r.ElementNullable)
+            if (r.ElementNullable && r.PointerDepth == 0)
             {
                 baseType = baseType.AsNullable();
             }
@@ -7258,7 +7271,7 @@ public sealed partial class Binder
             }
         }
 
-        if (!r.Nullable)
+        if (!r.Nullable || r.PointerDepth > 0 && r.ArrayRank == 0)
         {
             return baseType;
         }

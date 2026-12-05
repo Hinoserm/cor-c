@@ -50,7 +50,8 @@ public sealed class DataItem
     /// METADATA (DescriptorLayout): a read-only table no reader takes as an
     /// object -- a descriptor, a display, an interface list, a map, a type
     /// context, a name -- whose words are 32 bits on every target and whose
-    /// relocations are relative references from its anchor (DataReloc.Field),
+    /// relocations are relative references from its anchor (DataReloc.Field;
+    /// AnchorOf, which a self-relative table's every word is),
     /// so no loader writes it. Placed in a metadata section.
     /// </summary>
     public bool Metadata { get; init; }

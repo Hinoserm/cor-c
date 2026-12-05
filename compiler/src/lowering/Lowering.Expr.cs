@@ -2813,7 +2813,6 @@ public sealed partial class Lowering
         Block yes = _f.NewBlock("tyes");
         Block no = _f.NewBlock("tno");
         Block end = _f.NewBlock("tend");
-        int w = _t.WordSize;
 
         _e.Branch(obj, notNull, no);
         _e.SetBlock(notNull);
@@ -3079,7 +3078,6 @@ public sealed partial class Lowering
     private VReg ArrayTest(VReg obj, Type array)
     {
         Type element = array.Element!;
-        int w = _t.WordSize;
         VReg result = _f.NewReg(IrType.I32, "isarr");
         Block some = _f.NewBlock("arrsome");
         Block end = _f.NewBlock("arrend");
@@ -3275,7 +3273,6 @@ public sealed partial class Lowering
     /// </summary>
     private VReg CanonEntry<T>(T at) where T : Expr, ICanonSlot
     {
-        int w = _t.WordSize;
         TypeSymbol shared = _b.TypeOf(at.CanonSelf!).Symbol ?? throw new InvalidOperationException("a shared copy's `this` has no class");
         VReg self = Eval(at.CanonSelf!);
         VReg vt = _e.Load(IrTypes.Word, self, 0);
@@ -3291,7 +3288,6 @@ public sealed partial class Lowering
     /// </summary>
     private VReg CanonMadeVtable(NewExpr at, TypeSymbol shared)
     {
-        int w = _t.WordSize;
         TypeSymbol self = _b.TypeOf(at.CanonSelf!).Symbol ?? throw new InvalidOperationException("a shared copy's `this` has no class");
         VReg obj = Eval(at.CanonSelf!);
         VReg vt = _e.Load(IrTypes.Word, obj, 0);
@@ -3369,7 +3365,6 @@ public sealed partial class Lowering
     /// <summary>The entry the type context holds for a constructed type (CanonTest), 0 where its table has none.</summary>
     private VReg CanonTypeEntry<T>(T at) where T : Node, ICanonSlot
     {
-        int w = _t.WordSize;
         TypeSymbol self = _b.TypeOf(at.CanonSelf!).Symbol ?? throw new InvalidOperationException("a shared copy's `this` has no class");
         VReg obj = Eval(at.CanonSelf!);
         VReg vt = _e.Load(IrTypes.Word, obj, 0);
@@ -3455,7 +3450,6 @@ public sealed partial class Lowering
     /// <summary>Entry `entry` of the type context `self`'s class table holds at `owner`'s depth (TypeContext).</summary>
     private VReg ContextEntry(VReg self, TypeSymbol owner, int entry)
     {
-        int w = _t.WordSize;
         VReg vt = _e.Load(IrTypes.Word, self, 0);
         VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
         VReg table = ReadRef(_e, context, (long)ContextDepth(owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
@@ -3609,7 +3603,6 @@ public sealed partial class Lowering
             {
                 return Imm(0, IrTypes.Word);
             }
-            int w = _t.WordSize;
             VReg vt = _e.Load(IrTypes.Word, contextSelf, 0);
             VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
             VReg table = ReadRef(_e, context, (long)ContextDepth(running.Owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);

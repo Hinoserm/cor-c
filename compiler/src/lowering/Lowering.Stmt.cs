@@ -1432,14 +1432,15 @@ public sealed partial class Lowering
     /// <summary>
     /// The offset in an exception of its site field (Exception._siteName),
     /// for Runtime.Capture to hand the collector; 0 where the library compiled
-    /// here has no such field. A field inside the object's header is no field.
+    /// here has no such field. A field inside the object's header (its
+    /// descriptor and sync words) would have the collector clear a header word.
     /// </summary>
     private long ExceptionSiteAt()
     {
         if (!_b.Types.TryGetValue("Exception", out TypeSymbol? exception) || exception.Kind != TypeKind.Class
             || exception.FindField("_siteName") is not { Static: false } site)
             return 0;
-        if (site.Offset <= 0) throw new InvalidOperationException($"Exception._siteName at offset {site.Offset}, inside the object's header");
+        if (site.Offset < _t.ObjectHeaderBytes) throw new InvalidOperationException($"Exception._siteName at offset {site.Offset}, inside the object's {_t.ObjectHeaderBytes}-byte header");
         return site.Offset;
     }
 }
