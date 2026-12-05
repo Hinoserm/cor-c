@@ -1,0 +1,47 @@
+// test: DrawGlyphsOpaque draws every character a glyph, in fixed cells
+// expect-exit: 0
+// expect-output:
+// fills 0,0,10,16 10,0,10,16 20,0,10,16 30,0,10,16
+// glyphs 65@0 10@10 9@20 66@30
+// moved 1003,2004
+//
+// Windows' console draws a row with ExtTextOutW, ETO_OPAQUE and a dx
+// array: no character is a line break, a tab or a control, each cell is
+// as wide as the console says, and each is painted in its background
+// first. "A\n\tB" in the system face at a 10-pixel advance is four cells,
+// the line feed and the tab drawn as their own glyphs (10 and 9).
+
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+
+class Recorder : IDrawingTarget
+{
+    public List<string> Fills = new List<string>();
+    public List<string> Glyphs = new List<string>();
+    public int Colours { get { return 65536; } }
+    public void Fill(int x, int y, int w, int h, Color colour) { Fills.Add(x + "," + y + "," + w + "," + h); }
+    public void Copy(int sx, int sy, int dx, int dy, int w, int h) { }
+    public void Line(int x0, int y0, int x1, int y1, Color colour) { }
+    public void Glyph(int id, int x, int y, Color foreground, Color background, bool transparent) { Glyphs.Add(id + "@" + x); }
+    public void Blit(int id, int sx, int sy, int x, int y, int w, int h) { }
+    public void Clip(int x, int y, int w, int h) { }
+}
+
+static class Program
+{
+    static void Main()
+    {
+        Recorder t = new Recorder();
+        Graphics g = new Graphics(t, 0, 0, new Rectangle(0, 0, 200, 50));
+        Font system = new Font(FontFamily.GenericMonospace, 16);
+        g.DrawGlyphsOpaque("A\n\tB", system, Color.White, Color.Black, 0, 0, 10);
+        Console.WriteLine("fills " + string.Join(" ", t.Fills));
+        Console.WriteLine("glyphs " + string.Join(" ", t.Glyphs));
+        Recorder moved = new Recorder();
+        Graphics h = new Graphics(moved, 1000, 2000, new Rectangle(1000, 2000, 50, 50));
+        h.TranslateTransform(3, 4);
+        h.DrawGlyphsOpaque("Z", system, Color.White, Color.Black, 0, 0, 8);
+        Console.WriteLine("moved " + moved.Fills[0].Split(',')[0] + "," + moved.Fills[0].Split(',')[1]);
+    }
+}

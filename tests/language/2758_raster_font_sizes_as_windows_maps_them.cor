@@ -12,7 +12,7 @@
 // stretched True True False
 // bold True advance 9 ink 9
 // italic ink 13
-// default glyph 0 for C
+// default glyph 1 for C
 //
 // A family of Windows raster faces (FNT resources: here three made in
 // memory, ems 8, 12 and 16, glyphs 'A' and 'B') sized as win32k's mapper
@@ -50,6 +50,7 @@ static class Program
         Put16(d, 0x5D, 8);
         d[0x5F] = (byte)'A';
         d[0x60] = (byte)'B';
+        d[0x61] = 1;
         Put16(d, 0x63, 2);
         Put32(d, 0x69, name);
         Put32(d, 0x71, bits);

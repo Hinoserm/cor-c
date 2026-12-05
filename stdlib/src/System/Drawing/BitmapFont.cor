@@ -239,21 +239,27 @@ public sealed class BitmapFontSize : SizedFace
 
     /// <summary>
     /// THE SIZE WINDOWS' FONT MAPPER PICKS for an em of `pixels` among a
-    /// family's bitmap faces (win32k's per-face penalty, in the order it
-    /// adds them): a face is stretched only when it is smaller than asked
-    /// and the request is more than 7/4 of it, down by (H/4 + R) / H at most
-    /// 8 and across by as much at most 5, each scale paid for; then every
-    /// row short costs 150 and every row over 150 more than four rows' worth
-    /// short. The least wins, the first of equals. Bold is made where the
-    /// face is lighter than bold by more than 150, italic where the face is
-    /// upright -- the simulations the mapper asks bmfd for.
+    /// family's bitmap faces, by the parts of win32k's per-face penalty that
+    /// tell one size of a family from another: a face is stretched only when
+    /// it is smaller than asked and the request is more than 7/4 of it, down
+    /// by (H/4 + R) / H at most 8, and across by as much at most 5 where the
+    /// face's aspect is square (else not at all), each scale paid for; then
+    /// every row short costs 150 and every row over 150 more than four rows'
+    /// worth short, and a face 10000 or more off is refused. The least wins,
+    /// the first of equals (the family smallest first). Weight, italic and
+    /// charset costs are the same for every size of one family and left
+    /// out. Where every face is refused the least of them still draws:
+    /// Windows would go to its default face, and a Font here has none to go
+    /// to. Bold is made where the face is lighter than bold by more than
+    /// 150, italic where it is upright: the simulations the mapper asks
+    /// bmfd for. One size a face, scale and style, shared by every Font.
     /// </summary>
     public static BitmapFontSize Matching(List<BitmapFontFace> faces, int pixels, bool bold, bool italic)
     {
         if (pixels < 1) pixels = 1;
-        BitmapFontFace? best = null;
-        long least = long.MaxValue;
-        int bestXs = 1, bestYs = 1;
+        BitmapFontFace? best = null, nearest = null;
+        long least = long.MaxValue, nearestPenalty = long.MaxValue;
+        int bestXs = 1, bestYs = 1, nearestXs = 1, nearestYs = 1;
         foreach (BitmapFontFace face in faces)
         {
             int h = face.Em;
@@ -270,12 +276,19 @@ public sealed class BitmapFontSize : SizedFace
                 // A tiny face is no face to stretch.
                 if (ys + 2 >= h) continue;
                 penalty += (20 * ys) | (5 * ys - 5);
-                xs = ys > 5 ? 5 : ys;
-                penalty += 20 * xs + 50;
-                if (xs != ys) penalty += 4 * ((100 * ys + xs / 2) / xs);
+                if (face.HorizRes == face.VertRes)
+                {
+                    xs = ys > 5 ? 5 : ys;
+                    penalty += 20 * xs;
+                }
+                penalty += 50;
+                if (xs != ys) penalty += xs == 1 ? 400L * ys : 4 * ((100 * ys + xs / 2) / xs);
             }
             int high = h * ys;
-            penalty += high <= pixels ? 150L * (pixels - high) : 150L * (high - pixels + 4);
+            long rows = high <= pixels ? 150L * (pixels - high) : 150L * (high - pixels + 4);
+            penalty += rows;
+            if (penalty < nearestPenalty) { nearestPenalty = penalty; nearest = face; nearestXs = xs; nearestYs = ys; }
+            if (rows >= 10000) continue;
             if (penalty < least)
             {
                 least = penalty;
@@ -286,12 +299,31 @@ public sealed class BitmapFontSize : SizedFace
         }
         if (best == null)
         {
-            best = faces[0];
-            bestXs = bestYs = 1;
+            best = nearest ?? faces[0];
+            bestXs = nearest != null ? nearestXs : 1;
+            bestYs = nearest != null ? nearestYs : 1;
         }
         int weight = best.Weight <= 0 || best.Weight > 1000 ? 400 : best.Weight;
-        return new BitmapFontSize(best, bestXs, bestYs, bold && 700 - weight > 150, italic && !best.Italic);
+        return For(best, bestXs, bestYs, bold && 700 - weight > 150, italic && !best.Italic);
     }
+
+    /// The size of a face at a scale and style, made once and shared, with
+    /// the glyphs it has drawn.
+    public static BitmapFontSize For(BitmapFontFace face, int xs, int ys, bool bold, bool italic)
+    {
+        lock (_made)
+        {
+            List<BitmapFontSize>? sizes;
+            if (!_made.TryGetValue(face, out sizes)) { sizes = new List<BitmapFontSize>(); _made[face] = sizes; }
+            foreach (BitmapFontSize had in sizes)
+                if (had.Xs == xs && had.Ys == ys && had.Bold == bold && had.Italic == italic) return had;
+            BitmapFontSize made = new BitmapFontSize(face, xs, ys, bold, italic);
+            sizes.Add(made);
+            return made;
+        }
+    }
+
+    static readonly Dictionary<BitmapFontFace, List<BitmapFontSize>> _made = new Dictionary<BitmapFontFace, List<BitmapFontSize>>();
 
     public override FontFace Face { get { return _face; } }
     public BitmapFontFace Bitmap { get { return _face; } }
@@ -319,14 +351,19 @@ public sealed class BitmapFontSize : SizedFace
         return Bold ? w + 1 : w;
     }
 
+    /// Drawn once and kept; a size is shared by every Font of it (For), so
+    /// the cache is taken under its lock.
     public override GlyphBitmap? Glyph(int glyph)
     {
         if (glyph < 0 || glyph >= _face.GlyphCount) return null;
-        GlyphBitmap? made = _cache[glyph];
-        if (made != null) return made;
-        made = Draw(glyph);
-        _cache[glyph] = made;
-        return made;
+        lock (_cache)
+        {
+            GlyphBitmap? made = _cache[glyph];
+            if (made != null) return made;
+            made = Draw(glyph);
+            _cache[glyph] = made;
+            return made;
+        }
     }
 
     GlyphBitmap Draw(int glyph)

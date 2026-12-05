@@ -237,11 +237,14 @@ public abstract class FontCollection : IDisposable
 /// directories in every program. The face's file is then mapped here, once
 /// a file for the program's life, and parsed by the one font engine.
 ///
-/// A family asked for by name is the store's match for that name when the
-/// store answers with that family; a name it stands another family in for
-/// is not this family (FontFamily(string) refuses it, as .NET does), but a
-/// Font still draws with the stand-in (Font's fallback). Bold is the
-/// family's own bold design when the store has one.
+/// A family asked for by name is the store's scalable match for that name
+/// when the store answers with that family, else its raster (.FON) faces of
+/// that name, every size of them (which GDI+ refuses -- "only TrueType
+/// fonts are supported" -- and Windows' GDI, whose programs these are,
+/// draws); a name the store stands another family in for is not this
+/// family (FontFamily(string) refuses it, as .NET does), but a Font still
+/// draws with the stand-in (Font's fallback). Bold is the family's own
+/// bold design when the store has one.
 /// </summary>
 public static class Installed
 {
@@ -271,7 +274,7 @@ public static class Installed
     static readonly Dictionary<string, nuint> _mappedLength = new Dictionary<string, nuint>();
 
     /// The store's scalable face for a request, or null -- with no GUI
-    /// kernel to ask, too.
+    /// kernel to ask, too. (The overload below may answer a bitmap one.)
     internal static SeatFont? Match(string family, int weight, bool italic, int character)
     {
         return Match(family, weight, italic, character, true);
@@ -288,7 +291,7 @@ public static class Installed
     }
 
     /// A .FON file's faces, read once a file for the program's life; none
-    /// when it cannot be read.
+    /// when it cannot be read, asked again next time.
     static List<BitmapFontFace> ReadBitmaps(string path)
     {
         lock (_bitmaps)
@@ -297,11 +300,22 @@ public static class Installed
             if (_bitmaps.TryGetValue(path, out had)) return had;
             List<BitmapFontFace> read;
             try { read = BitmapFontFace.FromFon(File.ReadAllBytes(path)); }
-            catch (IOException) { read = new List<BitmapFontFace>(); }
-            catch (UnauthorizedAccessException) { read = new List<BitmapFontFace>(); }
+            catch (IOException) { return new List<BitmapFontFace>(); }
+            catch (UnauthorizedAccessException) { return new List<BitmapFontFace>(); }
             _bitmaps[path] = read;
             return read;
         }
+    }
+
+    /// The .FON files beside one, where the rest of a raster family may be:
+    /// Windows installs MS Serif across serife.fon and smalle.fon.
+    static string[] FonFilesBeside(string path)
+    {
+        string? folder = Path.GetDirectoryName(path);
+        if (folder == null || folder.Length == 0) return new string[0];
+        try { return Directory.GetFiles(folder, "*.fon"); }
+        catch (IOException) { return new string[0]; }
+        catch (UnauthorizedAccessException) { return new string[0]; }
     }
 
     static readonly Dictionary<string, List<BitmapFontFace>> _bitmaps = new Dictionary<string, List<BitmapFontFace>>();
@@ -319,10 +333,9 @@ public static class Installed
         return true;
     }
 
-    /// The family of that name, as the store has it; null when the store
-    /// has no family of that name.
-    /// A raster family (Windows' .FON faces: Terminal, MS Sans Serif, ...)
-    /// is found where the store has no scalable face of that name.
+    /// The family of that name, as the store has it: its scalable face, or
+    /// where it has none of that name its raster faces (Terminal, MS Sans
+    /// Serif, ...); null when the store has no family of that name.
     public static FontFamily? Find(string name)
     {
         if (name.Length == 0) { return null; }
@@ -334,17 +347,31 @@ public static class Installed
     }
 
     /// A raster family from the store's face: every size of that family in
-    /// its file (a file may hold two families, as smalle.fon does), smallest
-    /// first, so the first of equals the mapper keeps is the smaller.
+    /// its file and the .FON files beside it (a file may hold two families,
+    /// as smalle.fon does, and a family two files, as MS Serif does), one a
+    /// size, smallest first, so the first of equals the mapper keeps is the
+    /// smaller. The store's own file comes first, and keeps a size another
+    /// file has too.
     static FontFamily? MadeBitmap(SeatFont raster)
     {
         List<BitmapFontFace> sizes = new List<BitmapFontFace>();
-        foreach (BitmapFontFace face in ReadBitmaps(raster.Path))
+        List<string> files = new List<string>();
+        files.Add(raster.Path);
+        foreach (string other in FonFilesBeside(raster.Path))
+            if (!Same(Path.GetFullPath(other), Path.GetFullPath(raster.Path))) files.Add(other);
+        foreach (string file in files)
         {
-            if (!Same(face.Face, raster.Family)) continue;
-            int at = sizes.Count;
-            while (at > 0 && sizes[at - 1].PixHeight > face.PixHeight) at--;
-            sizes.Insert(at, face);
+            foreach (BitmapFontFace face in ReadBitmaps(file))
+            {
+                if (!Same(face.Face, raster.Family)) continue;
+                bool had = false;
+                foreach (BitmapFontFace kept in sizes)
+                    if (kept.PixHeight == face.PixHeight && kept.Em == face.Em && kept.Weight == face.Weight && kept.Italic == face.Italic) { had = true; break; }
+                if (had) continue;
+                int at = sizes.Count;
+                while (at > 0 && sizes[at - 1].PixHeight > face.PixHeight) at--;
+                sizes.Insert(at, face);
+            }
         }
         if (sizes.Count == 0) { return null; }
         FontFamily family = new FontFamily(raster.Family, sizes);
