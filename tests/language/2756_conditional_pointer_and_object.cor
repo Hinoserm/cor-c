@@ -1,5 +1,5 @@
 // test: a conditional of a pointer and an object is refused
-// expect-compile-error: int*
+// expect-compile-error: unrelated types 'int*' and 'object'
 //
 // `c ? p : o` joined a pointer arm and an object arm as object, the pointer
 // never converted -- a word that was an address read as a reference. No

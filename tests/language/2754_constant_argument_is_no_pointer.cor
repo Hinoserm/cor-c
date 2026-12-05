@@ -1,5 +1,5 @@
 // test: an integer constant handed for a pointer parameter is refused
-// expect-compile-error: byte*
+// expect-compile-error: argument 1: 'int' is not 'byte*'
 //
 // The overload test asked the constant conversion, which took `byte*` for
 // `byte`: `F(0)` called F(byte*) with address 0 by another name. Only null

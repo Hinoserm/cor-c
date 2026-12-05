@@ -3495,7 +3495,7 @@ public sealed partial class Binder
     // symbol (Type.PointerTo), and `byte* p = 0`, `F(0)` for a `byte*`, an
     // `E*` taking 0 as an enum and `c ? p : 0` all converted (C# 23.5.1:
     // only null is a pointer without a cast).
-    private static bool ConstantConverts(Type from, long value, Type to) => !to.IsPointer && (to.Symbol is { Kind: TypeKind.Enum }
+    private static bool ConstantConverts(Type from, long value, Type to) => !to.IsPointer && !from.IsPointer && (to.Symbol is { Kind: TypeKind.Enum }
         ? value == 0 && from.IsInteger && from.Symbol is null && from.Prim != Prim.Char
         // An enum's constant is no number's (C# 10.2): it takes a cast.
         : from.Symbol is null && to.Prim != Prim.Char && from.Prim switch

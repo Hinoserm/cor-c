@@ -238,9 +238,11 @@ public static class Meta
     }
 
     /// Writes the copy CloneBytes measured into `block` (word-aligned, that
-    /// many bytes), and answers its start: the copy's Type.
+    /// many bytes), and answers its start: the copy's Type. 0 for what
+    /// CloneBytes measured as none.
     public static nuint CloneInto(nuint start, nuint block)
     {
+        if (block == 0 || Int(start, DepthWord) < 0) return 0;
         nuint anchor = start + HeadBytes, at = block + HeadBytes;
         // The head's integers as they are; every reference is written below.
         for (nuint i = 0; i < (nuint)HeadBytes; i += 4) Sys.Write32(block + i, Sys.Read32(start + i));
@@ -277,6 +279,9 @@ public static class Meta
             for (nuint i = 0; i < mapBytes; i++) Sys.Write8(table + i, Sys.Read8(map + i));
             table += mapBytes;
         }
+        // The map's bits alone: no list of value blocks after them, whose
+        // references are distances from the original's map (Gc.ValueBlocksFlag).
+        Sys.Write32(block + Head(GcFlagsWord), Sys.Read32(start + Head(GcFlagsWord)) & ~(uint)Gc.ValueBlocksFlag);
         Sys.Write32(block + Head(NameWord), 0);
         if (name != 0)
         {
@@ -285,7 +290,7 @@ public static class Meta
             for (nuint i = 0; i < nameBytes; i++) Sys.Write8(table + i, Sys.Read8(name + i));
             table += nameBytes;
         }
-        PutInReach(at, block + Head(ElementWord), HeadRef(start, ElementWord));
+        PutInReach(at, block + Head(TypeContextWord), HeadRef(start, TypeContextWord));
         PutInReach(at, block + Head(OwnedMapWord), HeadRef(start, OwnedMapWord));
         return block;
     }

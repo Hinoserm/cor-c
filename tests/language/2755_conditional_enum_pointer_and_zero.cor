@@ -1,5 +1,5 @@
 // test: a conditional of an enum pointer and 0 is refused
-// expect-compile-error: E*
+// expect-compile-error: unrelated types 'E*' and 'int'
 //
 // `c ? p : 0` over an `E* p` took the pointer for an E, which 0 converts to,
 // and typed the conditional E*: an address 0 by another name. C# refuses
