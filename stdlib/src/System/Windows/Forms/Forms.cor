@@ -1966,8 +1966,8 @@ public class Form : ScrollableControl
     /// <summary>
     /// WM_SYSCOMMAND: a caption button, the caption double-clicked, the
     /// caption icon pressed, Alt+Space, or a system menu item chosen --
-    /// every one the seat posts (WinSeat posts only minimize, maximize and
-    /// restore; Windows does the rest there). The window procedure has it
+    /// every one the seat posts (WinSeat posts minimize, maximize, restore,
+    /// the caption icon and Alt+Space; Windows does the rest there). The window procedure has it
     /// first (a Message of kind 22, A the command,
     /// B the point or key); one it marks Handled goes no further. Then it
     /// is done as DefWindowProc does it.
@@ -2015,9 +2015,8 @@ public class Form : ScrollableControl
     /// its own (and override Windows'). An item of the program's runs its
     /// Click; one of Windows' is a WM_SYSCOMMAND, through WndProc. Not
     /// .NET's: a .NET program reaches the menu through GetSystemMenu and
-    /// AppendMenu, which this stands for. On a seat where Windows runs the
-    /// window (WinSeat), Windows shows its own system menu and this one is
-    /// not used.
+    /// AppendMenu, which this stands for. On every seat, WinSeat's too, it is
+    /// the menu the caption icon and Alt+Space open.
     /// </summary>
     public ContextMenu SystemMenu
     {
@@ -6820,6 +6819,10 @@ internal static class SystemMenus
     internal const int Separator = MftSeparator, RadioCheck = MftRadioCheck, Grayed = MfsGrayed, Checked = MfsChecked, Default = MfsDefault;
 
     static int _next = 1;
+
+    // The seat's question of a popup about to open, where it cannot wait for
+    // an event (Seat.MenuPopupHook, WinSeat): answered as MenuPopup is.
+    static SystemMenus() { Seat.MenuPopupHook = Popup; }
     static readonly Dictionary<int, MenuSource> _roots = new Dictionary<int, MenuSource>();
 
     /// A new id: a tree's, or an item's (which is its submenu's too).

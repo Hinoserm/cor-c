@@ -2427,6 +2427,16 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     /// The answer to MenuPopup when nothing changed.
     public void MenuReady() { Flush(); Ioctl(SeatIoctl.MenuReady, 0); }
 
+    /// <summary>
+    /// A POPUP'S ITEMS ASKED FOR AT ONCE, where the seat runs its menus in a
+    /// loop that holds the program's thread -- Windows' (WinSeat), whose
+    /// WM_INITMENUPOPUP comes inside the loop: called with the popup's menu
+    /// id and its tree's, it sets the items and sends the tree (SetMenu)
+    /// before returning, as WinForms answers the message in its window
+    /// procedure. The GUI kernel's seat asks with MenuPopup instead.
+    /// </summary>
+    public static Action<int, int>? MenuPopupHook;
+
     /// The running menu of this program ended, nothing chosen (EndMenu).
     public void EndMenu() { Flush(); Ioctl(SeatIoctl.MenuEnd, 0); }
 
