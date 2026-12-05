@@ -1134,7 +1134,7 @@ public sealed partial class Lowering
         // Only a `throw expr`, never a bare `throw;`: a rethrow keeps the
         // trace the first throw recorded, which is what C# promises and the
         // whole reason the two are spelled differently.
-        if (RuntimeMethod("Capture", 5) is MethodSymbol capture)
+        if (RuntimeMethod("Capture", 4) is MethodSymbol capture)
         {
             Require(capture);
             VReg frame = _e.Reg(IrTypes.Word, "fp");
@@ -1148,14 +1148,13 @@ public sealed partial class Lowering
             // AS BYTES, as a descriptor's name is (InternNameBytes): spelt out
             // only when the trace is read (Exception.Named). Every throw's
             // line in UTF-16 was 220 KB of the GUI module.
-            // AND WHERE AN EXCEPTION KEEPS ITS SITE, with Exception's descriptor
-            // (Exception._siteName): the collector's cut of a module's range
-            // clears a site into it (Gc.BlockReferencesInto, Runtime.ExceptionSite$).
-            // Constants of the compile's: taking the field's address in the
-            // library made every exception escape, and none was freed where caught.
-            (Operand excDesc, long siteAt) = ExceptionSiteField();
+            // AND WHERE AN EXCEPTION KEEPS ITS SITE (Exception._siteName): the
+            // collector's cut of a module's range clears a site into it
+            // (Gc.BlockReferencesInto, Runtime.ExceptionSite$). The compile's
+            // constant: taking the field's address in the library made every
+            // exception escape, and none was freed where caught.
             _e.Call(CallLabel(capture), IrType.Void, R(obj), R(AsParam(frame, capture.Params[1].Type)), new SymOperand(InternNameBytes(site)),
-                excDesc, new ImmOperand(siteAt, IrTypes.Word));
+                new ImmOperand(ExceptionSiteAt(), IrTypes.Word));
         }
 
         // A throw that leaves catch bodies -- no handler opened inside them
@@ -1431,15 +1430,16 @@ public sealed partial class Lowering
     }
 
     /// <summary>
-    /// Exception's descriptor and the offset of its site field (Exception._siteName),
-    /// for Runtime.Capture to hand the collector; (0, 0) where the library
-    /// compiled here has no such field.
+    /// The offset in an exception of its site field (Exception._siteName),
+    /// for Runtime.Capture to hand the collector; 0 where the library compiled
+    /// here has no such field. A field inside the object's header is no field.
     /// </summary>
-    private (Operand Descriptor, long At) ExceptionSiteField()
+    private long ExceptionSiteAt()
     {
-        if (_b.Types.TryGetValue("Exception", out TypeSymbol? exception) && exception.Kind == TypeKind.Class
-            && exception.FindField("_siteName") is { Static: false } site)
-            return (R(_e.Address(ClassDescriptor(exception))), site.Offset);
-        return (new ImmOperand(0, IrTypes.Word), 0);
+        if (!_b.Types.TryGetValue("Exception", out TypeSymbol? exception) || exception.Kind != TypeKind.Class
+            || exception.FindField("_siteName") is not { Static: false } site)
+            return 0;
+        if (site.Offset <= 0) throw new InvalidOperationException($"Exception._siteName at offset {site.Offset}, inside the object's header");
+        return site.Offset;
     }
 }

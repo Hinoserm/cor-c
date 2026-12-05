@@ -5216,10 +5216,12 @@ public static partial class Runtime
     /// frame pointer and source site, a name blob's address
     /// (Lowering.InternNameBytes). The frame chain begins with its callers;
     /// the explicit site preserves the leaf even when Capture is inlined.
-    /// And Exception's descriptor and its site field's offset, constants of
-    /// the compile's, which the collector's cut needs (ExceptionSite$).
-    public static void Capture(object thrown, nuint frame, nuint site, nuint exceptionDesc, nuint siteAt) {
-        if (siteAt != 0 && ExceptionSiteAt == 0) ExceptionSite$(exceptionDesc, siteAt);
+    /// And where an exception keeps that site (Exception._siteName), the
+    /// compile's constant offset, which the collector's cut needs with
+    /// Exception's descriptor -- this runtime's own, the image that defines
+    /// Exception, never the throwing compile's (ExceptionSite$).
+    public static void Capture(object thrown, nuint frame, nuint site, nuint siteAt) {
+        if (siteAt != 0 && ExceptionSiteAt == 0) ExceptionSite$(typeof(Exception).Descriptor$, siteAt);
         // The iterator stop signal has no reader to show a trace to.
         if (thrown is IteratorStopSignal) { return; }
         // Tested and bound at once: a cast after the test was a failure path
@@ -5234,11 +5236,12 @@ public static partial class Runtime
         }
     }
 
-    /// EXCEPTION'S DESCRIPTOR AND WHERE ITS SITE FIELD LIES in an exception
-    /// (Capture, at the first throw: the compile's constants): a name blob's
-    /// address in the throwing image, no reference, which the collector's cut
-    /// of a module's range clears as it clears references into the range
-    /// (Gc.BlockReferencesInto). 0 until then.
+    /// EXCEPTION'S DESCRIPTOR AND WHERE ITS SITE FIELD LIES in an exception,
+    /// set at the first throw (Capture): the descriptor this runtime's image
+    /// holds, and the offset of the field that keeps the throw's site -- a
+    /// name blob's address in the throwing image, no reference, which the
+    /// collector's cut of a module's range clears as it clears references
+    /// into the range (Gc.BlockReferencesInto). Both 0 until then.
     public static nuint ExceptionDescriptor;
     public static nuint ExceptionSiteAt;
 
@@ -5704,7 +5707,6 @@ public static partial class Runtime
         {
             return true;
         }
-        const int w = WordSize.Bytes;
         // EVERY OBJECT IS AN OBJECT: a box, a string, an array, any class.
         // Object's depth is 0, every root class's own place in its display,
         // so the display alone answered only a bare `new object()`. A shared
@@ -5936,13 +5938,14 @@ public static partial class Runtime
             int had = Meta.Int(desc, Meta.DepthWord);
             if (had < 0 || (nuint)had < depth) return false;
             // Its type context (Meta): a reference per depth to that depth's
-            // table, a count and its entries, the identity record after them.
+            // table, a count and its entries, the identity record after them,
+            // each entry measured from its own word (Lowering.ArgumentTable).
             nuint context = Meta.HeadRef(desc, Meta.TypeContextWord);
             if (context == 0) return false;
             nuint table = Meta.Ref(context, depth * 4);
             if (table == 0) return false;
             nuint entries = Meta.Count(table);
-            nuint identity = Meta.Identity(table, (1 + entries) * 4);
+            nuint identity = Meta.Identity(table + (1 + entries) * 4, 0);
             return identity != 0 && ShapeRecordIs(identity, family, count, a0, a1, a2, a3);
         }
         // AN ARRAY, OR ITS WALKER, ASKED ONE OF ITS INTERFACES (ShapeArrayFace,

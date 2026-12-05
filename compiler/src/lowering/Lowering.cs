@@ -3014,7 +3014,8 @@ public sealed partial class Lowering
         }
         // 32-bit words (DescriptorLayout): a reference per depth (a same
         // field, null where that depth has no table), each table a count and
-        // its entries, identity fields, 0 where nothing resolved.
+        // its entries, identity fields, 0 where nothing resolved -- each
+        // entry measured from its own word (ArgumentTable).
         const int w = DescriptorLayout.WordBytes;
         DataItem context = TableItem("tc_" + TypeKey(t), new byte[chain.Count * w]);
         for (int d = 0; d < chain.Count; d++)
@@ -3031,7 +3032,7 @@ public sealed partial class Lowering
             {
                 if (identity is not null)
                 {
-                    DataItem bare = TableItem("ta_" + TypeKey(t) + "$" + d, new byte[2 * w]);
+                    DataItem bare = ArgumentTable("ta_" + TypeKey(t) + "$" + d, new byte[2 * w]);
                     bare.Relocs.Add(new DataReloc(w, identity, 0, DataField.Identity));
                     _m.Data.Add(bare);
                     context.Relocs.Add(new DataReloc(d * w, bare.Name, 0, DataField.Same));
@@ -3043,7 +3044,7 @@ public sealed partial class Lowering
             int entries = 2 * args.Count + made.Count;
             byte[] words = new byte[(2 + entries) * w];
             Put32(words, 0, entries);
-            DataItem table = TableItem("ta_" + TypeKey(t) + "$" + d, words);
+            DataItem table = ArgumentTable("ta_" + TypeKey(t) + "$" + d, words);
             if (identity is not null) table.Relocs.Add(new DataReloc((1 + entries) * w, identity, 0, DataField.Identity));
             for (int i = 0; i < args.Count; i++)
             {

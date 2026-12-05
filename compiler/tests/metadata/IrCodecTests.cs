@@ -102,6 +102,13 @@ public static class IrCodecTests
         DataItem decoded = IrDataCodec.Read(bytes);
         Check(bytes.SequenceEqual(IrDataCodec.Write(decoded)) && decoded.Relocs.Single().Symbol == "target", "IR data round trip");
         Reject(() => IrDataCodec.Read(bytes[..^1]));
+        // A SELF-RELATIVE TABLE (a type context's arguments) keeps its mark, each word its own anchor; a descriptor is never one.
+        DataItem arguments = new("ta_T$0", new byte[12]) { ReadOnly = true, Metadata = true, Align = 4, SelfRelative = true };
+        arguments.Relocs.Add(new DataReloc(4, "t_A", 0, DataField.Identity));
+        DataItem argumentsBack = IrDataCodec.Read(IrDataCodec.Write(arguments));
+        Check(argumentsBack.SelfRelative && !decoded.SelfRelative && argumentsBack.AnchorOf(8) == 8 && decoded.AnchorOf(8) == 0,
+            "A self-relative table's mark lost in the archive, or set where it was not");
+        Reject(() => IrDataCodec.Write(new DataItem("t_A", new byte[84]) { Metadata = true, Descriptor = true, SelfRelative = true }));
         // A string object's mark (HasHeader: placed with the image's objects) survives the archive, and its absence does.
         DataItem literal = new("str_0", new byte[24]) { ReadOnly = true, HasHeader = true };
         Check(IrDataCodec.Read(IrDataCodec.Write(literal)).HasHeader && !decoded.HasHeader, "A string object's HasHeader lost in the archive, or set where it was not");

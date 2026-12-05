@@ -66,6 +66,19 @@ public sealed class DataItem
     public int AnchorOffset => Descriptor ? Corsac.Lang.Ir.DescriptorLayout.HeadBytes : 0;
 
     /// <summary>
+    /// A SELF-RELATIVE METADATA TABLE: each reference the distance from its
+    /// own word, not from the table's start -- a type context's argument
+    /// table (Lowering.TypeContext), of which a shared method copy is handed
+    /// a run from the middle (its dictionary, Lowering.NeedDictionary) and
+    /// reads it knowing nothing of where the table begins. Read by LoadRef
+    /// with the entry's own offset as its anchor (Lowering.ReadEntry).
+    /// </summary>
+    public bool SelfRelative { get; init; }
+
+    /// <summary>The anchor a reference at `offset` is measured from, past the item's start.</summary>
+    public int AnchorOf(int offset) => SelfRelative ? offset : AnchorOffset;
+
+    /// <summary>
     /// Whether the `size` bytes at `at` are the constant the item's bytes say,
     /// in a target of `word`-byte words: everything a read-only item holds, but
     /// a string object's sync word (its second header word, HasHeader), which

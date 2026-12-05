@@ -136,6 +136,21 @@ public sealed partial class Lowering
     /// <summary>A metadata table item (anchor its start), 4-aligned.</summary>
     private static DataItem TableItem(string sym, byte[] block) => new(sym, block) { ReadOnly = true, Metadata = true, Align = 4, Exported = false };
 
+    /// <summary>
+    /// A TYPE CONTEXT'S ARGUMENT TABLE (TypeContext, "ta_"): a count and its
+    /// identity entries, each measured from its own word (DataItem.SelfRelative),
+    /// so the run of it a call hands a shared method copy as its dictionary
+    /// (NeedDictionary) reads alike wherever in the table it starts.
+    /// </summary>
+    private static DataItem ArgumentTable(string sym, byte[] block)
+        => new(sym, block) { ReadOnly = true, Metadata = true, Align = 4, Exported = false, SelfRelative = true };
+
+    /// <summary>The identity entry `offset` bytes past `table` of an argument table (ArgumentTable), or past a run of one: decoded from its own word.</summary>
+    private VReg ReadEntry(Builder e, Operand table, long offset)
+        => e.LoadRef(table, offset, checked((int)offset), KindOf(DataField.Identity), nullable: true, MayBeIndirect);
+
+    private VReg ReadEntry(Builder e, VReg table, long offset) => ReadEntry(e, RegOperand.Of(table), offset);
+
     /// <summary>An integer header word.</summary>
     private static void HeadInt(byte[] block, int word, long value) => Put32(block, Head(word), value);
 

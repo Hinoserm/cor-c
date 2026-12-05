@@ -3281,7 +3281,7 @@ public sealed partial class Lowering
         VReg vt = _e.Load(IrTypes.Word, self, 0);
         VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
         VReg table = ReadRef(_e, context, (long)ContextDepth(shared) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
-        return ReadRef(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true);
+        return ReadEntry(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes);
     }
 
     /// <summary>
@@ -3304,7 +3304,7 @@ public sealed partial class Lowering
         Block done = _f.NewBlock("madedone");
         _e.Branch(_e.Binary(Opcode.LtU, Imm(at.CanonSlot, IrTypes.Word), R(count), IrType.I32), read, own);
         _e.SetBlock(read);
-        VReg entry = ReadRef(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true);
+        VReg entry = ReadEntry(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes);
         Block present = _f.NewBlock("madehave");
         _e.Branch(entry, present, own);
         _e.SetBlock(present);
@@ -3382,7 +3382,7 @@ public sealed partial class Lowering
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(_e.Binary(Opcode.LtU, Imm(at.CanonSlot, IrTypes.Word), R(count), IrType.I32), read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(ReadRef(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true)));
+        _e.CopyTo(result, R(ReadEntry(_e, table, (long)(at.CanonSlot + 1) * DescriptorLayout.WordBytes)));
         _e.Jump(end);
         _e.SetBlock(end);
         return result;
@@ -3446,7 +3446,7 @@ public sealed partial class Lowering
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(run, read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(_e.Load(IrTypes.Word, run, (long)index * _t.WordSize)));
+        _e.CopyTo(result, R(ReadEntry(_e, run, (long)index * DescriptorLayout.WordBytes)));
         _e.Jump(end);
         _e.SetBlock(end);
         return R(result);
@@ -3459,7 +3459,7 @@ public sealed partial class Lowering
         VReg vt = _e.Load(IrTypes.Word, self, 0);
         VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
         VReg table = ReadRef(_e, context, (long)ContextDepth(owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
-        return ReadRef(_e, table, (long)(entry + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true);
+        return ReadEntry(_e, table, (long)(entry + 1) * DescriptorLayout.WordBytes);
     }
 
     /// <summary>
@@ -3489,7 +3489,7 @@ public sealed partial class Lowering
             _e.CopyTo(handed, Imm(0, IrTypes.Word));
             _e.Branch(_needDictionary, has, done);
             _e.SetBlock(has);
-            _e.CopyTo(handed, R(_e.Binary(Opcode.Add, _needDictionary, (long)call.HiddenNeedBase * _t.WordSize)));
+            _e.CopyTo(handed, R(_e.Binary(Opcode.Add, _needDictionary, (long)call.HiddenNeedBase * DescriptorLayout.WordBytes)));
             _e.Jump(done);
             _e.SetBlock(done);
             return R(handed);
@@ -3511,7 +3511,6 @@ public sealed partial class Lowering
         {
             return Imm(0, IrTypes.Word);
         }
-        int w = _t.WordSize;
         int start = 2 * parameters + call.HiddenNeedBase;
         VReg vt = _e.Load(IrTypes.Word, from, 0);
         VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
@@ -3524,7 +3523,7 @@ public sealed partial class Lowering
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(_e.Binary(Opcode.LtU, Imm(start + needs.Count - 1, IrTypes.Word), R(count), IrType.I32), holds, end);
         _e.SetBlock(holds);
-        _e.CopyTo(result, R(_e.Binary(Opcode.Add, table, (long)(1 + start) * w)));
+        _e.CopyTo(result, R(_e.Binary(Opcode.Add, table, (long)(1 + start) * DescriptorLayout.WordBytes)));
         _e.Jump(end);
         _e.SetBlock(end);
         return R(result);
@@ -3543,7 +3542,7 @@ public sealed partial class Lowering
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(_needDictionary!, read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(_e.Load(IrTypes.Word, _needDictionary!, (long)slot * _t.WordSize)));
+        _e.CopyTo(result, R(ReadEntry(_e, _needDictionary!, (long)slot * DescriptorLayout.WordBytes)));
         _e.Jump(end);
         _e.SetBlock(end);
         return result;
@@ -3614,7 +3613,7 @@ public sealed partial class Lowering
             VReg vt = _e.Load(IrTypes.Word, contextSelf, 0);
             VReg context = ReadRef(_e, vt, AtAnchor(DescTypeContext), DataField.Same, nullable: true);
             VReg table = ReadRef(_e, context, (long)ContextDepth(running.Owner) * DescriptorLayout.WordBytes, DataField.Same, nullable: true);
-            return R(ReadRef(_e, table, (long)(2 * t.CanonParam + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true));
+            return R(ReadEntry(_e, table, (long)(2 * t.CanonParam + 1) * DescriptorLayout.WordBytes));
         }
         return statics && ShapeDescriptor(t) is string named ? R(_e.Address(named)) : Imm(0, IrTypes.Word);
     }

@@ -194,7 +194,7 @@ internal static class ObjectData
                         DataField.Code => DescriptorLayout.FieldKind.Code,
                         _ => DescriptorLayout.FieldKind.Same,
                     };
-                    int pending = DescriptorLayout.Pending(r.Offset - d.AnchorOffset, kind);
+                    int pending = DescriptorLayout.Pending(r.Offset - d.AnchorOf(r.Offset), kind);
                     int at = (int)offset + r.Offset;
                     for (int i = 0; i < 4; i++) s.Bytes[at + i] = (byte)(pending >> (8 * i));
                     s.Relocs.Add(new Relocation(at, r.Symbol, r.Addend, RelocKind.MetaRef));

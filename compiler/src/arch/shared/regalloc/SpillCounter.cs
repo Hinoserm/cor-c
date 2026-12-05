@@ -99,6 +99,6 @@ public sealed class SpillCounter
     {
         Align = d.Align, ReadOnly = d.ReadOnly, HasHeader = d.HasHeader, Exported = d.Exported, Coalescible = d.Coalescible, NoReferences = noReferences || d.NoReferences,
         Volatile = true, FromLibrary = d.FromLibrary, SystemCode = d.SystemCode, SourcePath = d.SourcePath, SourceFile = d.SourceFile,
-        Line = d.Line, Display = d.Display, SharedCopies = d.SharedCopies, Metadata = d.Metadata, Descriptor = d.Descriptor,
+        Line = d.Line, Display = d.Display, SharedCopies = d.SharedCopies, Metadata = d.Metadata, Descriptor = d.Descriptor, SelfRelative = d.SelfRelative,
     };
 }

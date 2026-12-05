@@ -23502,7 +23502,6 @@ public class Exception
         _frames = frames;
     }
 
-
     /// A trace given before the throw, which the throw then keeps: a null
     /// dereference is thrown by the runtime (Runtime.NullFault) on behalf of
     /// the instruction that faulted, and the trace is that instruction's.

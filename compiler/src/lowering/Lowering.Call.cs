@@ -124,7 +124,7 @@ public sealed partial class Lowering
         _e.CopyTo(result, Imm(0, IrTypes.Word));
         _e.Branch(_e.Binary(Opcode.LtU, Imm(slot, IrTypes.Word), R(count), IrType.I32), read, end);
         _e.SetBlock(read);
-        _e.CopyTo(result, R(ReadRef(_e, table, (long)(slot + 1) * DescriptorLayout.WordBytes, DataField.Identity, nullable: true)));
+        _e.CopyTo(result, R(ReadEntry(_e, table, (long)(slot + 1) * DescriptorLayout.WordBytes)));
         _e.Jump(end);
         _e.SetBlock(end);
         return result;

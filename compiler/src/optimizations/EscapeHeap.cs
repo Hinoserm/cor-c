@@ -339,7 +339,7 @@ public sealed partial class Escape
     private static bool IntoThrown(Function g, VReg r)
     {
         if (g.Params.Count == 0 || !g.Name.StartsWith("m_Exception_Thrown$_", StringComparison.Ordinal)
-            && !g.Name.StartsWith("m_Runtime_Capture_5_", StringComparison.Ordinal) && !g.Name.StartsWith("m_Exception_Placed$_", StringComparison.Ordinal)
+            && !g.Name.StartsWith("m_Runtime_Capture_4_", StringComparison.Ordinal) && !g.Name.StartsWith("m_Exception_Placed$_", StringComparison.Ordinal)
             && !g.Name.StartsWith("m_Exception_Reserve$_", StringComparison.Ordinal)) return false;
         RegisterWrites writes = new(g);
         HashSet<VReg> seen = new();
