@@ -4,6 +4,7 @@
 // words 96x80
 // split 96x48
 // whole 208x16
+// whole then a break 208x48 / under WordEllipsis 208x32
 // breaks 8x64 / 8x48
 // tabs 72x16 / 24x16
 // empty 0x0
@@ -15,7 +16,8 @@
 // is dropped. A trailing space that fitted stays on a left-aligned line and
 // counts in its width; a centred line drops it. Under TextBoxControl (the
 // edit control's way, a message box's and .NET Label's) a word too long
-// for a line is broken at the edge, otherwise it runs past it. CR, LF, CR
+// for a line is broken at the edge, otherwise it runs past it (and a
+// line break right after it then makes an empty line). CR, LF, CR
 // LF and LF CR each end a line once; a last line break adds no empty line.
 // Tabs reach every eight average widths under ExpandTabs. The System face
 // is eight pixels a character and sixteen rows.
@@ -39,6 +41,10 @@ static class Program
         Console.WriteLine("words " + M("The dynamic link library comdlx32.dll could not be found", 100, wrap));
         Console.WriteLine("split " + M("abcdefghijklmnopqrstuvwxyz", 100, wrap));
         Console.WriteLine("whole " + M("abcdefghijklmnopqrstuvwxyz", 100, TextFormatFlags.WordBreak));
+        // A word left whole past the edge, then a line break: the break makes
+        // an empty line of its own, except under WordEllipsis.
+        Console.WriteLine("whole then a break " + M("abcdefghijklmnopqrstuvwxyz\nfoo", 100, TextFormatFlags.WordBreak)
+            + " / under WordEllipsis " + M("abcdefghijklmnopqrstuvwxyz\nfoo", 100, TextFormatFlags.WordBreak | TextFormatFlags.WordEllipsis));
         Console.WriteLine("breaks " + M("a\r\nb\n\rc\rd\n", 100, wrap) + " / " + M("a\n\nb", 100, wrap));
         Console.WriteLine("tabs " + M("a\tb", 0, TextFormatFlags.ExpandTabs) + " / " + M("a\tb", 0, TextFormatFlags.Default));
         Console.WriteLine("empty " + M("", 100, wrap));

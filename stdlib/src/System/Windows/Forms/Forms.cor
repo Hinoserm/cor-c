@@ -2750,13 +2750,18 @@ public static class MessageBox
     public static DialogResult Show(IWin32Window? owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon) { return Show(text, caption, buttons, icon); }
 
     /// Message boxes up at once: each one further is placed a caption
-    /// button's width and height on from the centre (the desktop's count
-    /// user32 reads at 0x77E2B8D1).
+    /// button's width and height on from the centre. user32 reads the
+    /// count the desktop keeps (0x77E2B8D1, pDeskInfo+0x68), which win32k
+    /// raises as each box takes WM_INITDIALOG (SetMsgBox, 0xA0069B5B):
+    /// the box being laid out is not in it yet, nor is it here.
     static int _open;
 
     /// Every button name user32 has (win32k's message table, 0xB7..0xC1):
     /// the longest of them by characters sets the narrowest a button gets.
     static readonly string[] AllNames = new string[] { "OK", "Cancel", "&Abort", "&Retry", "&Ignore", "&Yes", "&No", "&Close", "Help", "&Try Again", "&Continue" };
+
+    /// The box laid out for no other box up.
+    internal static Form Build(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon) { return Build(text, caption, buttons, icon, 0); }
 
     /// <summary>
     /// THE BOX AS USER32 LAYS IT OUT (SoftModalMessageBox 0x77E2B5CF), as a
@@ -2778,9 +2783,8 @@ public static class MessageBox
     /// area and kept on it. Every place goes through dialog units and back,
     /// rounded each way, as the dialog template carries it (MB_AddItem
     /// 0x77E2BEED, MB_UpdateDlgHdr 0x77E2BCEB).
+    /// `nested` is how many message boxes are up already.
     /// </summary>
-    internal static Form Build(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon) { return Build(text, caption, buttons, icon, 0); }
-
     internal static Form Build(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, int nested)
     {
         Form box = new Form();
@@ -2802,6 +2806,8 @@ public static class MessageBox
         int margins = (7 * cx + 2) / 4 * 2;
 
         string[] names = Names(buttons);
+        // win32k's rule (0xA00A3C4D): the first name of the most characters
+        // (wcslen), measured as stored, "&" and all, and two widths of "0".
         string longest = AllNames[0];
         foreach (string name in AllNames) { if (name.Length > longest.Length) { longest = name; } }
         int buttonW = (50 * cx + 2) / 4, named = font.TextWidth(longest) + 2 * font.TextWidth("0");
@@ -2829,14 +2835,22 @@ public static class MessageBox
         }
 
         // Centred on the area, a step on for each box already up, and kept
-        // on it: left and top edges first, then right and bottom.
+        // on it (0x77E2B8E0..0x77E2B948): left and top edges first, then
+        // right and bottom, those an edge's width in (SM_CXEDGE, SM_CYEDGE);
+        // a box that would then start above the area goes up from the
+        // monitor's own bottom (0x77E492FB).
         int windowW = clientW + frameW, windowH = clientH + frameH;
+        Size edge = SystemInformation.Border3DSize;
         int x = (area.X + area.X + area.Width - windowW) / 2 + captionButton.Width * nested;
         int y = (area.Y + area.Y + area.Height - windowH) / 2 + captionButton.Height * nested;
         if (x < area.X) { x = area.X; }
         if (y < area.Y) { y = area.Y; }
-        if (x + windowW > area.X + area.Width) { x = area.X + area.Width - windowW; }
-        if (y + windowH > area.Y + area.Height) { y = area.Y + area.Height - windowH; }
+        if (x + windowW > area.X + area.Width) { x = area.X + area.Width - edge.Width - windowW; }
+        if (y + windowH > area.Y + area.Height)
+        {
+            y = area.Y + area.Height - windowH - edge.Height;
+            if (y < area.Y) { Rectangle monitor = Screen.PrimaryScreen.Bounds; y = monitor.Y + monitor.Height - windowH - edge.Height; }
+        }
 
         int left = frameW / 2, top = frameH - frameW / 2;
         int placedW = Across(clientW, cx), placedH = Down(clientH, cy);
@@ -3029,19 +3043,27 @@ public static class TextRenderer
                     }
                     if (split)
                     {
-                        int fit = 1;
-                        while (i + fit < pieceEnd && PieceWidth(text, i, fit + 1, font, 0, stop) <= width) { fit++; }
+                        // The most characters that fit, at least one, found
+                        // by halving (as 0x77E372E0 does).
+                        int fit = 1, over = pieceEnd - i;
+                        while (over - fit > 1)
+                        {
+                            int mid = (fit + over) / 2;
+                            if (PieceWidth(text, i, mid, font, 0, stop) <= width) { fit = mid; } else { over = mid; }
+                        }
                         x = PieceWidth(text, i, fit, font, 0, stop);
                         end = i + fit;
                         next = end;
                         break;
                     }
-                    // Whole, past the edge: the line is this piece alone,
-                    // and a line break right after it is this line's own.
+                    // Whole, past the edge: the line is this piece alone.
+                    // Only under WordEllipsis is a line break right after it
+                    // this line's own (0x77E2578F); otherwise the break
+                    // makes a line of its own, an empty one (0x77E25784).
                     x = wide;
                     end = pieceEnd;
                     next = pieceEnd;
-                    if (next < n && (text[next] == '\r' || text[next] == '\n')) { next = Break(text, next); }
+                    if ((flags & TextFormatFlags.WordEllipsis) != 0 && next < n && (text[next] == '\r' || text[next] == '\n')) { next = Break(text, next); }
                     else { wrapped = true; }
                     break;
                 }
@@ -3212,6 +3234,14 @@ public class Label : Control
     /// The text as drawn: without its access-key markers when it has them.
     string Shown { get { return _useMnemonic ? ControlPaint.StripMnemonic(Text) : Text; } }
 
+    // The lines last laid out, and what they were laid out from: a paint
+    // with the same text, width, flags and font draws them again.
+    int[]? _laidOut;
+    string? _laidText;
+    int _laidWidth;
+    TextFormatFlags _laidFlags;
+    Font? _laidFont;
+
     /// <summary>
     /// How .NET's Label draws its text (ControlPaint.CreateTextFormatFlags):
     /// TextBoxControl | WordBreak and the alignment's horizontal bits, so a
@@ -3243,7 +3273,13 @@ public class Label : Control
         Font font = Font;
         string shown = Shown;
         TextFormatFlags flags = Flags;
-        int[] lines = TextRenderer.Lines(shown, font, AutoSize ? 0 : Width, flags);
+        int width = AutoSize ? 0 : Width;
+        if (_laidOut == null || _laidText != shown || _laidWidth != width || _laidFlags != flags || !ReferenceEquals(_laidFont, font))
+        {
+            _laidOut = TextRenderer.Lines(shown, font, width, flags);
+            _laidText = shown; _laidWidth = width; _laidFlags = flags; _laidFont = font;
+        }
+        int[] lines = _laidOut;
         int count = lines[0], line = font.Height, high = count * line;
         int top = TextAlign == ContentAlignment.MiddleLeft || TextAlign == ContentAlignment.MiddleCenter || TextAlign == ContentAlignment.MiddleRight ? (Height - high) / 2
                 : TextAlign == ContentAlignment.BottomLeft || TextAlign == ContentAlignment.BottomCenter || TextAlign == ContentAlignment.BottomRight ? Height - high : 0;

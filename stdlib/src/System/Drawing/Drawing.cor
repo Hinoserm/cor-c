@@ -535,7 +535,8 @@ public class Font : IDisposable
     /// in (eight of them a stop, DrawTextExWorker's setup 0x77E2527C). A
     /// raster face states it, dfAvgWidth (at most its widest glyph, as the
     /// font mapper clamps it), times its stretch and one more for a made-up
-    /// bold, which widens every glyph by one; any other face answers
+    /// bold, which widens every glyph by one; a TrueType face states OS/2's
+    /// xAvgCharWidth, scaled; a face that states none answers
     /// <see cref="DialogUnitWidth"/>, an average of its real glyphs.
     /// </summary>
     internal int AverageCharWidth
@@ -545,7 +546,10 @@ public class Font : IDisposable
             SizedFace? s = Scaled;
             if (s == null) { return 8; }
             BitmapFontSize? raster = s as BitmapFontSize;
-            return raster != null ? raster.AverageWidth : DialogUnitWidth;
+            if (raster != null) { return raster.AverageWidth; }
+            TrueTypeSize? outline = s as TrueTypeSize;
+            int stated = outline != null ? outline.AverageWidth : 0;
+            return stated > 0 ? stated : DialogUnitWidth;
         }
     }
 

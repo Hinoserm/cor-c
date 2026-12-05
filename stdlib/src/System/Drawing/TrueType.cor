@@ -160,6 +160,7 @@ public class TrueTypeFace : FontFace
     public int UnitsPerEm;
     public int GlyphCount;
     public int Ascender, Descender, LineGap;
+    public int AverageCharWidth;
 
     // What the hinter needs to size its machine, from maxp.
     public int MaxPoints, MaxContours, MaxCompositePoints, MaxCompositeContours;
@@ -247,6 +248,12 @@ public class TrueTypeFace : FontFace
         Descender = S16(_hhea + 6);
         LineGap = S16(_hhea + 8);
         _metricCount = U16(_hhea + 34);
+
+        // OS/2's xAvgCharWidth, font units: TEXTMETRIC's tmAveCharWidth
+        // once scaled (0 where the face has no OS/2 table).
+        int os2Length;
+        int os2 = Table("OS/2", out os2Length);
+        AverageCharWidth = os2 != 0 && os2Length >= 4 ? S16(os2 + 2) : 0;
 
         GlyphCount = U16(_maxp + 4);
         MaxPoints = U16(_maxp + 6);
@@ -3223,6 +3230,17 @@ public class TrueTypeSize : SizedFace
     }
 
     public override int PixelsPerEm { get { return _ppem; } }
+
+    /// tmAveCharWidth at this size: OS/2's xAvgCharWidth scaled to the em
+    /// and rounded; 0 where the face states none.
+    public int AverageWidth
+    {
+        get
+        {
+            int units = _face.AverageCharWidth, upem = _face.UnitsPerEm;
+            return units > 0 && upem > 0 ? (units * _ppem + upem / 2) / upem : 0;
+        }
+    }
 
     /// Whether the face's own programs ran: false when it has none, or
     /// when one of them failed and the outline is being drawn unfitted.

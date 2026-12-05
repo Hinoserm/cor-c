@@ -47,6 +47,10 @@ public sealed class BitmapFontFace : FontFace
 
     public int GlyphCount { get { return Widths.Length; } }
 
+    /// dfAvgWidth, no wider than the widest glyph: the average the font
+    /// mapper scores widths by and TEXTMETRIC states.
+    public int AverageClamped { get { return AvgWidth < CxMax ? AvgWidth : CxMax; } }
+
     /// dfMaxWidth, or the widest glyph where one is wider; found once.
     public int CxMax
     {
@@ -437,7 +441,7 @@ public sealed class BitmapFontSize : SizedFace
             // ACROSS: by the width asked, else as far as down.
             if (width != 0)
             {
-                int average = face.AvgWidth < face.CxMax ? face.AvgWidth : face.CxMax;
+                int average = face.AverageClamped;
                 if (average < 1) average = 1;
                 if (width > average)
                 {
@@ -530,8 +534,7 @@ public sealed class BitmapFontSize : SizedFace
     {
         get
         {
-            int average = _face.AvgWidth < _face.CxMax ? _face.AvgWidth : _face.CxMax;
-            return average * Xs + (Bold ? 1 : 0);
+            return _face.AverageClamped * Xs + (Bold ? 1 : 0);
         }
     }
 
