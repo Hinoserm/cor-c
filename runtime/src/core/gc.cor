@@ -902,6 +902,20 @@ public static class Gc
                                 SayNumber("gc verify:   old block's header ", word);
                                 SayNumber("gc verify:   old block held last cycle ", WasHeld(block) ? 1 : 0);
                                 SayNumber("gc verify:   young block's size ", seen & SizeMask);
+                                // WHICH CYCLES VOUCH FOR EACH, and what the free journal
+                                // knows: an old block whose references were never read
+                                // was stamped old by a sweep after a mark no scan
+                                // followed, and these say which cycle and which path.
+                                SayNumber("gc verify:   young block's vtable ", Sys.ReadAddress(target + HeaderBytes));
+                                SayNumber("gc verify:   old block's chunk stamp ", HeapChunks.MarkCycle(HeapChunks.Of(block)));
+                                SayNumber("gc verify:   young block's chunk stamp ", HeapChunks.MarkCycle(home));
+                                SayNumber("gc verify:   cycle ", _cycle);
+                                SayNumber("gc verify:   last major ", _lastMajor);
+                                SayNumber("gc verify:   last completed ", _lastCompleted);
+                                SayNumber("gc verify:   concurrent ", _concurrent ? 1 : 0);
+                                SayNumber("gc verify:   rescan passes so far ", RescanPasses);
+                                SayFreed("gc verify:   old block", block + HeaderBytes);
+                                SayFreed("gc verify:   young block", target + HeaderBytes);
                                 _verifyReports = _verifyReports + 1;
                             }
                         }
