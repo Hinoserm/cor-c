@@ -1,0 +1,20 @@
+// test: an integer constant handed for a pointer parameter is refused
+// expect-compile-error: byte*
+//
+// The overload test asked the constant conversion, which took `byte*` for
+// `byte`: `F(0)` called F(byte*) with address 0 by another name. Only null
+// is a pointer without a cast (C# 23.5.1).
+
+using System;
+
+static unsafe class P
+{
+    static int F(byte* p) => p == null ? 0 : 1;
+
+    static int Main()
+    {
+        Console.WriteLine(F(null) + F((byte*)1));
+        Console.WriteLine(F(0));
+        return 0;
+    }
+}

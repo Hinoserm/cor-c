@@ -2506,6 +2506,7 @@ public static partial class Runtime
                 nuint end = block + (word & ~(nuint)15);
                 Sys.WriteAddress(block, (word & ~(nuint)15) | ManualFree | ManualChecked);
                 for (nuint p = block + 2 * w; p + 4 <= end; p = p + 4) Sys.Write32(p, ManualPoison);
+                Gc.Frees = Gc.Frees + 1;
             }
             ManualUnlock(lockAt);
             return;
@@ -2517,6 +2518,11 @@ public static partial class Runtime
             Sys.WriteAddress(block, size | ManualFree);
             Sys.WriteAddress(block + 2 * w, Sys.ReadAddress(list));
             Sys.WriteAddress(list, block);
+            // COUNTED AS THE COLLECTOR'S HEAP COUNTS ITS OWN (Gc.Frees): every
+            // free the program made, whichever heap took it. A program that
+            // needs no collector has its frees here (Gc.Free retargeted,
+            // Escape), and left uncounted they read as none made (670).
+            Gc.Frees = Gc.Frees + 1;
         }
         ManualUnlock(lockAt);
     }

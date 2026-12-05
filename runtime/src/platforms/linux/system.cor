@@ -382,10 +382,41 @@ public static class Platform
     /// As Map: Linux unmaps any page range of a mapping, so how it comes back is no word of its.
     public static nuint MapPieces(nuint bytes, nuint piece) { return Map(bytes); }
 
-    /// Memory within reach of the image's code (Meta, Gc.RevokedVtable): Map's,
-    /// which the caller checks is near enough. (Nothing in user space revokes:
-    /// only a kernel unloads a module.)
-    public static nuint MapNearCode(nuint bytes) { return Map(bytes); }
+    /// MEMORY WITHIN REACH OF THE IMAGE'S CODE, as a relative slot needs
+    /// (within 2 GiB; Meta, Gc.RevokedVtable): on x86-64, mmap told where to
+    /// put it, at steps of 64 MiB above and below the code, until an answer
+    /// lands in reach -- the kernel takes a hint where the range is free and
+    /// puts the mapping elsewhere where it is not, so each answer is checked
+    /// and one out of reach given back. A user program revokes too (Gc.Revoke,
+    /// test 1268); Map's mapping, near the top of the address space, was out
+    /// of reach of a program's code near its bottom, and every revoke failed.
+    /// On i386 every address is in reach. Map's where no hint lands (the
+    /// caller checks, and answers that it made none).
+    public static nuint MapNearCode(nuint bytes)
+    {
+#if TARGET_64BIT
+        nuint code = Sys.AddressOf(MapNearCode);
+        const nuint Step = 0x4000000;
+        const long Reach = 0x7FFF0000;
+        for (nuint k = 1; k < 31; k++)
+        {
+            for (int side = 0; side < 2; side++)
+            {
+                if (side == 1 && code < k * Step + 0x10000) continue;
+                nuint hint = (side == 0 ? code + k * Step : code - k * Step) & ~(nuint)0xFFFF;
+                // PROT_READ | PROT_WRITE = 3; MAP_PRIVATE | MAP_ANONYMOUS = 0x22, no MAP_FIXED: a hint.
+                SyscallWord got = Sys.Syscall(LinuxCall.Mmap, (SyscallWord)hint, (SyscallWord)bytes, 3, 0x22, SyscallRegister.MinusOne, 0);
+                if (Err.Failed(got)) continue;
+                nuint at = (nuint)got;
+                long distance = (long)at - (long)code;
+                long far = (long)(at + bytes) - (long)code;
+                if (distance > -Reach && distance < Reach && far > -Reach && far < Reach) return at;
+                Unmap(at, bytes);
+            }
+        }
+#endif
+        return Map(bytes);
+    }
 
     public static nuint Map(nuint bytes)
     {

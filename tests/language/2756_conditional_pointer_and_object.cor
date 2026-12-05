@@ -1,0 +1,22 @@
+// test: a conditional of a pointer and an object is refused
+// expect-compile-error: int*
+//
+// `c ? p : o` joined a pointer arm and an object arm as object, the pointer
+// never converted -- a word that was an address read as a reference. No
+// pointer is an object (C#'s CS0029, CS0173 for the conditional).
+
+using System;
+
+static unsafe class P
+{
+    static int Main()
+    {
+        int x = 1;
+        int* p = &x;
+        object o = "none";
+        bool c = x == 1;
+        object j = c ? p : o;
+        Console.WriteLine(j);
+        return 0;
+    }
+}

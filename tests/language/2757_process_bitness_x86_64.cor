@@ -1,0 +1,29 @@
+// test: process_bitness_x86_64
+// only-target: x86-64
+// expect-exit: 0
+// expect-output:
+// 64-bit process True
+// architecture X64 linux-x64
+// pointer 8
+// os agrees True
+//
+// What a program learns of the image it runs as: this target is x86-64, so
+// Environment.Is64BitProcess is true, RuntimeInformation says X64 and
+// linux-x64, and a pointer is eight bytes (740 asks the same on x86).
+// Is64BitOperatingSystem is the kernel's answer, and must agree with
+// OSArchitecture.
+
+using System;
+using System.Runtime.InteropServices;
+
+static class Program
+{
+    static void Main()
+    {
+        Console.WriteLine("64-bit process " + Environment.Is64BitProcess);
+        Console.WriteLine("architecture " + RuntimeInformation.ProcessArchitecture + " " + RuntimeInformation.RuntimeIdentifier);
+        Console.WriteLine("pointer " + IntPtr.Size);
+        Architecture os = RuntimeInformation.OSArchitecture;
+        Console.WriteLine("os agrees " + (Environment.Is64BitOperatingSystem == (os == Architecture.X64 || os == Architecture.Arm64)));
+    }
+}

@@ -1,0 +1,24 @@
+// test: a conditional of an enum pointer and 0 is refused
+// expect-compile-error: E*
+//
+// `c ? p : 0` over an `E* p` took the pointer for an E, which 0 converts to,
+// and typed the conditional E*: an address 0 by another name. C# refuses
+// it; `c ? p : null` is the null pointer.
+
+using System;
+
+enum E { A, B }
+
+static unsafe class P
+{
+    static int Main()
+    {
+        E e = E.B;
+        E* p = &e;
+        bool c = e == E.B;
+        E* fine = c ? p : null;
+        E* q = c ? p : 0;
+        Console.WriteLine((int)*fine + (int)*q);
+        return 0;
+    }
+}

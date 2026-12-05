@@ -208,6 +208,111 @@ public static class Meta
 #else
     public const int SlotBytes = 4;
 #endif
+
+    /// A CLASS DESCRIPTOR'S HEAD COPIED WHOLE INTO ONE BLOCK, every reference
+    /// in reach wherever the block lies (ComClassTypes: a Type of its own per
+    /// COM class, as .NET's GetTypeFromCLSID answers). A relative reference
+    /// is a 32-bit distance, and a block far from the image -- the heap on
+    /// x86-64 -- could name none of the original's tables; copied byte for
+    /// byte, every one of them pointed nowhere. So the identity fields (the
+    /// display, the deep display's and the interface list's entries) go
+    /// through slots in the block, as a loader's imports do (bit 0), and the
+    /// tables the head names (its deep display, interface list, reference
+    /// map and name) are copied after them. No vtable: the copy is a type's
+    /// identity, never an object's descriptor. Words 10 and 11 (a class's
+    /// type context and owned-field map, read of objects, and no object is
+    /// of the copy) are kept where the original's are in reach, else null.
+    /// The bytes CloneInto writes; 0 for an interface or an array.
+    public static nuint CloneBytes(nuint start)
+    {
+        if (Int(start, DepthWord) < 0) return 0;
+        nuint deep = HeadRef(start, DeepDisplayWord), faces = HeadRef(start, InterfacesWord);
+        nuint map = HeadRef(start, RefMapWord), name = HeadRef(start, NameWord);
+        nuint deepCount = deep == 0 ? 0 : Count(deep), faceCount = faces == 0 ? 0 : Count(faces);
+        nuint bytes = (nuint)HeadBytes + ((nuint)InlineDisplay + deepCount + faceCount) * (nuint)WordSize.Bytes;
+        if (deep != 0) bytes += (nuint)EntriesAt + deepCount * (nuint)WordBytes;
+        if (faces != 0) bytes += (nuint)EntriesAt + faceCount * (nuint)WordBytes;
+        if (map != 0) bytes += (nuint)WordBytes + (Count(map) + 31) / 32 * 4;
+        if (name != 0) bytes += (nuint)WordBytes + Count(name);
+        return bytes;
+    }
+
+    /// Writes the copy CloneBytes measured into `block` (word-aligned, that
+    /// many bytes), and answers its start: the copy's Type.
+    public static nuint CloneInto(nuint start, nuint block)
+    {
+        nuint anchor = start + HeadBytes, at = block + HeadBytes;
+        // The head's integers as they are; every reference is written below.
+        for (nuint i = 0; i < (nuint)HeadBytes; i += 4) Sys.Write32(block + i, Sys.Read32(start + i));
+        nuint deep = HeadRef(start, DeepDisplayWord), faces = HeadRef(start, InterfacesWord);
+        nuint map = HeadRef(start, RefMapWord), name = HeadRef(start, NameWord);
+        nuint deepCount = deep == 0 ? 0 : Count(deep), faceCount = faces == 0 ? 0 : Count(faces);
+        nuint slot = at;
+        nuint table = at + ((nuint)InlineDisplay + deepCount + faceCount) * (nuint)WordSize.Bytes;
+        for (int d = 0; d < InlineDisplay; d++)
+            slot = PutIdentity(at, block + (nuint)(WordBytes * d), Identity(anchor, (nuint)(WordBytes * d) - HeadBytes), slot);
+        Sys.Write32(block + Head(DeepDisplayWord), 0);
+        if (deep != 0)
+        {
+            Sys.Write32(block + Head(DeepDisplayWord), (uint)(table - at));
+            Sys.Write32(table, (uint)deepCount);
+            for (nuint k = 0; k < deepCount; k++)
+                slot = PutIdentity(table, table + (nuint)EntriesAt + k * (nuint)WordBytes, Entry(deep, k), slot);
+            table += (nuint)EntriesAt + deepCount * (nuint)WordBytes;
+        }
+        Sys.Write32(block + Head(InterfacesWord), 0);
+        if (faces != 0)
+        {
+            Sys.Write32(block + Head(InterfacesWord), (uint)(table - at));
+            Sys.Write32(table, (uint)faceCount);
+            for (nuint k = 0; k < faceCount; k++)
+                slot = PutIdentity(table, table + (nuint)EntriesAt + k * (nuint)WordBytes, Entry(faces, k), slot);
+            table += (nuint)EntriesAt + faceCount * (nuint)WordBytes;
+        }
+        Sys.Write32(block + Head(RefMapWord), 0);
+        if (map != 0)
+        {
+            nuint mapBytes = (nuint)WordBytes + (Count(map) + 31) / 32 * 4;
+            Sys.Write32(block + Head(RefMapWord), (uint)(table - at));
+            for (nuint i = 0; i < mapBytes; i++) Sys.Write8(table + i, Sys.Read8(map + i));
+            table += mapBytes;
+        }
+        Sys.Write32(block + Head(NameWord), 0);
+        if (name != 0)
+        {
+            nuint nameBytes = (nuint)WordBytes + Count(name);
+            Sys.Write32(block + Head(NameWord), (uint)(table - at));
+            for (nuint i = 0; i < nameBytes; i++) Sys.Write8(table + i, Sys.Read8(name + i));
+            table += nameBytes;
+        }
+        PutInReach(at, block + Head(ElementWord), HeadRef(start, ElementWord));
+        PutInReach(at, block + Head(OwnedMapWord), HeadRef(start, OwnedMapWord));
+        return block;
+    }
+
+    /// An identity field at `field`, measured from `from`, naming `target`
+    /// through the slot at `slot`: the next slot.
+    static nuint PutIdentity(nuint from, nuint field, nuint target, nuint slot)
+    {
+        if (target == 0) { Sys.Write32(field, 0); return slot; }
+        Sys.WriteAddress(slot, target);
+        Sys.Write32(field, (uint)(slot - from + 1));
+        return slot + (nuint)WordSize.Bytes;
+    }
+
+    /// A same-image field at `field`, measured from `from`, naming `target`
+    /// where a 32-bit distance reaches it (always on i386, whose distances
+    /// wrap), else null.
+    static void PutInReach(nuint from, nuint field, nuint target)
+    {
+        Sys.Write32(field, 0);
+        if (target == 0) return;
+#if TARGET_64BIT
+        long distance = (long)target - (long)from;
+        if (distance > 0x7FFFFFFF || distance < -0x7FFFFFFF) return;
+#endif
+        Sys.Write32(field, (uint)(target - from));
+    }
 }
 
 public static class Gc

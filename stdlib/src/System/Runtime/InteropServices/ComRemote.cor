@@ -1767,7 +1767,9 @@ namespace System.Runtime.InteropServices
 
         /// A Type for the class: a copy of System.__ComObject's descriptor
         /// (FullName "System.__ComObject", as .NET's are), told apart from
-        /// every other class's by its address.
+        /// every other class's by its address -- copied whole with its tables
+        /// (Meta.CloneInto), since its references are distances from where it
+        /// lies, and a byte copy's named nothing.
         ///
         /// THE DESCRIPTOR'S OWN WORD, handed to Sys.Word as the Type it is
         /// and taken back with Sys.As: a Type cast to object is its one
@@ -1785,9 +1787,8 @@ namespace System.Runtime.InteropServices
                 Type? had;
                 if (_byClsid.TryGetValue(key, out had) && had != null) return had;
                 nuint original = (nuint)Sys.Word(typeof(System.__ComObject));
-                int bytes = 12 * WordSize.Bytes;
-                nuint copy = MarshalHeap.Alloc((nuint)bytes);
-                for (int i = 0; i < bytes; i++) Sys.Write8(copy + (nuint)i, Sys.Read8(original + (nuint)i));
+                nuint bytes = Meta.CloneBytes(original);
+                nuint copy = Meta.CloneInto(original, MarshalHeap.Alloc(bytes));
                 Type made = Sys.As<Type>(copy);
                 // KEYED BY THE WORD ClsidOf READS, Sys.Word's: the address
                 // as a signed word widens with its sign, and a 32-bit

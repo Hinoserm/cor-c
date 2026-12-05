@@ -3495,8 +3495,7 @@ public sealed partial class Binder
     // symbol (Type.PointerTo), and `byte* p = 0`, `F(0)` for a `byte*`, an
     // `E*` taking 0 as an enum and `c ? p : 0` all converted (C# 23.5.1:
     // only null is a pointer without a cast).
-    private static bool ConstantConverts(Type from, long value, Type to) => from.IsPointer || to.IsPointer ? false
-        : to.Symbol is { Kind: TypeKind.Enum }
+    private static bool ConstantConverts(Type from, long value, Type to) => !to.IsPointer && (to.Symbol is { Kind: TypeKind.Enum }
         ? value == 0 && from.IsInteger && from.Symbol is null && from.Prim != Prim.Char
         // An enum's constant is no number's (C# 10.2): it takes a cast.
         : from.Symbol is null && to.Prim != Prim.Char && from.Prim switch
@@ -3504,7 +3503,7 @@ public sealed partial class Binder
         Prim.I32 => to.Prim == Prim.U64 ? value >= 0 : Fits(value, to),
         Prim.I64 => to.Prim == Prim.U64 && value >= 0,
         _ => false,
-    };
+    });
 
     /// <summary>
     /// Whether an integer constant expression reaches `want` implicitly: by
@@ -20085,8 +20084,10 @@ public sealed partial class Binder
                 // goes to no number by itself: `c ? 0 : Color.Blue` is a
                 // Color, Red when c holds. Any other number against an enum
                 // is no conversion at all and is refused below.
-                bool enumA = a2.Symbol is { Kind: TypeKind.Enum } && !a2.IsNullableValue;
-                bool enumB = b2.Symbol is { Kind: TypeKind.Enum } && !b2.IsNullableValue;
+                // Not an `E*`, which keeps E's symbol (Type.PointerTo) and is
+                // no enum: only null is a pointer without a cast.
+                bool enumA = a2.Symbol is { Kind: TypeKind.Enum } && !a2.IsNullableValue && !a2.IsPointer;
+                bool enumB = b2.Symbol is { Kind: TypeKind.Enum } && !b2.IsNullableValue && !b2.IsPointer;
                 if (enumA != enumB)
                 {
                     if (enumA && b2.IsInteger && ConstantValue(c2.Else, _thisType) is 0) return a2;
@@ -20184,9 +20185,11 @@ public sealed partial class Binder
                 // (C# 12.18) -- `b ? x : "none"` over an object x is an object,
                 // and taken for the string the other arm is, Console.WriteLine
                 // printed the int x held as the characters of a string.
-                bool objectA = a2 is { Prim: Prim.Any, Symbol: null, IsArray: false, CanonParam: -1, Dynamic: false };
-                bool objectB = b2 is { Prim: Prim.Any, Symbol: null, IsArray: false, CanonParam: -1, Dynamic: false };
-                if (objectA != objectB)
+                // Neither arm a pointer, which is no object (CS0029) -- nor a
+                // word's pointer in a shared copy, Prim.Any as it is.
+                bool objectA = a2 is { Prim: Prim.Any, Symbol: null, IsArray: false, IsPointer: false, CanonParam: -1, Dynamic: false };
+                bool objectB = b2 is { Prim: Prim.Any, Symbol: null, IsArray: false, IsPointer: false, CanonParam: -1, Dynamic: false };
+                if (objectA != objectB && !a2.IsPointer && !b2.IsPointer)
                 {
                     return objectA ? Joined(a2) : Joined(b2);
                 }
