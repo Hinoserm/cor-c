@@ -1,4 +1,4 @@
-// test: TextBox.MaxLength as .NET's
+// test: TextBox.MaxLength as .NET's and the edit control's
 // expect-exit: 0
 // expect-output:
 // 32767
@@ -7,12 +7,23 @@
 // ArgumentOutOfRangeException
 // 80
 // abcdef
+// typed abc
+// over a selection abX
+// over all of a longer text Y
+// no limit abcdefgh
 //
 // .NET's MaxLength: 32767 until set, 0 for no limit, a negative value
 // refused and the old one kept; text the program sets is never cut to it.
+// Typing (EDIT_EM_ReplaceSel): the selection is deleted, and the character
+// goes in only if the text then has room.
 
 using System;
 using System.Windows.Forms;
+
+class Box : TextBox
+{
+    public void Type(string keys) { foreach (char c in keys) OnKeyPress(new KeyPressEventArgs(c)); }
+}
 
 static class Program
 {
@@ -30,5 +41,23 @@ static class Program
         t.MaxLength = 3;
         t.Text = "abcdef";
         Console.WriteLine(t.Text);
+
+        Box b = new Box();
+        b.MaxLength = 3;
+        b.Type("abcd");
+        Console.WriteLine("typed " + b.Text);
+        b.Select(2, 1);
+        b.Type("XZ");
+        Console.WriteLine("over a selection " + b.Text);
+        b.Text = "abcdef";
+        b.SelectAll();
+        b.Type("Y");
+        // Six characters selected, three allowed: the selection goes, and
+        // the empty box has room for the Y.
+        Console.WriteLine("over all of a longer text " + b.Text);
+        Box free = new Box();
+        free.MaxLength = 0;
+        free.Type("abcdefgh");
+        Console.WriteLine("no limit " + free.Text);
     }
 }
