@@ -91,6 +91,7 @@ public enum SeatIoctl : long
     TrackKeys = 0x475500A0,                       // argument: SC_MOVE (0xF010) or SC_SIZE (0xF000)
     OwnerSet = 0x475500A1,                        // argument: the owner's handle; 0 for none
     EnabledSet = 0x475500A2,                      // argument: 1 enabled, 0 disabled
+    FrameMaximum = 0x475500A3,                    // argument: width | height << 16, 0 for no limit on that side
     FrameStyle = 0x4755003B,
     FrameExStyle = 0x4755003C,
     FrameIcon = 0x4755003D,
@@ -396,7 +397,7 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
         public string Title = "";
         public long FrameStyle, FrameExStyle;     // the frame the seat draws for it (SetFrame)
         public int[]? FrameIcon;
-        public int FrameMinWidth, FrameMinHeight;
+        public int FrameMinWidth, FrameMinHeight, FrameMaxWidth, FrameMaxHeight;
         public long MenuBar;                      // the tree that is its bar (SetMenuBar), 0 none
 
         public Kept Copy()
@@ -407,7 +408,7 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
             made.Shown = Shown; made.Desktop = Desktop; made.TopMost = TopMost; made.NoTaskbar = NoTaskbar; made.Minimized = Minimized;
             made.Title = Title;
             made.FrameStyle = FrameStyle; made.FrameExStyle = FrameExStyle; made.FrameIcon = FrameIcon;
-            made.FrameMinWidth = FrameMinWidth; made.FrameMinHeight = FrameMinHeight; made.MenuBar = MenuBar;
+            made.FrameMinWidth = FrameMinWidth; made.FrameMinHeight = FrameMinHeight; made.FrameMaxWidth = FrameMaxWidth; made.FrameMaxHeight = FrameMaxHeight; made.MenuBar = MenuBar;
             return made;
         }
     }
@@ -524,6 +525,7 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
                 Ioctl(SeatIoctl.FrameStyle, w.FrameStyle);
                 if (w.FrameIcon != null) SendFrameIcon(w.FrameIcon);
                 if (w.FrameMinWidth > 0) Ioctl(SeatIoctl.FrameMinimum, (w.FrameMinWidth & 0xFFFF) | (w.FrameMinHeight << 16));
+                if (w.FrameMaxWidth > 0 || w.FrameMaxHeight > 0) Ioctl(SeatIoctl.FrameMaximum, (w.FrameMaxWidth & 0xFFFF) | (w.FrameMaxHeight << 16));
             }
             if (w.MenuBar != 0) Ioctl(SeatIoctl.MenuBar, w.MenuBar);
             if (w.Desktop) Ioctl(SeatIoctl.Desktop, 0);
@@ -2332,6 +2334,18 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     {
         Flush(); Select(handle); Ioctl(SeatIoctl.FrameMinimum, (width & 0xFFFF) | (height << 16));
         lock (_keep) { Kept? k = Find(handle); if (k != null) { k.FrameMinWidth = width; k.FrameMinHeight = height; } }
+    }
+
+    /// <summary>
+    /// The largest the size loops make `handle` (WM_GETMINMAXINFO's
+    /// ptMaxTrackSize), the mouse's and the keyboard's: 0 on a side for no
+    /// limit there. The minimum wins over it where they cross, as in
+    /// Windows.
+    /// </summary>
+    public void SetFrameMaximum(int handle, int width, int height)
+    {
+        Flush(); Select(handle); Ioctl(SeatIoctl.FrameMaximum, (width & 0xFFFF) | (height << 16));
+        lock (_keep) { Kept? k = Find(handle); if (k != null) { k.FrameMaxWidth = width; k.FrameMaxHeight = height; } }
     }
 
     /// Where the client area sits inside a window with this frame, as

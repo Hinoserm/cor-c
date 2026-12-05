@@ -1785,6 +1785,67 @@ public class Form : ScrollableControl
     /// The least a size loop makes a form, SM_CXMINTRACK's kind of number.
     public const int MinimumWidth = 120, MinimumHeight = 60;
 
+    // .NET's MinimumSize and MaximumSize: Size.Empty, or 0 on a side, for
+    // no limit there.
+    Size _minimumSize = Size.Empty, _maximumSize = Size.Empty;
+    public event EventHandler? MinimumSizeChanged;
+    public event EventHandler? MaximumSizeChanged;
+
+    /// <summary>
+    /// The smallest the form is made, by the program (Size, ClientSize,
+    /// SetBounds) or by the user's size loop (the seat's FrameMinimum, never
+    /// below SM_CXMINTRACK's MinimumWidth/MinimumHeight). As .NET's: a
+    /// maximum smaller on a side is raised to it, and a form smaller now
+    /// grows to it.
+    /// </summary>
+    public Size MinimumSize
+    {
+        get { return _minimumSize; }
+        set
+        {
+            if (value.Width < 0 || value.Height < 0) throw new ArgumentOutOfRangeException("MinimumSize");
+            if (value == _minimumSize) return;
+            _minimumSize = value;
+            if (_maximumSize.Width > 0 && value.Width > _maximumSize.Width) _maximumSize.Width = value.Width;
+            if (_maximumSize.Height > 0 && value.Height > _maximumSize.Height) _maximumSize.Height = value.Height;
+            SendSizeLimits();
+            if (Width < value.Width || Height < value.Height) SetBounds(Left, Top, Width, Height);
+            if (MinimumSizeChanged != null) MinimumSizeChanged(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// The largest the form is made, by the program or the user's size loop
+    /// (the seat's FrameMaximum, WM_GETMINMAXINFO's ptMaxTrackSize), and the
+    /// size it is maximized to at most (ptMaxSize). As .NET's: a minimum
+    /// larger on a side is lowered to it, and a form larger now shrinks.
+    /// </summary>
+    public Size MaximumSize
+    {
+        get { return _maximumSize; }
+        set
+        {
+            if (value.Width < 0 || value.Height < 0) throw new ArgumentOutOfRangeException("MaximumSize");
+            if (value == _maximumSize) return;
+            _maximumSize = value;
+            if (value.Width > 0 && _minimumSize.Width > value.Width) _minimumSize.Width = value.Width;
+            if (value.Height > 0 && _minimumSize.Height > value.Height) _minimumSize.Height = value.Height;
+            SendSizeLimits();
+            if ((value.Width > 0 && Width > value.Width) || (value.Height > 0 && Height > value.Height)) SetBounds(Left, Top, Width, Height);
+            if (MaximumSizeChanged != null) MaximumSizeChanged(this, EventArgs.Empty);
+        }
+    }
+
+    /// The size loops' bounds to the seat: the minimum no less than
+    /// SM_CXMINTRACK's, the maximum as set.
+    void SendSizeLimits()
+    {
+        if (_handle == 0 || !HasFrame) return;
+        Seat seat = Seat.Current;
+        seat.SetFrameMinimum(_handle, Math.Max(MinimumWidth, _minimumSize.Width), Math.Max(MinimumHeight, _minimumSize.Height));
+        seat.SetFrameMaximum(_handle, _maximumSize.Width, _maximumSize.Height);
+    }
+
     // What the seat was last told, so that a change that alters nothing
     // (a form activated) asks nothing of it.
     long _sentStyle = -1, _sentExStyle = -1;
@@ -1798,8 +1859,11 @@ public class Form : ScrollableControl
         long style = FrameStyleBits(), ex = FrameExStyleBits();
         if (style != _sentStyle || ex != _sentExStyle)
         {
+            bool framed = _sentStyle > 0;
             seat.SetFrame(_handle, style, ex);
             _sentStyle = style; _sentExStyle = ex;
+            // A frame given to a form that had none takes its size bounds.
+            if (!framed && style != 0) SendSizeLimits();
         }
         if (!_iconSent)
         {
@@ -2036,6 +2100,12 @@ public class Form : ScrollableControl
 
     public override void SetBounds(int x, int y, int w, int h)
     {
+        // Within MaximumSize and MinimumSize, the minimum winning where they
+        // cross (.NET's; a maximized form too, as ptMaxSize bounds it).
+        if (_maximumSize.Width > 0 && w > _maximumSize.Width) w = _maximumSize.Width;
+        if (_maximumSize.Height > 0 && h > _maximumSize.Height) h = _maximumSize.Height;
+        if (_minimumSize.Width > 0 && w < _minimumSize.Width) w = _minimumSize.Width;
+        if (_minimumSize.Height > 0 && h < _minimumSize.Height) h = _minimumSize.Height;
         bool moved = x != Left || y != Top, resized = w != Width || h != Height;
         if (resized) base.SetBounds(x, y, w, h);          // a new size is a new picture: repaint
         else if (moved) Place(x, y);                     // a new place is the same picture: no repaint
@@ -2121,7 +2191,7 @@ public class Form : ScrollableControl
         _sentStyle = -1; _sentExStyle = -1; _iconSent = false;
         SendFrame();
         SendMenu();
-        if (HasFrame) seat.SetFrameMinimum(_handle, MinimumWidth, MinimumHeight);
+        SendSizeLimits();
         if (DesktopSurface) seat.DesktopWindow(_handle);
         if (TopMost) seat.TopMostWindow(_handle, true);
         if (!ShowInTaskbar) seat.ListOnTaskbar(_handle, false);

@@ -194,7 +194,7 @@ static class WinSeat
         public bool Disabled;                   // EnabledSet: kept through every restyle
         public int Owner;                       // OwnerSet: the owner's id, 0 for none
         public int MouseActivate = 1;           // ClickActivation: WM_MOUSEACTIVATE's answer (MA_NOACTIVATE 3, ...)
-        public int MinW, MinH;
+        public int MinW, MinH, MaxW, MaxH;     // the size loops' bounds (FrameMinimum, FrameMaximum), 0 for none
         public nuint Dib, Dc;
         public nuint Bits;                      // the DIB's pixels: W * H words, 0x00RRGGBB, top row first
         public int DirtyL, DirtyT, DirtyR, DirtyB;
@@ -437,12 +437,14 @@ static class WinSeat
                 return 0;
             }
             case WmGetMinMaxInfo:
-                if (w.MinW > 0 || w.MinH > 0)
-                {
-                    // The message's lParam points at the MINMAXINFO.
-                    if (w.MinW > 0) StoreInt(lParam + 24, w.MinW);
-                    if (w.MinH > 0) StoreInt(lParam + 28, w.MinH);
-                }
+                // The message's lParam points at the MINMAXINFO: ptMaxSize at
+                // 8, ptMinTrackSize at 24, ptMaxTrackSize at 32. A maximum
+                // bounds a maximized window too (ptMaxSize), as winsrv's
+                // console sets both; the minimum wins where they cross.
+                if (w.MaxW > 0) { StoreInt(lParam + 32, w.MaxW); if (LoadInt(lParam + 8) > w.MaxW) StoreInt(lParam + 8, w.MaxW); }
+                if (w.MaxH > 0) { StoreInt(lParam + 36, w.MaxH); if (LoadInt(lParam + 12) > w.MaxH) StoreInt(lParam + 12, w.MaxH); }
+                if (w.MinW > 0) { StoreInt(lParam + 24, w.MinW); if (LoadInt(lParam + 32) < w.MinW) StoreInt(lParam + 32, w.MinW); }
+                if (w.MinH > 0) { StoreInt(lParam + 28, w.MinH); if (LoadInt(lParam + 36) < w.MinH) StoreInt(lParam + 36, w.MinH); }
                 return 0;
             case WmSetCursor:
                 if (((int)lParam & 0xFFFF) == 1 && wParam == hwnd)      // HTCLIENT, ours
@@ -1583,6 +1585,11 @@ static class WinSeat
                 w = Selected();
                 if (w == null) return -BadF;
                 w.MinW = (int)(arg & 0xFFFF); w.MinH = (int)((arg >> 16) & 0xFFFF);
+                return 0;
+            case SeatIoctl.FrameMaximum:
+                w = Selected();
+                if (w == null) return -BadF;
+                w.MaxW = (int)(arg & 0xFFFF); w.MaxH = (int)((arg >> 16) & 0xFFFF);
                 return 0;
             case SeatIoctl.FrameInsets:
             {
