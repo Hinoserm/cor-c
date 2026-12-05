@@ -36,7 +36,9 @@ class PathRecorder : Recorder, IPathTarget
     public int Shapes;
     object? _owner;
     public object? StateOwner { get { return _owner; } set { _owner = value; } }
-    public void Geometry(int[] words, int count, int kind) { Shapes++; }
+    // Only a filled path (the geometry word 16, of the drawing kind 0): the
+    // clip, transform and mode a Graphics sends first are not fills.
+    public void Geometry(int[] words, int count, int kind) { if (kind == 0 && count > 0 && words[0] == 16) Shapes++; }
 }
 
 static class Program

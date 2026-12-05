@@ -416,9 +416,10 @@ public class Font : IDisposable
     /// a positive lfHeight and an lfWidth asks GDI: what a console's font
     /// size is. The size is then the CELL's height, not the em: a raster
     /// family's size is the one Windows' mapper scores best for that cell
-    /// height and width (BitmapFontSize.Matching), and a scalable face,
-    /// which has no single cell width, takes the size as its em alone. Not
-    /// .NET's: GDI+ has no width.
+    /// height and width (BitmapFontSize.MatchingCell), and a scalable face,
+    /// which has no single cell width, takes the size as its em alone. A
+    /// width of 0 asks none, and the size is the em again, as for every
+    /// other Font. Not .NET's: GDI+ has no width.
     /// </summary>
     public Font(FontFamily family, float size, int width) : this(family, size, width, FontStyle.Regular) { }
 
@@ -1287,9 +1288,9 @@ public class Graphics : IDisposable
         // fills its rectangle: a glyph reaching past its cell (bold, a
         // slant, a wide glyph) is not erased by the next cell's fill.
         int row = text.Length * cellAdvance;
-        // THE SYSTEM FACE IN ITS OWN 8-BY-16 CELL: each opaque glyph is the
-        // whole cell, one operation of the seat's (DrawStringOpaque's way),
-        // and no fill is needed under it.
+        // THE SYSTEM FACE IN ITS OWN 8-BY-16 CELL, UNTRANSFORMED: each opaque
+        // glyph is the whole cell, one operation of the seat's
+        // (DrawStringOpaque's way), and no fill is needed under it.
         bool wholeCells = plain && scaled == null && cellAdvance == 8 && height == 16;
         if (row > 0 && !wholeCells)
         {

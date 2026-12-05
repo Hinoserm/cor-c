@@ -321,6 +321,22 @@ public static class Installed
 
     static readonly Dictionary<string, string[]> _fonFamilies = new Dictionary<string, string[]>();
 
+    /// Two paths by their file names, ASCII case folded, then ordinally.
+    static int ByName(string a, string b)
+    {
+        string x = Path.GetFileName(a), y = Path.GetFileName(b);
+        int n = x.Length < y.Length ? x.Length : y.Length;
+        for (int i = 0; i < n; i++)
+        {
+            int p = x[i], q = y[i];
+            if (p >= 'A' && p <= 'Z') p += 32;
+            if (q >= 'A' && q <= 'Z') q += 32;
+            if (p != q) return p - q;
+        }
+        if (x.Length != y.Length) return x.Length - y.Length;
+        return string.CompareOrdinal(a, b);
+    }
+
     /// The .FON files beside one, where the rest of a raster family may be
     /// (Windows installs MS Serif across serife.fon and smalle.fon), the
     /// extension in any case.
@@ -338,9 +354,10 @@ public static class Installed
             string extension = Path.GetExtension(file);
             if (Same(extension, ".fon")) fon.Add(file);
         }
-        // In one order everywhere: the first of equal faces is the mapper's
+        // In one order everywhere, case aside (an install's names may be
+        // upper or lower case): the first of equal faces is the mapper's
         // pick, and a folder's listing order is the file system's.
-        fon.Sort(string.CompareOrdinal);
+        fon.Sort(ByName);
         return fon;
     }
 

@@ -176,13 +176,31 @@ public sealed class BitmapFontFace : FontFace
     public static List<BitmapFontFace> FromFon(byte[] image, string? family)
     {
         List<BitmapFontFace> found = new List<BitmapFontFace>();
-        if (image.Length < 0x40 || image[0] != 'M' || image[1] != 'Z') return found;
+        foreach (long place in FontResources(image))
+        {
+            int offset = (int)(place >> 32), length = (int)place;
+            if (family != null && !NamedAt(image, offset, length, family)) continue;
+            byte[] bytes = new byte[length];
+            Array.Copy(image, offset, bytes, 0, length);
+            BitmapFontFace? f = FromFnt(bytes);
+            if (f != null) found.Add(f);
+        }
+        return found;
+    }
+
+    /// AN NE MODULE'S RT_FONT RESOURCES, in its resource table's order: each
+    /// an offset (high word) and a length (low word) inside the image. The
+    /// one walk FromFon and FamiliesInFon share.
+    static List<long> FontResources(byte[] image)
+    {
+        List<long> places = new List<long>();
+        if (image.Length < 0x40 || image[0] != 'M' || image[1] != 'Z') return places;
         int ne = (int)U32(image, 0x3C);
-        if (ne <= 0 || ne + 0x40 > image.Length || image[ne] != 'N' || image[ne + 1] != 'E') return found;
+        if (ne <= 0 || ne + 0x40 > image.Length || image[ne] != 'N' || image[ne + 1] != 'E') return places;
         int table = ne + U16(image, ne + 0x24);
-        if (table + 2 > image.Length) return found;
+        if (table + 2 > image.Length) return places;
         int shift = U16(image, table);
-        if (shift > 16) return found;
+        if (shift > 16) return places;
         int at = table + 2;
         while (at + 8 <= image.Length)
         {
@@ -196,19 +214,13 @@ public sealed class BitmapFontFace : FontFace
                 {
                     long offset = (long)U16(image, at) << shift;
                     long length = (long)U16(image, at + 2) << shift;
-                    if (offset > 0 && length > 0 && offset + length <= image.Length
-                        && (family == null || NamedAt(image, (int)offset, (int)length, family)))
-                    {
-                        byte[] bytes = new byte[(int)length];
-                        Array.Copy(image, (int)offset, bytes, 0, (int)length);
-                        BitmapFontFace? f = FromFnt(bytes);
-                        if (f != null) found.Add(f);
-                    }
+                    if (offset > 0 && length > 0 && offset + length <= image.Length)
+                        places.Add((offset << 32) | length);
                 }
                 at += 12;
             }
         }
-        return found;
+        return places;
     }
 
     /// The families a .FON file holds, each once, in the order its RT_FONT
@@ -216,39 +228,20 @@ public sealed class BitmapFontFace : FontFace
     public static List<string> FamiliesInFon(byte[] image)
     {
         List<string> names = new List<string>();
-        if (image.Length < 0x40 || image[0] != 'M' || image[1] != 'Z') return names;
-        int ne = (int)U32(image, 0x3C);
-        if (ne <= 0 || ne + 0x40 > image.Length || image[ne] != 'N' || image[ne + 1] != 'E') return names;
-        int table = ne + U16(image, ne + 0x24);
-        if (table + 2 > image.Length) return names;
-        int shift = U16(image, table);
-        if (shift > 16) return names;
-        int at = table + 2;
-        while (at + 8 <= image.Length)
+        foreach (long place in FontResources(image))
         {
-            int type = U16(image, at);
-            if (type == 0) break;
-            int count = U16(image, at + 2);
-            at += 8;
-            for (int i = 0; i < count && at + 12 <= image.Length; i++)
-            {
-                if (type == 0x8008)
-                {
-                    long offset = (long)U16(image, at) << shift;
-                    long length = (long)U16(image, at + 2) << shift;
-                    if (offset > 0 && length >= 0x76 && offset + length <= image.Length)
-                    {
-                        string? name = NameAt(image, (int)offset, (int)length);
-                        if (name != null)
-                        {
-                            bool seen = false;
-                            foreach (string had in names) if (SameName(had, name)) { seen = true; break; }
-                            if (!seen) names.Add(name);
-                        }
-                    }
-                }
-                at += 12;
-            }
+            int offset = (int)(place >> 32), length = (int)place;
+            // Only a face FromFnt would take: a bitmap (dfType bit 0 clear)
+            // of version 2.0 or 3.0 -- not a vector face, as roman.fon's are.
+            if (length < 0x76) continue;
+            int version = U16(image, offset);
+            if (version != 0x200 && (version != 0x300 || length < 0x94)) continue;
+            if ((U16(image, offset + 0x42) & 1) != 0) continue;
+            string? name = NameAt(image, offset, length);
+            if (name == null) continue;
+            bool seen = false;
+            foreach (string had in names) if (SameName(had, name)) { seen = true; break; }
+            if (!seen) names.Add(name);
         }
         return names;
     }
@@ -371,8 +364,11 @@ public sealed class BitmapFontSize : SizedFace
         return Matching(faces, pixels, width, false, bold, italic);
     }
 
+    /// <summary>
     /// The same for a cell `pixels` high and `width` wide: the mapper's
-    /// height for a positive lfHeight is the face's cell, not its em.
+    /// height for a positive lfHeight is the face's cell, not its em (the
+    /// overloads above score the em, as a negative lfHeight asks).
+    /// </summary>
     public static BitmapFontSize MatchingCell(List<BitmapFontFace> faces, int pixels, int width, bool bold, bool italic)
     {
         return Matching(faces, pixels, width, true, bold, italic);
@@ -396,10 +392,8 @@ public sealed class BitmapFontSize : SizedFace
             // another than the system's ANSI 2.
             if (face.CharSet != 0) penalty += 2;
             // Weight, against 400 or 700, and the bold the face may be made.
-            int weight = face.Weight <= 0 || face.Weight > 1000 ? 400 : face.Weight;
-            long off = weight - (bold ? 700 : 400);
-            bool makeBold = false;
-            if (off < 0 && -off > 150 && weight <= 400) { makeBold = true; off += 120; }
+            long off;
+            bool makeBold = MadeBold(face, bold, out off);
             penalty += 73 * (off < 0 ? -off : off) / 256;
             // Italic: an upright face slanted, or an italic one not asked.
             bool makeItalic = italic && !face.Italic;
@@ -464,13 +458,25 @@ public sealed class BitmapFontSize : SizedFace
         {
             if (nearest == null)
             {
-                BitmapFontFace first = faces[0];
-                int firstWeight = first.Weight <= 0 || first.Weight > 1000 ? 400 : first.Weight;
-                return For(first, 1, 1, bold && 700 - firstWeight > 150 && firstWeight <= 400, italic && !first.Italic);
+                long unused;
+                return For(faces[0], 1, 1, MadeBold(faces[0], bold, out unused), italic && !faces[0].Italic);
             }
             best = nearest; bestXs = nearestXs; bestYs = nearestYs; bestBold = nearestBold; bestItalic = nearestItalic;
         }
         return For(best, bestXs, bestYs, bestBold, bestItalic);
+    }
+
+    /// Whether the mapper has bmfd make a face bold for a Font asking bold
+    /// or not: when it is lighter than the weight asked (700 or 400) by more
+    /// than 150 and not bold already (its usWinWeight, 400 for 0 or past
+    /// 1000). `off` is the weight it still misses by, 120 less when made
+    /// bold, which the mapper charges 73/256 a unit.
+    static bool MadeBold(BitmapFontFace face, bool bold, out long off)
+    {
+        int weight = face.Weight <= 0 || face.Weight > 1000 ? 400 : face.Weight;
+        off = weight - (bold ? 700 : 400);
+        if (off < 0 && -off > 150 && weight <= 400) { off += 120; return true; }
+        return false;
     }
 
     /// The size of a face at a scale and style, made once and shared, with
