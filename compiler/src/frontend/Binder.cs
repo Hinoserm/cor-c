@@ -24405,8 +24405,12 @@ public sealed partial class Binder
             // be null. Spelt with its `?`, the name matched nothing and a
             // warning became an error.
             Type unmarked = target.Nullable && target.IsReference ? target.AsNonNullable() : target;
+            // ASKED OF THE INDEX TOO (TypeCandidate): compiled in units against
+            // one, the companion is loaded only when demanded -- a library
+            // unit calling Type.GetElementType found no SystemType and
+            // reported no member, where the same source compiled whole bound.
             if (Alias(unmarked.ToString()) is { } primitiveName
-                && _r.Types.TryGetValue(primitiveName, out TypeSymbol? str))
+                && TypeCandidate(primitiveName, out TypeSymbol? str) && str is not null)
             {
                 List<MethodSymbol> onString = str.FindMethods(m.Name)
                                                  .Where(x => x.Static && x.Params.Count > 0
@@ -24483,7 +24487,7 @@ public sealed partial class Binder
                 return extendedValue;
             }
 
-            if (Alias(unmarked.ToString()) is { } staticsName && _r.Types.TryGetValue(staticsName, out TypeSymbol? statics)
+            if (Alias(unmarked.ToString()) is { } staticsName && TypeCandidate(staticsName, out TypeSymbol? statics, use: false) && statics is not null
                 && statics.FindMethods(m.Name).Any(x => x.Static) && !InstanceOfPrimitive(target.Prim, m.Name))
             {
                 Error(m, $"CS0176: Member '{target}.{m.Name}' cannot be accessed with an instance reference; qualify it with a type name instead");
@@ -25225,7 +25229,7 @@ public sealed partial class Binder
         // AN ENUM WITH A FORMAT, `{kind:X}`: as its ToString(format) is.
         if (value.Symbol is { Kind: TypeKind.Enum } formattedEnum && c.Args.Count == 1)
             return EnumFormatted(hole.Target, formattedEnum, c.Args[0], line, col);
-        if (Alias(value.ToString()) is { } primitive && _r.Types.TryGetValue(primitive, out TypeSymbol? numbers)
+        if (Alias(value.ToString()) is { } primitive && TypeCandidate(primitive, out TypeSymbol? numbers) && numbers is not null
             && numbers.FindMethods("ToString").Any(m => m.Static && TakesFormat(m, 1) && m.Params[0].Type.Prim == value.Prim))
             return null;
         if (value.Symbol is TypeSymbol shape)

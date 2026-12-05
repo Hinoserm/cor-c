@@ -24434,6 +24434,144 @@ abstract class __RectangularArray : Array, IList, ICollection {
     void IList.RemoveAt(int index) { throw new NotSupportedException("Collection was of a fixed size."); }
 }
 
+// ---- Rectangular arrays -----------------------------------------------------
+//
+// `T[,]` AND `T[,,]`, C#'s rectangular arrays -- here at the bottom of the
+// class library, as the language's own, so any library may make one: the parser writes the type as
+// one of these (Parser.Suffixes), `new T[a, b]` as its constructor and a
+// nested initialiser `{ {1, 2}, {3, 4} }` as its elements in row-major order
+// with the lengths its braces give. One flat array underneath, indexed
+// i * columns + j, each index checked against its own length; enumerated in
+// row-major order, as foreach walks one; a negative length is .NET's
+// OverflowException and an index out of range its IndexOutOfRangeException.
+
+/// The makers an initialiser of one is written as: its lengths, and its
+/// elements row by row as an array whose element type they infer --
+/// `new[,] { {1, 2}, {3, 4} }` names none.
+static class __Rectangular {
+    public static __Rectangular2<T> Of2<T>(int rows, int columns, T[] values) => new __Rectangular2<T>(rows, columns, values);
+    public static __Rectangular3<T> Of3<T>(int planes, int rows, int columns, T[] values) => new __Rectangular3<T>(planes, rows, columns, values);
+
+    /// An element written through Array (SetValue, Copy, Clear) as a one-
+    /// dimensional array of T takes it: null a value type's default, a
+    /// primitive widened, anything else refused with SetValue's exception.
+    public static T Element<T>(object? value) {
+        if (value is T same) return same;
+        // Null into references is null, with nothing made for it (Clear).
+        if (value == null && default(T) == null) return default!;
+        T[] one = new T[1];
+        ((Array)one).SetValue(value, 0);
+        return one[0];
+    }
+}
+
+sealed class __Rectangular2<T> : __RectangularArray, IEnumerable<T> {
+    private readonly T[] items;
+    private readonly int rows;
+    private readonly int columns;
+
+    public __Rectangular2(int rows, int columns) {
+        if (rows < 0 || columns < 0) { throw new OverflowException("Arithmetic operation resulted in an overflow."); }
+        this.rows = rows;
+        this.columns = columns;
+        items = new T[rows * columns];
+    }
+
+    /// The lengths and the elements, row by row: an initialiser's.
+    public __Rectangular2(int rows, int columns, T[] values) {
+        this.rows = rows;
+        this.columns = columns;
+        items = values;
+    }
+
+    public T this[int i, int j] {
+        get {
+            if ((uint)i >= (uint)rows || (uint)j >= (uint)columns) { throw new IndexOutOfRangeException(); }
+            return items[i * columns + j];
+        }
+        set {
+            if ((uint)i >= (uint)rows || (uint)j >= (uint)columns) { throw new IndexOutOfRangeException(); }
+            items[i * columns + j] = value;
+        }
+    }
+
+    // ITS RANK, LENGTHS AND ELEMENTS AS System.Array asks for them
+    // (__RectangularArray): Length, Rank, GetLength and the rest are Array's.
+    internal override int Dimensions => 2;
+    internal override int FlatCount => items.Length;
+    internal override int LengthOf(int dimension) {
+        if (dimension == 0) { return rows; }
+        if (dimension == 1) { return columns; }
+        throw new IndexOutOfRangeException();
+    }
+    internal override object? FlatGet(int at) => items[at];
+    internal override Array Items => items;
+    internal override void FlatSet(int at, object? value) { items[at] = __Rectangular.Element<T>(value); }
+
+    public object Clone() => new __Rectangular2<T>(rows, columns, (T[])items.Clone());
+
+    public new IEnumerator<T> GetEnumerator() {
+        for (int k = 0; k < items.Length; k++) { yield return items[k]; }
+    }
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public override string ToString() => typeof(T).FullName + "[,]";
+}
+
+sealed class __Rectangular3<T> : __RectangularArray, IEnumerable<T> {
+    private readonly T[] items;
+    private readonly int planes;
+    private readonly int rows;
+    private readonly int columns;
+
+    public __Rectangular3(int planes, int rows, int columns) {
+        if (planes < 0 || rows < 0 || columns < 0) { throw new OverflowException("Arithmetic operation resulted in an overflow."); }
+        this.planes = planes;
+        this.rows = rows;
+        this.columns = columns;
+        items = new T[planes * rows * columns];
+    }
+
+    public __Rectangular3(int planes, int rows, int columns, T[] values) {
+        this.planes = planes;
+        this.rows = rows;
+        this.columns = columns;
+        items = values;
+    }
+
+    public T this[int i, int j, int k] {
+        get {
+            if ((uint)i >= (uint)planes || (uint)j >= (uint)rows || (uint)k >= (uint)columns) { throw new IndexOutOfRangeException(); }
+            return items[(i * rows + j) * columns + k];
+        }
+        set {
+            if ((uint)i >= (uint)planes || (uint)j >= (uint)rows || (uint)k >= (uint)columns) { throw new IndexOutOfRangeException(); }
+            items[(i * rows + j) * columns + k] = value;
+        }
+    }
+
+    internal override int Dimensions => 3;
+    internal override int FlatCount => items.Length;
+    internal override int LengthOf(int dimension) {
+        if (dimension == 0) { return planes; }
+        if (dimension == 1) { return rows; }
+        if (dimension == 2) { return columns; }
+        throw new IndexOutOfRangeException();
+    }
+    internal override object? FlatGet(int at) => items[at];
+    internal override Array Items => items;
+    internal override void FlatSet(int at, object? value) { items[at] = __Rectangular.Element<T>(value); }
+
+    public object Clone() => new __Rectangular3<T>(planes, rows, columns, (T[])items.Clone());
+
+    public new IEnumerator<T> GetEnumerator() {
+        for (int k = 0; k < items.Length; k++) { yield return items[k]; }
+    }
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public override string ToString() => typeof(T).FullName + "[,,]";
+}
+
 /// .NET's System.RankException: an array of the wrong number of dimensions
 /// for what was asked of it -- Array.Copy between ranks, Reverse, IndexOf or
 /// ICollection.CopyTo of a rectangular array.

@@ -1111,7 +1111,7 @@ namespace System.Runtime.InteropServices
         static int SaBounds { get { return WordSize.Bytes == 8 ? 24 : 16; } }
 
         /// The VARTYPE a .NET array's elements become -- a rectangular one's
-        /// by its element type (Type.GetElementType), as a vector's by its own.
+        /// by its element type (Runtime.ObjectArrayElement), as a vector's by its own.
         public static int ArrayVt(object o)
         {
             if (o is Array ranked && ranked.Rank > 1) return ElementVt(Runtime.ObjectArrayElement(o));

@@ -5857,8 +5857,9 @@ public static partial class Runtime
 
     /// An array object's element type (TypeArrayElement of its descriptor):
     /// a vector's or a rectangular array's, 0 for any other object.
-    public static nuint ObjectArrayElement(object array)
+    public static nuint ObjectArrayElement(object? array)
     {
+        if (array == null) return 0;
         return TypeArrayElement(Sys.ReadAddress(Sys.ObjectAddress(array)) - Meta.HeadBytes);
     }
 
@@ -5873,9 +5874,8 @@ public static partial class Runtime
     /// array type is an instantiation, and every image that makes one has
     /// its own descriptor of it (a program's string[] and its library's),
     /// so the descriptors' addresses do not say. Their elements' identities
-    /// do (word 10, through the loader's slot for another image's type):
-    /// equal, or each fitting the other (an array of arrays, whose element
-    /// is itself such an instantiation). Two arrays whose elements name no
+    /// do (word 10, through the loader's slot for another image's type),
+    /// compared exactly (SameElement). Two arrays whose elements name no
     /// type (pointers) are taken alike by kind, stride and what the
     /// collector reads of their elements.
     /// </summary>
@@ -5909,7 +5909,11 @@ public static partial class Runtime
         {
             if (!va || !vb || Meta.Word(a, Meta.SizeWord) != Meta.Word(b, Meta.SizeWord)) return false;
             nuint ea = Meta.HeadIdentity(a, Meta.ElementWord), eb = Meta.HeadIdentity(b, Meta.ElementWord);
-            return ea != 0 && eb != 0 && SameElement(ea, eb);
+            // Elements naming no type (pointers), alike as SameArrayType takes them.
+            if (ea == 0 || eb == 0)
+                return ea == eb && Meta.Word(a, Meta.GcFlagsWord) == Meta.Word(b, Meta.GcFlagsWord)
+                    && (fa & ReferenceElementsFlag) == (fb & ReferenceElementsFlag);
+            return SameElement(ea, eb);
         }
         if ((fa & TypeValueFlag) != 0 || (fb & TypeValueFlag) != 0) return false;
         return DescribedAs(a, b) && DescribedAs(b, a);
