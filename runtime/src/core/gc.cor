@@ -1406,9 +1406,14 @@ public static class Gc
             _cycle = 1;
             _lastMajor = 0;
             _lastCompleted = 0;
+            HeapChunks.FreshStamp = _cycle;
             return;
         }
         _cycle = _cycle + 1;
+        // FROM HERE A CHUNK LAID OUT IS BORN READY for this cycle's marks
+        // (StampFresh): one made during the stop, after the walk, is no
+        // snapshot chunk for ResetUntrustedMarks to ready.
+        HeapChunks.FreshStamp = _cycle;
     }
 
     // THE HEAP IS PACED BY THE LIVE SIZE, NEVER BY THE MACHINE'S FREE MEMORY.
@@ -5872,8 +5877,9 @@ public static class Gc
         // NOT THE STARTS OF WHAT WAS HERE BEFORE: an object laid where one
         // began at this cycle's stop would be taken for that one.
         HeapChunks.ClearStarts(page, HeapChunks.NoCycle - 1);
-        // Nor its marks: a page laid out anew is no cycle's marked page.
-        HeapChunks.ForgetMarks(page);
+        // Nor its marks: a page laid out anew is no cycle's marked page --
+        // or, while a cycle runs, one with nothing of it marked yet.
+        HeapChunks.StampFresh(page);
     }
 
     static void ListPage(nuint page)
@@ -13952,6 +13958,56 @@ public static class Gc
     }
 
     /// <summary>
+    /// EVERY CHUNK'S MARKS MADE READY BEFORE THE FIRST MARK, by the collector
+    /// alone: each whose stamp this cycle does not trust (MarksValid's rule)
+    /// cleared and stamped with the cycle, and from here every chunk laid
+    /// out is born so (HeapChunks.StampFresh). No marker then has a chunk to
+    /// make ready. Made ready lazily, by the first marker to reach it, a
+    /// chunk was claimed by one thread and waited out by the others -- and
+    /// an interrupt taken on top of the claimer, whose handler's store the
+    /// barrier marked into that chunk, waited with interrupts off for a
+    /// claim that could never finish beneath it (the SK8V's kgc, stopped by
+    /// its NMI in EnsureMarks' spin over its own memset). A memset of the
+    /// side tables, a sixty-fourth of the heap at most, before marking, as
+    /// the bitmap clearing of Immix and of G1's next bitmap.
+    /// `snapshot`: the snapshot's chunks (a cycle beside the threads, whose
+    /// chunks laid out since are born ready); else every chunk, the world
+    /// stopped.
+    /// </summary>
+    static void ResetUntrustedMarks(bool snapshot)
+    {
+        HeapChunks.FreshStamp = _cycle;
+        bool yields = YieldHook != 0 && !GcLock.HeldByMe();
+        long since = 0;
+        nuint which = 0;
+        nuint chunk = snapshot ? HeapChunks.SnapshotChunk(0) : HeapChunks.Newest();
+        while (chunk != 0)
+        {
+            nuint stamp = HeapChunks.MarkCycle(chunk);
+            if (stamp != _cycle && !(_minor && CompletedSinceMajor(stamp)))
+            {
+                HeapChunks.ResetMarkBits(chunk);
+                HeapChunks.PublishMarkCycle(chunk, _cycle);
+                if (yields && ++since >= 64)
+                {
+                    Sys.Call(YieldHook, 0, 0, 0);
+                    since = 0;
+                }
+            }
+            if (snapshot)
+            {
+                which = which + 1;
+                chunk = HeapChunks.SnapshotChunk(which);
+            }
+            else chunk = HeapChunks.Next(chunk);
+        }
+    }
+
+    /// Chunks a marker found not made ready (EnsureMarks' claim): none, when
+    /// ResetUntrustedMarks and StampFresh cover every chunk, as they should.
+    public static long LazyClaims;
+
+    /// <summary>
     /// `chunk`'s mark bits made this cycle's before a mark goes in: left as
     /// they are where they are to be believed (MarksValid's sticky rule in a
     /// minor; this cycle's), else cleared and stamped -- one thread claims the
@@ -13972,6 +14028,16 @@ public static class Gc
                 if (_minor && CompletedSinceMajor(stamp)) return;
                 if (HeapChunks.CasMarkCycle(chunk, stamp, HeapChunks.Claiming) == stamp)
                 {
+                    // A CHUNK NOT MADE READY BEFORE THE MARK (ResetUntrustedMarks,
+                    // StampFresh): never, by design; counted, and said under
+                    // the checks, should one be missed.
+                    LazyClaims = LazyClaims + 1;
+                    if (Checking() && LazyClaims <= 8)
+                    {
+                        SayNumber("gc verify: a chunk made ready by a marker, not before the mark ", chunk);
+                        SayNumber("gc verify:   its stamp was ", stamp);
+                        SayNumber("gc verify:   cycle ", _cycle);
+                    }
                     HeapChunks.ResetMarkBits(chunk);
                     HeapChunks.PublishMarkCycle(chunk, _cycle);
                     return;
@@ -14951,6 +15017,7 @@ public static class Gc
         nuint clock = PauseClock;
         uint t = clock != 0 ? Sys.Low32(Sys.Call(clock, 0, 0, 0)) : 0;
         BuildBlockAnchors(false);
+        ResetUntrustedMarks(false);
         // Under CheckOldCards, which cycles are collected alone and leave the
         // pages unwalked: the first few, then every fiftieth.
         if (CheckOldCards)
@@ -15438,6 +15505,9 @@ public static class Gc
         GcLock.Enter();
         _stamping = false;
         GcLock.Exit();
+        // Every chunk's marks ready before the first mark: the barrier marks
+        // from the line after next, the exempt objects before it.
+        ResetUntrustedMarks(true);
         MarkExempt();
         _markedAtOpen = Marked(ctl);
         Runtime.Marking = 2;
@@ -15763,6 +15833,7 @@ public static class Gc
         _forceMajor = true;
         _minor = false;
         Aborted = Aborted + 1;
+        HeapChunks.FreshStamp = HeapChunks.NoCycle;
         Sys.AtomicSwap32(ctl + GcLock.Abort, 0);
         Sys.AtomicSwap(ctl + GcLock.Collector, 0);
         Sys.AtomicSwap32(ctl + GcLock.Collecting, 0);
@@ -15773,6 +15844,8 @@ public static class Gc
     /// The end of a collection, with the heap lock held.
     static void FinishCycle()
     {
+        // Between cycles a chunk laid out is no cycle's: the next readies it.
+        HeapChunks.FreshStamp = HeapChunks.NoCycle;
         _liveBlocks = _sweepLive;
         // What this cycle marked, for the next one of its kind (Pace): a
         // concurrent cycle's, the only kind that opens a mark (_markedAtOpen).
@@ -18070,6 +18143,29 @@ public static class HeapChunks
     /// into it resets them first.
     public static void ForgetMarks(nuint chunk) { Sys.AtomicSwap(chunk + ChunkMarkCycle, NoCycle); }
 
+    /// <summary>
+    /// The stamp a chunk laid out now is born with: the cycle under way
+    /// once its marks have been made ready (Gc.ResetUntrustedMarks), else
+    /// NoCycle. Set by the collector; read under the heap lock by whoever
+    /// lays a chunk out.
+    /// </summary>
+    public static nuint FreshStamp = NoCycle;
+
+    /// <summary>
+    /// A CHUNK LAID OUT NOW, ITS MARKS READY FOR THE CYCLE UNDER WAY: its
+    /// bits cleared below its end (above it they are clear already:
+    /// ClearMarksAbove) and the cycle's stamp given, so no marker has a
+    /// chunk to make ready -- a claim one thread makes and another waits
+    /// out, which an interrupt taken in the middle of it waited out for ever.
+    /// Between cycles, NoCycle: the next cycle readies it with the rest.
+    /// </summary>
+    public static void StampFresh(nuint chunk)
+    {
+        nuint stamp = FreshStamp;
+        if (stamp != NoCycle) ResetMarkBits(chunk);
+        Sys.AtomicSwap(chunk + ChunkMarkCycle, stamp);
+    }
+
     public static bool IsDedicated(nuint chunk) { return (Sys.ReadAddress(chunk + ChunkFlags) & ChunkDedicated) != 0; }
 
     /// The word and mask of `block`'s bit in a bitmap at `bits`.
@@ -18926,6 +19022,7 @@ public static class HeapChunks
         Sys.WriteAddress(page + ChunkFlags, ChunkYoung);
         Sys.WriteAddress(page + ChunkMarkCycle, NoCycle);
         SetAnchors(page, PageBlockLimit(page));
+        StampFresh(page);
         Sys.WriteAddress(page + ChunkHeap, Gc.WorkingHeap);
         Gc.HeapGrew(Gc.WorkingHeap, size);
         _chunks = page;
@@ -19383,6 +19480,7 @@ public static class HeapChunks
         // the chunk as walked, its block as an old object nothing had marked,
         // and the sweep gave the chunk back under the thread just handed it.
         Sys.WriteAddress(Starts(raw), NoCycle - 1);
+        StampFresh(raw);
         Sys.WriteAddress(raw + ChunkPrevious, 0);
         if (_chunks != 0) Sys.WriteAddress(_chunks + ChunkPrevious, raw);
         Sys.WriteAddress(raw + ChunkHeap, Gc.WorkingHeap);
