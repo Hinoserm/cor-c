@@ -7142,7 +7142,7 @@ public static class Gc
         {
             // Not swept, but its bits checked all the same: a thread's own
             // page is where frees by hand land (FreeOwnBlock, ClassFree).
-            if (_verify || _verifyGenerations || VerifyMarks || VerifyHeap) VerifyMarkBits(page);
+            if (Checking()) VerifyMarkBits(page);
             OldCardsOfPage(page, 1);
             _sweepLive = _sweepLive + (long)HeapChunks.LiveBlocks(page);
             _sweepLiveBytes = _sweepLiveBytes + (long)(end - first);
@@ -7193,7 +7193,7 @@ public static class Gc
                 }
                 // AN OLD BLOCK'S HEADER IS LEFT AS IT IS (SameHeader): scanned,
                 // its mark bit its stamp's.
-                if (marked && (word & FlagScan) == 0 && (_verify || _verifyGenerations || VerifyMarks || VerifyHeap)) SayUnscanned(page, block, word);
+                if (marked && (word & FlagScan) == 0 && Checking()) SayUnscanned(page, block, word);
                 if (_generational && marked)
                 {
                     if (word != (size | FlagScan)) StampClass(block, size, FlagScan);
@@ -7262,7 +7262,7 @@ public static class Gc
         HeapChunks.SetLive(page, live, liveBytes);
         HeapChunks.SetLargestHole(page, freeBytes);
         HeapChunks.SetYoung(page, stillYoung);
-        if (_verify || _verifyGenerations || VerifyMarks || VerifyHeap) VerifyMarkBits(page);
+        if (Checking()) VerifyMarkBits(page);
         _sweepLive = _sweepLive + (long)live;
         _sweepLiveBytes = _sweepLiveBytes + (long)liveBytes;
         PlacePage(page, live, head, freeBytes, end - first);
@@ -13829,15 +13829,18 @@ public static class Gc
     static long _markBitReports;
     static long _unscannedReports;
 
+    /// Whether the checks of marking and the heap run (gc.verify and the like).
+    static bool Checking() => _verify || _verifyGenerations || VerifyMarks || VerifyHeap;
+
     /// <summary>
-    /// The sweep met a block MARKED AND NEVER SCANNED: every block a cycle
-    /// marks has its scan flag by the end of the mark (ClaimScan, a leaf's
-    /// MarkBlock, a stop block's), and every old one has it from the sweep
-    /// that made it old. A set bit on a header without it is a bit no mark
-    /// of this cycle set and no earlier sweep stamped -- one left behind on
-    /// a granule -- or a mark whose block was never queued or popped; the
-    /// sweep is about to stamp it old, and what it holds would never be
-    /// traced. Said before that stamp hides it.
+    /// A block MARKED AND NEVER SCANNED, met by a sweep or by VerifyMarkBits:
+    /// every block a cycle marks has its scan flag by the end of the mark
+    /// (ClaimScan, a leaf's MarkBlock, a stop block's), and an old one keeps
+    /// it -- from that mark, or from the sweep that made it old. A trusted
+    /// bit on a header without it would be a bit that outlived its block, or
+    /// a mark whose block was never queued or popped: either way what it
+    /// holds would never be traced, and a sweep would stamp it old. Said
+    /// before that stamp hides it.
     /// </summary>
     static void SayUnscanned(nuint chunk, nuint block, nuint word)
     {
@@ -13847,7 +13850,9 @@ public static class Gc
         SayNumber("gc verify unscanned: marked block without its scan flag ", block);
         SayNumber("gc verify unscanned:   header ", word);
         SayNumber("gc verify unscanned:   kind ", Sys.ReadAddress(block + KindAt));
-        SayNumber("gc verify unscanned:   vtable ", Sys.ReadAddress(block + HeaderBytes));
+        // A bare header (a 16-byte block in long mode) has no payload word.
+        bool payload = (word & SizeMask) > HeaderBytes;
+        if (payload) SayNumber("gc verify unscanned:   vtable ", Sys.ReadAddress(block + HeaderBytes));
         SayNumber("gc verify unscanned:   chunk ", chunk);
         SayNumber("gc verify unscanned:   chunk stamp ", HeapChunks.MarkCycle(chunk));
         SayNumber("gc verify unscanned:   chunk young ", HeapChunks.IsYoung(chunk) ? 1 : 0);
@@ -13856,14 +13861,15 @@ public static class Gc
         SayNumber("gc verify unscanned:   concurrent ", _concurrent ? 1 : 0);
         SayNumber("gc verify unscanned:   last major ", _lastMajor);
         SayNumber("gc verify unscanned:   last completed ", _lastCompleted);
-        SayFreed("gc verify unscanned:   block", block + HeaderBytes);
+        if (payload) SayFreed("gc verify unscanned:   block", block + HeaderBytes);
     }
 
     /// <summary>
     /// Corsac.GC.Verify (and VerifyMarks, VerifyHeap, the checked frees),
-    /// after a chunk's sweep: THE BITS' INVARIANT -- in a
-    /// chunk whose stamp vouches for its marks, every set bit is on a block
-    /// the sweep kept (a header with a size, not free), at a block's start
+    /// after a chunk's sweep, or in place of it for a page the sweep keeps
+    /// whole: THE BITS' INVARIANT -- in a
+    /// chunk whose stamp vouches for its marks, every set bit is on a block that is
+    /// live (a header with a size, not free), at a block's start
     /// (a start bit of this cycle's table, where the table is this cycle's),
     /// and none lies at or above the end, up to the table's last word. A
     /// bit anywhere else would mark whatever is laid there next: a freed
@@ -13896,7 +13902,16 @@ public static class Gc
                     if ((header & FlagFree) != 0 || (header & SizeMask) < LeastBlock) why = "gc verify mark bits: a set bit off a live block, chunk ";
                     else if (starts != 0 && !HeapChunks.TestBit(chunk, starts, block)) why = "gc verify mark bits: a set bit inside a block, not at its start, chunk ";
                 }
-                if (why == null) continue;
+                if (why == null)
+                {
+                    // MARKED AND UNSCANNED, on a page no sweep stepped through
+                    // (a thread's own, a captured one): a swept page's were
+                    // said before the sweep stamped them (SayUnscanned). Only
+                    // with generations: without, a sweep writes its survivors'
+                    // headers bare.
+                    if (_generational && (header & FlagScan) == 0) SayUnscanned(chunk, block, header);
+                    continue;
+                }
                 SayNumber(why, chunk);
                 SayNumber("gc verify mark bits:   at ", block);
                 SayNumber("gc verify mark bits:   header ", header);
@@ -17537,7 +17552,7 @@ public static class Gc
                         // a block here is a kilobyte or more, and its footer
                         // another cache line, dirtied and written back for
                         // every old array a minor sweep passed.
-                        if (marked && (word & FlagScan) == 0 && (_verify || _verifyGenerations || VerifyMarks || VerifyHeap)) SayUnscanned(chunk, block, word);
+                        if (marked && (word & FlagScan) == 0 && Checking()) SayUnscanned(chunk, block, word);
                         nuint flags = _generational && marked ? (nuint)FlagScan : 0;
                         if (word != (size | flags) || Sys.ReadAddress(block + size - FooterBytes) != (size | flags))
                         {
@@ -17561,7 +17576,7 @@ public static class Gc
             }
             HeapChunks.SetLive(chunk, live, liveBytes);
             HeapChunks.SetLargestHole(chunk, largest);
-            if (_verify || _verifyGenerations || VerifyMarks || VerifyHeap) VerifyMarkBits(chunk);
+            if (Checking()) VerifyMarkBits(chunk);
             HeapChunks.SetYoung(chunk, stillYoung);
         }
 
