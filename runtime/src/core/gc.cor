@@ -17538,8 +17538,8 @@ public static class HeapChunks
     // allocated in the chunk since the last collection -- a YOUNG chunk,
     // which the next minor collection walks and sweeps -- and what its last
     // sweep found live in it, so a chunk a minor collection leaves alone
-    // still counts towards what is live. (The header is longer since:
-    // ChunkBytes.)
+    // still counts towards what is live. (The header has grown to twenty
+    // words since: ChunkBytes.)
     const int ChunkFlags = 4 * WordSize.Bytes;
     const int ChunkLiveBytes = 5 * WordSize.Bytes;
     const int ChunkLiveBlocks = 6 * WordSize.Bytes;

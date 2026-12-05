@@ -43,6 +43,9 @@ public sealed class UnitState
     /// Lowering.SharedLiterals: literals one at the link.
     public bool SharedLiterals;
 
+    /// Binder.EveryCopyBody: a whole library's compile, every copy's body checked.
+    public bool EveryCopyBody;
+
     // ITS STATISTICS, its own: counted by its thread and its helpers at once
     // (Interlocked), printed with the unit.
 

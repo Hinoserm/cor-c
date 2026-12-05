@@ -204,6 +204,7 @@ static class WinSeat
     const int WmMouseLeave = 0x2A3, WmHotKey = 0x312, WmHScroll = 0x114, WmVScroll = 0x115;
     const int WmCommand = 0x111, WmInitMenuPopup = 0x117, WmExitMenuLoop = 0x212, WmMeasureItem = 0x2C, WmDrawItem = 0x2B;
     const int WmMenuClosed = 0x8001;     // WM_APP + 1: a bar's menu loop over, queued behind its WM_COMMAND
+    const int WmNcLButtonDblClk = 0xA3;
 
     const int WsPopup = unchecked((int)0x80000000), WsVisible = 0x10000000, WsChild = 0x40000000, WsDisabled = 0x08000000;
     const int WsCaption = 0x00C00000, WsClipChildren = 0x02000000;
@@ -228,6 +229,9 @@ static class WinSeat
         public nuint Icon;
         public List<Bar>? Bars;
         public int MenuRoot;                    // MenuBar: the tree whose HMENU is its bar, 0 none
+        public nuint MenuBarHandle;             // its own HMENU of that bar (a window owns its menu)
+        public int ClosedOwed;                  // a bar's loop ended: the MenuClosed its posted message tells
+        public int SysCharTold;                 // a system key's character, told with the key, its WM_SYSCHAR still to come
     }
 
     /// A scroll bar the seat draws in a window and tracks (the GUI kernel's
@@ -267,6 +271,23 @@ static class WinSeat
         int at = ((_head + _count) * 4) % _events.Length;
         _events[at] = kind; _events[at + 1] = window; _events[at + 2] = a; _events[at + 3] = b;
         _count++;
+    }
+
+    /// Every queued event of `kind` for `window` taken out, the rest kept in order.
+    static void Unqueue(int kind, int window)
+    {
+        int slots = _events.Length / 4, kept = 0;
+        int[] left = new int[_events.Length];
+        for (int i = 0; i < _count; i++)
+        {
+            int at = ((_head + i) % slots) * 4;
+            if (_events[at] == kind && _events[at + 1] == window) continue;
+            for (int k = 0; k < 4; k++) left[kept * 4 + k] = _events[at + k];
+            kept++;
+        }
+        _events = left;
+        _head = 0;
+        _count = kept;
     }
 
     // ---- the three calls --------------------------------------------------------
@@ -338,13 +359,22 @@ static class WinSeat
         nuint hwnd = Sys.ReadAddress(At(_msg));
         Window? w;
         MenuTree? tree;
-        if (hwnd != 0 && _byHwnd.TryGetValue(hwnd, out w) && w.MenuRoot != 0 && _menus.TryGetValue(w.MenuRoot, out tree)
-            && tree.Accel != 0 && TranslateAcceleratorW(hwnd, tree.Accel, At(_msg)) != 0)
+        bool translated = false;
+        if (hwnd != 0 && _byHwnd.TryGetValue(hwnd, out w) && w.MenuRoot != 0 && _menus.TryGetValue(w.MenuRoot, out tree) && tree.Accel != 0)
         {
-            return;
+            _translating++;
+            try { translated = TranslateAcceleratorW(hwnd, tree.Accel, At(_msg)) != 0; }
+            finally { _translating--; }
+            // A table the program replaced while it was in use, let go now,
+            // and a popup a key's command opened filled whole again.
+            if (_translating == 0) { DropRetiredTables(); MenusSettled(); }
         }
-        TranslateMessage(At(_msg));
-        DispatchMessageW(At(_msg));
+        if (!translated)
+        {
+            TranslateMessage(At(_msg));
+            DispatchMessageW(At(_msg));
+        }
+        RethrowMenuFault();
     }
 
     /// Every message waiting dispatched; true when an event is queued.
@@ -521,9 +551,14 @@ static class WinSeat
                 if (down)
                 {
                     // The character the press types: the WM_CHAR its translation
-                    // queued right behind it.
+                    // queued right behind it, taken. A system key's WM_SYSCHAR is
+                    // only looked at and left for DefWindowProc, which makes
+                    // Alt+Space and Alt and a bar's letter SC_KEYMENU (WM_SYSCHAR
+                    // is where it does): told now, it is not told again
+                    // (SysCharTold).
                     int charMsg = msg == WmKeyDown ? WmChar : WmSysChar;
-                    if (PeekMessageW(At(_peek), hwnd, charMsg, charMsg, 1) != 0) ch = Word(_peek, 8) & 0xFFFF;
+                    if (PeekMessageW(At(_peek), hwnd, charMsg, charMsg, msg == WmKeyDown ? 1 : 0) != 0) ch = Word(_peek, 8) & 0xFFFF;
+                    if (msg == WmSysKeyDown) w.SysCharTold = ch;
                 }
                 Queue(1, id, (int)lParam, vk | (mods << 8) | (ch << 16));
                 // Alt+F4 and Alt+Space are still Windows' (close, the system
@@ -537,16 +572,29 @@ static class WinSeat
                 Queue(101, id, (int)wParam & 0xFFFF, 0);
                 return 0;
             case WmSysChar:
+            {
                 // Alt+Space, and a letter for a bar's mnemonic: DefWindowProc
-                // makes them SC_KEYMENU.
-                Queue(101, id, (int)wParam & 0xFFFF, 0);
-                if (((int)wParam & 0xFFFF) == ' ' || w.MenuRoot != 0) break;
+                // makes them SC_KEYMENU. Told already with its key, not again.
+                int sc = (int)wParam & 0xFFFF;
+                if (sc != w.SysCharTold || sc == 0) Queue(101, id, sc, 0);
+                w.SysCharTold = 0;
+                if (sc == ' ' || w.MenuRoot != 0) break;
                 return 0;
+            }
+            case WmNcLButtonDblClk:
+                // The caption icon's double-click is Windows' close: the
+                // system menu its first press queued is not opened over it.
+                if ((int)wParam == 3) Unqueue(22, id);
+                break;
             case WmCommand:
-                // A bar's item chosen (HIWORD 0) or its key pressed (1).
+                // A bar's item chosen (HIWORD 0) or its key pressed (1): the
+                // 16-bit command the tree gave it (CommandOf) back to its id.
                 if (lParam == 0 && w.MenuRoot != 0 && (((int)wParam >> 16) & 0xFFFF) <= 1)
                 {
-                    Queue(23, id, (int)wParam & 0xFFFF, w.MenuRoot);
+                    MenuTree? bar;
+                    int item;
+                    if (_menus.TryGetValue(w.MenuRoot, out bar) && bar.Ids.TryGetValue((int)wParam & 0xFFFF, out item))
+                        Queue(23, id, item, w.MenuRoot);
                     return 0;
                 }
                 break;
@@ -557,10 +605,12 @@ static class WinSeat
                 // A bar's loop over (a popup's is TrackMenu's to tell):
                 // MenuClosed after the WM_COMMAND the loop posted, as the
                 // GUI kernel's seat tells Command first.
-                if (wParam == 0 && w.MenuRoot != 0) PostMessageW(hwnd, WmMenuClosed, (nuint)w.MenuRoot, 0);
+                if (wParam == 0 && w.MenuRoot != 0) { w.ClosedOwed = w.MenuRoot; PostMessageW(hwnd, WmMenuClosed, 0, 0); }
+                MenusSettled();
                 return 0;
             case WmMenuClosed:
-                Queue(24, id, (int)wParam, 0);
+                // Only the one this seat posted (anyone may post WM_APP + 1).
+                if (w.ClosedOwed != 0) { Queue(24, id, w.ClosedOwed, 0); w.ClosedOwed = 0; }
                 return 0;
             case WmMeasureItem:
                 if (LoadInt(lParam) == 1)                  // ODT_MENU: a picture's square
@@ -1540,8 +1590,8 @@ static class WinSeat
     // its text's length in UTF-16 units, the text padded to four bytes, then
     // the picture: 16x16 COLORREFs, -1 clear. Every menu of a tree but its
     // root is one HMENU (CreatePopupMenu) for as long as the tree names it;
-    // the root is a popup when tracked and a bar (CreateMenu) when a window
-    // shows it, both made when first asked for. A tree set again refills its
+    // the root is a popup when tracked, and a bar (CreateMenu) of each window
+    // that shows it, made when asked for. A tree set again refills its
     // HMENUs where they are, so a bar stays a window's and a popup being
     // opened (WM_INITMENUPOPUP) shows what the program has just set.
 
@@ -1550,9 +1600,28 @@ static class WinSeat
         public int Root;
         public byte[] Bytes = new byte[0];
         public readonly Dictionary<int, nuint> Popups = new Dictionary<int, nuint>();  // a menu's id -> its HMENU (the root's own popup among them)
-        public nuint Bar;                         // the root as a bar, 0 until MenuBar asks
         public nuint Accel;                       // MenuKeys: its accelerator table, 0 none
+        public byte[]? AccelBytes;                // the ACCELs it was made from, as the program gave them
         public readonly List<int[]> Pictures = new List<int[]>();   // dwItemData - 1 -> 256 COLORREFs
+        public readonly Dictionary<int, int> Menus = new Dictionary<int, int>();       // a menu's id -> its record's place in Bytes
+        public readonly Dictionary<int, int> Ids = new Dictionary<int, int>();         // a 16-bit command -> the item's id
+        public readonly Dictionary<int, int> Commands = new Dictionary<int, int>();    // an item's id -> its 16-bit command
+        public bool Stale;                        // set while a popup opened: the HMENUs not refilled then are, after
+    }
+
+    /// An item's command in the tree's HMENUs: a 16-bit number, as WM_COMMAND
+    /// carries one, kept for the item's id for as long as the tree is (Ids,
+    /// Commands) -- the ids themselves come from a counter that passes 65535.
+    static int CommandOf(MenuTree tree, int item)
+    {
+        int command;
+        if (tree.Commands.TryGetValue(item, out command)) return command;
+        command = item > 0 && item <= 0xFFFF && !tree.Ids.ContainsKey(item) ? item : 0;
+        for (int c = 1; command == 0 && c <= 0xFFFF; c++) if (!tree.Ids.ContainsKey(c)) command = c;
+        if (command == 0) return 0;
+        tree.Ids[command] = item;
+        tree.Commands[item] = command;
+        return command;
     }
 
     static readonly Dictionary<int, MenuTree> _menus = new Dictionary<int, MenuTree>();
@@ -1564,18 +1633,28 @@ static class WinSeat
 
     /// Where menu `id`'s record starts in a tree's bytes, -1 for none; the
     /// first item's place in `items`.
-    static int FindMenu(byte[] t, int id, out int items)
+    static int FindMenu(MenuTree tree, int id, out int items)
     {
-        int count = Word(t, 8), at = 12;
+        int at;
         items = 0;
+        if (!tree.Menus.TryGetValue(id, out at)) return -1;
+        items = at + 8;
+        return Word(tree.Bytes, at + 4);
+    }
+
+    /// Where each menu's record is (MenuTree.Menus), found once a set.
+    static void IndexMenus(MenuTree tree)
+    {
+        tree.Menus.Clear();
+        byte[] t = tree.Bytes;
+        int count = Word(t, 8), at = 12;
         for (int m = 0; m < count && at + 8 <= t.Length; m++)
         {
             int menu = Word(t, at), n = Word(t, at + 4);
-            if (menu == id) { items = at + 8; return n; }
+            tree.Menus[menu] = at;
             at += 8;
-            for (int i = 0; i < n; i++) at = NextItem(t, at);
+            for (int i = 0; i < n && at + 24 <= t.Length; i++) at = NextItem(t, at);
         }
-        return -1;
     }
 
     /// The item after the one at `at`.
@@ -1610,7 +1689,7 @@ static class WinSeat
     {
         Empty(h);
         int at;
-        int n = FindMenu(tree.Bytes, id, out at);
+        int n = FindMenu(tree, id, out at);
         byte[] info = new byte[48];                       // MENUITEMINFOW, i386
         for (int i = 0; i < n; i++)
         {
@@ -1626,7 +1705,7 @@ static class WinSeat
             int mask = MiimFtype | MiimState | MiimId;
             Put(info, 8, type);
             Put(info, 12, state);
-            Put(info, 16, item);
+            Put(info, 16, CommandOf(tree, item));
             if ((type & MftSeparator) == 0)
             {
                 mask |= MiimString;
@@ -1659,14 +1738,15 @@ static class WinSeat
     static void Refill(MenuTree tree)
     {
         tree.Pictures.Clear();
+        tree.Stale = false;
         // Out of every parent first, so nothing named is destroyed with one.
         foreach (nuint h in tree.Popups.Values) Empty(h);
-        if (tree.Bar != 0) Empty(tree.Bar);
+        foreach (nuint bar in BarsOf(tree)) Empty(bar);
         List<int> gone = new List<int>();
         foreach (KeyValuePair<int, nuint> p in tree.Popups)
         {
             int items;
-            if (p.Key != tree.Root && FindMenu(tree.Bytes, p.Key, out items) < 0) gone.Add(p.Key);
+            if (p.Key != tree.Root && FindMenu(tree, p.Key, out items) < 0) gone.Add(p.Key);
         }
         foreach (int id in gone)
         {
@@ -1676,26 +1756,60 @@ static class WinSeat
             DestroyMenu(h);
         }
         // The submenus are made as their parents name them (PopupOf).
-        List<int> menus = new List<int>();
-        int count = Word(tree.Bytes, 8), at = 12;
-        for (int m = 0; m < count && at + 8 <= tree.Bytes.Length; m++)
-        {
-            int id = Word(tree.Bytes, at), n = Word(tree.Bytes, at + 4);
-            menus.Add(id);
-            at += 8;
-            for (int i = 0; i < n; i++) at = NextItem(tree.Bytes, at);
-        }
+        List<int> menus = new List<int>(tree.Menus.Keys);
         foreach (int id in menus)
         {
             if (id == tree.Root)
             {
                 nuint own;
                 if (tree.Popups.TryGetValue(id, out own)) Fill(tree, own, id);
-                if (tree.Bar != 0) Fill(tree, tree.Bar, id);
+                foreach (nuint bar in BarsOf(tree)) Fill(tree, bar, id);
             }
             else Fill(tree, PopupOf(tree, id), id);
         }
         foreach (Window w in _windows.Values) if (w.MenuRoot == tree.Root) DrawMenuBar(w.Hwnd);
+    }
+
+    /// The bars made of a tree: one per window showing it (a window owns
+    /// the menu it is given, and destroys it with itself).
+    static List<nuint> BarsOf(MenuTree tree)
+    {
+        List<nuint> bars = new List<nuint>();
+        foreach (Window w in _windows.Values) if (w.MenuRoot == tree.Root && w.MenuBarHandle != 0) bars.Add(w.MenuBarHandle);
+        return bars;
+    }
+
+    // A POPUP OPENING (MenuOpening): the tree's set refills that popup alone
+    // -- the bar and the popups shown above it stay as Windows has laid them
+    // out, and nothing is redrawn under the loop -- and the rest once the loop
+    // is over (MenusSettled).
+    static MenuTree? _openingTree;
+    static int _openingMenu;
+    static nuint _openingHandle;
+    static int _translating;                    // inside TranslateAcceleratorW (Pump)
+    static readonly List<nuint> _retiredTables = new List<nuint>();
+    static Exception? _menuFault;               // a program's exception inside a menu loop, thrown after it
+
+    static void DropRetiredTables()
+    {
+        foreach (nuint table in _retiredTables) DestroyAcceleratorTable(table);
+        _retiredTables.Clear();
+    }
+
+    /// Every tree a popup's opening left part-filled, filled whole.
+    static void MenusSettled()
+    {
+        foreach (MenuTree tree in _menus.Values) if (tree.Stale) Refill(tree);
+    }
+
+    /// A program's exception from inside a menu loop (MenuOpening), thrown
+    /// on the program's own side of the loop.
+    static void RethrowMenuFault()
+    {
+        Exception? fault = _menuFault;
+        if (fault == null) return;
+        _menuFault = null;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(fault).Throw();
     }
 
     /// MenuSet: a tree, new or changed, at `block`.
@@ -1714,6 +1828,15 @@ static class WinSeat
             _menus[rootId] = tree;
         }
         tree.Bytes = bytes;
+        IndexMenus(tree);
+        if (_openingTree == tree)
+        {
+            // Answering the popup being opened: that popup alone now (its
+            // pictures added after the ones the others still name).
+            Fill(tree, _openingHandle, _openingMenu);
+            tree.Stale = true;
+            return 0;
+        }
         Refill(tree);
         return 0;
     }
@@ -1723,23 +1846,35 @@ static class WinSeat
     {
         if (rootId == 0)
         {
-            w.MenuRoot = 0;
-            SetMenu(w.Hwnd, 0);
+            DropBar(w);
             return 0;
         }
         MenuTree? tree;
         if (!_menus.TryGetValue(rootId, out tree)) return -Inval;
-        if (tree.Bar == 0)
-        {
-            tree.Bar = CreateMenu();
-            if (tree.Bar == 0) return -NoMem;
-            _menuOf[tree.Bar] = ((long)rootId << 32) | (uint)rootId;
-            Fill(tree, tree.Bar, rootId);
-        }
+        DropBar(w);
+        nuint bar = CreateMenu();
+        if (bar == 0) return -NoMem;
+        _menuOf[bar] = ((long)rootId << 32) | (uint)rootId;
+        Fill(tree, bar, rootId);
         w.MenuRoot = rootId;
-        SetMenu(w.Hwnd, tree.Bar);
+        w.MenuBarHandle = bar;
+        SetMenu(w.Hwnd, bar);
         DrawMenuBar(w.Hwnd);
         return 0;
+    }
+
+    /// The window's bar taken off and let go -- emptied first, so the
+    /// tree's popups are not destroyed with it.
+    static void DropBar(Window w)
+    {
+        nuint bar = w.MenuBarHandle;
+        w.MenuRoot = 0;
+        w.MenuBarHandle = 0;
+        if (bar == 0) return;
+        SetMenu(w.Hwnd, 0);
+        Empty(bar);
+        _menuOf.Remove(bar);
+        DestroyMenu(bar);
     }
 
     /// <summary>
@@ -1765,8 +1900,11 @@ static class WinSeat
         int chosen = TrackPopupMenuEx(h, TpmReturnCmd | TpmRightButton, x, y, w.Hwnd, 0);
         // The loop's last word (TrackPopupMenu's remarks): the next message.
         PostMessageW(w.Hwnd, 0, 0, 0);
-        if (chosen != 0) Queue(23, w.Id, chosen, rootId);
+        int item;
+        if (chosen != 0 && tree.Ids.TryGetValue(chosen, out item)) Queue(23, w.Id, item, rootId);
         Queue(24, w.Id, rootId, 0);
+        MenusSettled();
+        RethrowMenuFault();
         return 0;
     }
 
@@ -1776,11 +1914,12 @@ static class WinSeat
     {
         MenuTree? tree;
         if (!_menus.TryGetValue(rootId, out tree)) return;
-        foreach (Window w in _windows.Values) if (w.MenuRoot == rootId) { w.MenuRoot = 0; SetMenu(w.Hwnd, 0); }
+        foreach (Window w in _windows.Values) if (w.MenuRoot == rootId) DropBar(w);
         foreach (nuint h in tree.Popups.Values) Empty(h);
-        if (tree.Bar != 0) { Empty(tree.Bar); _menuOf.Remove(tree.Bar); DestroyMenu(tree.Bar); }
         foreach (nuint h in tree.Popups.Values) { _menuOf.Remove(h); DestroyMenu(h); }
-        if (tree.Accel != 0) DestroyAcceleratorTable(tree.Accel);
+        RetireTable(tree.Accel);
+        tree.Accel = 0;
+        if (_openingTree == tree) _openingTree = null;
         _menus.Remove(rootId);
     }
 
@@ -1793,9 +1932,40 @@ static class WinSeat
         if (count < 0 || count > 32767) return -Inval;
         MenuTree? tree;
         if (!_menus.TryGetValue(rootId, out tree)) return -Inval;
-        if (tree.Accel != 0) { DestroyAcceleratorTable(tree.Accel); tree.Accel = 0; }
-        if (count > 0) tree.Accel = CreateAcceleratorTableW(block + 12, count);
+        byte[] accels = new byte[count * 6];
+        for (int i = 0; i < accels.Length; i++) accels[i] = Sys.Read8(block + Scaled(12 + i, 1));
+        // The same keys again (every popup's answer sends them): the table
+        // in use stays -- it may be the one TranslateAccelerator is in.
+        if (tree.AccelBytes != null && SameBytes(tree.AccelBytes, accels) && (tree.Accel != 0) == (count > 0)) return 0;
+        RetireTable(tree.Accel);
+        tree.Accel = 0;
+        tree.AccelBytes = accels;
+        if (count == 0) return 0;
+        // Each key's command the item's in the tree's HMENUs (CommandOf).
+        for (int i = 0; i < count; i++)
+        {
+            int at = i * 6 + 4;
+            int command = CommandOf(tree, accels[at] | (accels[at + 1] << 8));
+            accels[at] = (byte)command; accels[at + 1] = (byte)(command >> 8);
+        }
+        tree.Accel = CreateAcceleratorTableW(At(accels), count);
         return 0;
+    }
+
+    /// An accelerator table let go of: now, or once TranslateAccelerator
+    /// is out of it (Pump).
+    static void RetireTable(nuint table)
+    {
+        if (table == 0) return;
+        if (_translating > 0) _retiredTables.Add(table);
+        else DestroyAcceleratorTable(table);
+    }
+
+    static bool SameBytes(byte[] a, byte[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+        return true;
     }
 
     /// <summary>
@@ -1811,8 +1981,18 @@ static class WinSeat
         if (!_menuOf.TryGetValue(menu, out place)) return;
         int rootId = (int)(place >> 32), id = (int)place;
         Action<int, int>? hook = Seat.MenuPopupHook;
-        if (hook != null) hook(id, rootId);
-        else Queue(25, w.Id, id, rootId);
+        MenuTree? tree;
+        if (hook == null || !_menus.TryGetValue(rootId, out tree)) { Queue(25, w.Id, id, rootId); return; }
+        MenuTree? outer = _openingTree;
+        int outerMenu = _openingMenu;
+        nuint outerHandle = _openingHandle;
+        _openingTree = tree; _openingMenu = id; _openingHandle = menu;
+        // NOTHING OF THE PROGRAM'S UNWINDS THROUGH USER32's LOOP: an
+        // exception from a Popup handler is kept, and thrown once the loop
+        // has returned to this side (RethrowMenuFault).
+        try { hook(id, rootId); }
+        catch (Exception fault) { if (_menuFault == null) _menuFault = fault; }
+        finally { _openingTree = outer; _openingMenu = outerMenu; _openingHandle = outerHandle; }
     }
 
     /// WM_DRAWITEM for an item's picture (HBMMENU_CALLBACK): its 16x16
@@ -2247,7 +2427,7 @@ static class WinSeat
         if (_captured == w.Id) _captured = 0;
         // A bar is the tree's, not the window's: DestroyWindow destroys the
         // menu a window has.
-        if (w.MenuRoot != 0) { SetMenu(w.Hwnd, 0); w.MenuRoot = 0; }
+        DropBar(w);
         DestroyWindow(w.Hwnd);
         if (w.Dc != 0) DeleteDC(w.Dc);
         if (w.Dib != 0) DeleteObject(w.Dib);

@@ -546,7 +546,8 @@ public class Font : IDisposable
     /// raster face states it, dfAvgWidth (at most its widest glyph, as the
     /// font mapper clamps it), times its stretch and one more for a made-up
     /// bold, which widens every glyph by one; a TrueType face states OS/2's
-    /// xAvgCharWidth, scaled; a face that states none answers
+    /// xAvgCharWidth, scaled as win32k scales it, one more for a made-up
+    /// bold too; a face that states none answers
     /// <see cref="DialogUnitWidth"/>, an average of its real glyphs.
     /// </summary>
     internal int AverageCharWidth
@@ -559,6 +560,9 @@ public class Font : IDisposable
             if (raster != null) { return raster.AverageWidth; }
             TrueTypeSize? outline = s as TrueTypeSize;
             int stated = outline != null ? outline.AverageWidth : 0;
+            // A made-up bold widens every glyph by one, and its average with
+            // them (0xA0033C7B's bold one), as TextWidth's advances are.
+            if (stated > 0 && (Synthetic & FontStyle.Bold) != 0) stated++;
             return stated > 0 ? stated : DialogUnitWidth;
         }
     }

@@ -3145,6 +3145,12 @@ public sealed partial class Lowering
             Block other = _f.NewBlock("arrcov");
             _e.Branch(result, end, other);
             _e.SetBlock(other);
+            // Asked only of an array (kind 1): anything else is no array of
+            // the type, with no call made.
+            Block asked = _f.NewBlock("arrask");
+            VReg otherKind = _e.Binary(Opcode.And, Numbered(_e, ReadHeadWord(_e, vt, DescFlags)), 3);
+            _e.Branch(_e.Binary(Opcode.Eq, otherKind, 1), asked, end);
+            _e.SetBlock(asked);
             Require(arrayOf);
             VReg answer = _e.Call(CallLabel(arrayOf), IrTypes.Of(arrayOf.Returns),
                 R(AsParam(obj, arrayOf.Params[0].Type)), R(AsParam(_e.Address(wantedElement), arrayOf.Params[1].Type)))!;

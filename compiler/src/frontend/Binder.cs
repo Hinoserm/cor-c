@@ -7642,7 +7642,7 @@ public sealed partial class Binder
     /// compile, whose lowering roots every method of every type, the copies'
     /// among them (Driver; Lowering.PartOfALibrary false).
     /// </summary>
-    public static bool EveryCopyBody { get; set; }
+    public static bool EveryCopyBody { get => Corsac.UnitScope.Current.EveryCopyBody; set => Corsac.UnitScope.Current.EveryCopyBody = value; }
 
     private bool LeaveUntilUsed(TypeDecl d, TypeSymbol sym, MethodDecl md)
     {

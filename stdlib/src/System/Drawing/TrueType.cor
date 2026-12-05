@@ -3231,19 +3231,21 @@ public class TrueTypeSize : SizedFace
 
     public override int PixelsPerEm { get { return _ppem; } }
 
-    /// tmAveCharWidth at this size: OS/2's xAvgCharWidth scaled to the em
-    /// and rounded half up, as win32k makes it -- IFIMETRICS'
-    /// fwdAveCharWidth (ttfd's copy of xAvgCharWidth) times the font's
-    /// notional-to-device scale, ppem / unitsPerEm for an em asked in
-    /// pixels, through lCvt (Windows 2000 win32k 0xA0044499 into the
-    /// TEXTMETRIC, 0xA0016DD3 the product rounded on its last bit out); 0
-    /// where the face states none.
+    /// tmAveCharWidth at this size, as win32k makes it: OS/2's
+    /// xAvgCharWidth times the face's scale S -- ppem / unitsPerEm as 16.16,
+    /// rounded half up (0xA0087D87, 0xA0031786) -- rounded half up again
+    /// (0xA0033C7B; the IFIMETRICS path, 0xA0044499 through lCvt
+    /// 0xA0016DD3, rounds the same way). Not the exact quotient: for a face
+    /// whose unitsPerEm is no power of two the two part at a half. 0 where
+    /// the face states none. A made-up bold's one more is Font's.
     public int AverageWidth
     {
         get
         {
             int units = _face.AverageCharWidth, upem = _face.UnitsPerEm;
-            return units > 0 && upem > 0 ? (int)(((long)units * _ppem + upem / 2) / upem) : 0;
+            if (units <= 0 || upem <= 0) return 0;
+            long scale = (((long)_ppem << 16) + upem / 2) / upem;
+            return (int)((units * scale + 0x8000) >> 16);
         }
     }
 

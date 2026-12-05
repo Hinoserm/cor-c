@@ -2320,6 +2320,10 @@ public class Form : ScrollableControl
         {
             _handle = 0;
             if (_systemMenu != null) SystemMenus.Unregister(_systemMenu);
+            // Its bar's and its context menu's trees with it: the seat keeps
+            // each tree (on Windows, HMENUs of a per-process quota) until let go.
+            if (Menu != null) SystemMenus.Unregister(Menu);
+            if (ContextMenu != null) SystemMenus.Unregister(ContextMenu);
             OnFormClosed(EventArgs.Empty);
         }
     }

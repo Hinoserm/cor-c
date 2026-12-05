@@ -328,8 +328,14 @@ read, an ioctl -- and WinSeat answers them over user32 and gdi32.
   timers, hot keys, WM_SETCURSOR.
 - The font store is the registry's font list (and FontSubstitutes); the
   theme is GetSysColor, GetSystemMetrics and the non-client fonts.
-- Not yet: the seat's menus, the clipboard, drag and drop, layered windows,
-  printing pages, the shell's feeds; those ioctls answer ENOSYS.
+- Menus are Windows' HMENUs made from the trees Forms sends: a window's bar
+  (one HMENU per window), tracked popups (TrackPopupMenuEx), a bar's keys as
+  an accelerator table. A popup about to open asks the program at once
+  (Seat.MenuPopupHook), as WinForms answers WM_INITMENUPOPUP. The system menu
+  is the program's (Forms' SystemMenu); its Move and Size are Windows'
+  keyboard loops. Beep is MessageBeep.
+- Not yet: the clipboard, drag and drop, layered windows, printing pages,
+  the shell's feeds; those ioctls answer ENOSYS.
 
 `corc compile --windows app.cor -o app.exe` makes a GUI-subsystem program;
 `--subsystem console` a console one. Every call they import is in Windows
