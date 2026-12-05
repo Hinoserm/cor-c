@@ -2264,6 +2264,23 @@ public sealed partial class Lowering
     }
 
     /// <summary>
+    /// An array's element as its word 10 names it (SequenceDescriptor): the
+    /// descriptor typeof(element) is. A reference element's as ElementDescriptor
+    /// says; object's own (a bare object is an object); a value type's box,
+    /// which is typeof's identity for it (PrimitiveDescriptor, BoxDescriptor);
+    /// T?'s Nullable descriptor. Null for a pointer and for a type parameter.
+    /// </summary>
+    private string? ElementIdentity(Type element)
+    {
+        if (element.IsPointer) return null;
+        if (element.IsNullableValue) return NullableDescriptor(element);
+        if (ElementDescriptor(element) is string reference) return reference;
+        if (element.Symbol is { Kind: TypeKind.Struct or TypeKind.Enum }) return BoxDescriptor(element.AsNonNullable());
+        if (element.Symbol is null && element.Prim != Prim.Void) return PrimitiveDescriptor(element.Prim);
+        return null;
+    }
+
+    /// <summary>
     /// Bit 0 of the GC flags word: the elements of this sequence are
     /// references. Meaningful only on an array descriptor, where there is
     /// one map for every element rather than a map of the instance.
@@ -2756,12 +2773,16 @@ public sealed partial class Lowering
             : elementType?.AsNonNullable().Symbol is TypeSymbol shaped && (shaped.Kind == TypeKind.Struct && IsTupleShape(shaped) || shaped.Decl is { Specialised: true })
                 ? DescriptorName(DotNetTypeName(elementType.AsNonNullable()) + "[]")
             : DotNetName(element) + "[]"));
-        // ITS ELEMENT'S DESCRIPTOR, for covariance at run time: whether a
-        // value may be stored in it (Runtime.ArrayStoreCheck) and whether it
-        // is an array of a base type (Runtime.ArrayOf). None for an element
-        // anything may be -- object -- and none for a value type, whose
-        // arrays are never covariant.
-        if (!isString && elementType is not null && ElementDescriptor(elementType.AsNonNullable()) is string elementDesc)
+        // ITS ELEMENT'S TYPE, EXACTLY: what typeof(element) is -- object's
+        // own descriptor, a value type's box (typeof's identity), T?'s
+        // Nullable -- as NativeAOT's array MethodTable names its element
+        // (RelatedParameterType). What Type.GetElementType answers, what
+        // Array.Copy decides by before the first element (CanAssignArrayType),
+        // and what covariance tests (Runtime.ArrayStoreCheck, ArrayOf,
+        // DescribedAs), which tell a reference element from a value one by the
+        // array's ReferenceElements flag. None only for a pointer element and
+        // a type parameter no copy has fixed.
+        if (!isString && elementType is not null && ElementIdentity(Unannotated(elementType)) is string elementDesc)
         {
             HeadRef(item, DescElement, elementDesc, DataField.Identity);
         }

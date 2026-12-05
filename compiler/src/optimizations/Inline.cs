@@ -1436,8 +1436,11 @@ public sealed class Inline : IParallelModulePass
                 return Corsac.Lang.Lto.VirtualTargets.SharedFace(through) is null
                     || array is null || !dataByName.TryGetValue(array, out DataItem? of) || (Flags(of) & ReferenceElementsFlag) != 0;
             if (Word10(face) is not string elements || array is null || elements == array) return true;
+            // References by covariance; values by the CLR's folded integral
+            // kinds (Runtime.ElementFits: an int[] answers IList<uint>), kept
+            // for any two value arrays -- reaching more is safe, a hole is not.
             return dataByName.TryGetValue(array, out DataItem? had) && dataByName.TryGetValue(elements, out DataItem? wanted)
-                && (Flags(had) & ReferenceElementsFlag) != 0 && (Flags(wanted) & ReferenceElementsFlag) != 0;
+                && ((Flags(had) & ReferenceElementsFlag) != 0) == ((Flags(wanted) & ReferenceElementsFlag) != 0);
         }
         // The flags and word 10 (DescriptorLayout: 32 bits each, past the start).
         int flagsAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Flags), elementAt = Corsac.Lang.Ir.DescriptorLayout.HeaderWordOffset(Corsac.Lang.Ir.DescriptorLayout.Element);

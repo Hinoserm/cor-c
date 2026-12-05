@@ -1707,7 +1707,12 @@ public sealed partial class Lowering
         int w = _t.WordSize;
         VReg held = ReadRef(_e, vt, AtAnchor(DescElement), DataField.Identity, nullable: true);
         Block compare = _f.NewBlock("stsame");
-        _e.Branch(held, compare, done);
+        Block named = _f.NewBlock("stnamed");
+        _e.Branch(held, named, done);
+        // AN ARRAY OF OBJECT takes any reference: its element is object's own
+        // descriptor (ElementIdentity).
+        _e.SetBlock(named);
+        _e.Branch(_e.Binary(Opcode.Eq, R(held), R(_e.Address(ObjectDescriptor())), IrType.I32), done, compare);
         _e.SetBlock(compare);
         VReg described = _e.Binary(Opcode.Sub, _e.Load(IrTypes.Word, value, 0), _t.DescriptorBytes);
         _e.Branch(_e.Binary(Opcode.Eq, R(held), R(described), IrType.I32), done, slow);

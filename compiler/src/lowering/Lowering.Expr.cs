@@ -1828,7 +1828,7 @@ public sealed partial class Lowering
         => (m.Name == "Length" && (target.IsArray || target.Prim == Prim.String))
         || (m.Name == "LongLength" && target.IsArray)
         || (m.Name is "Name" or "FullName" or "Namespace" or "IsValueType" or "IsEnum" or "IsInterface" or "IsPrimitive" or "IsArray" or "IsClass" or "IsAbstract"
-            or "NullableUnderlying$" or "BaseDescriptor$" or "Descriptor$" && target.Prim == Prim.Type);
+            or "NullableUnderlying$" or "ArrayElement$" or "BaseDescriptor$" or "Descriptor$" && target.Prim == Prim.Type);
 
     /// <summary>
     /// Such a member of the value `obj` holds.
@@ -1903,6 +1903,23 @@ public sealed partial class Lowering
             _e.Jump(underlyingEnd);
             _e.SetBlock(underlyingEnd);
             return underlying;
+        }
+        // AN ARRAY'S ELEMENT (ElementIdentity): its element word where its
+        // flags say an array -- kind 1, a string being kind 3 -- null for any
+        // other type, whose word 10 means something else.
+        if (target.Prim == Prim.Type && m.Name == "ArrayElement$")
+        {
+            VReg kindFlags = Numbered(_e, _e.Load(IrType.I32, obj, Head(DescFlags), 4, false));
+            VReg element = _f.NewReg(IrTypes.Word, "element");
+            Block readElement = _f.NewBlock("elementof");
+            Block elementEnd = _f.NewBlock("elementofend");
+            _e.CopyTo(element, Imm(0, IrTypes.Word));
+            _e.Branch(_e.Binary(Opcode.Eq, _e.Binary(Opcode.And, kindFlags, 3), 1), readElement, elementEnd);
+            _e.SetBlock(readElement);
+            _e.CopyTo(element, R(ReadHeadRefFromStart(_e, obj, DescElement, DataField.Identity)));
+            _e.Jump(elementEnd);
+            _e.SetBlock(elementEnd);
+            return element;
         }
         // A readonly static table's is the constant it was made with
         // (TableLength), so a loop to its Length and the checks inside it

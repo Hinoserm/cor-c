@@ -24298,6 +24298,19 @@ public sealed partial class Binder
                 return Type.TypeHandle.AsNullable();
             }
 
+            // .NET's Type.HasElementType: the library's answer
+            // (SystemType.HasElementTypeOf$), the type first.
+            if (m.Name == "HasElementType" && target.Prim == Prim.Type)
+            {
+                CallExpr asked = new()
+                {
+                    Target = new MemberExpr { Target = m.Target, Name = "HasElementTypeOf$", Line = m.Line, Col = m.Col },
+                    Line = m.Line, Col = m.Col,
+                };
+                _r.Rewrites[m] = asked;
+                return CheckExpr(asked);
+            }
+
             // .NET's Type.BaseType: the library's answer (SystemType.BaseTypeOf$),
             // called with the type first as Type's other members are.
             if (m.Name == "BaseType" && target.Prim == Prim.Type)
@@ -24317,6 +24330,15 @@ public sealed partial class Binder
             // of a program's generic: .NET's Type has no such member.
             if (m.Name == "NullableUnderlying$" && target.Prim == Prim.Type && !BindingProgramCode()
                 && (_scope ?? _thisType)?.Decl is { } libraryOwner && (libraryOwner.File == "<prelude>" || ClassLibrarySide(libraryOwner)))
+            {
+                return Type.TypeHandle.AsNullable();
+            }
+
+            // AN ARRAY'S ELEMENT, the library's own (Type.GetElementType): the
+            // descriptor its word 10 names where the Type is an array, null for
+            // any other (Lowering.IntrinsicMember). Not a program's.
+            if (m.Name == "ArrayElement$" && target.Prim == Prim.Type && !BindingProgramCode()
+                && (_scope ?? _thisType)?.Decl is { } elementOwner && (elementOwner.File == "<prelude>" || ClassLibrarySide(elementOwner)))
             {
                 return Type.TypeHandle.AsNullable();
             }

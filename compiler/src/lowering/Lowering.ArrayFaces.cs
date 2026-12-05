@@ -606,7 +606,12 @@ public sealed partial class Lowering
         _e.Branch(value, some, done);
         _e.SetBlock(some);
         VReg held = ReadRef(_e, _e.Load(IrTypes.Word, array, 0), AtAnchor(DescElement), DataField.Identity, nullable: true);
-        _e.Branch(held, typed, done);
+        Block named = _f.NewBlock("facenamed");
+        _e.Branch(held, named, done);
+        // AN ARRAY OF OBJECT takes any reference: its element is object's own
+        // descriptor (ElementIdentity), and the store goes no further.
+        _e.SetBlock(named);
+        _e.Branch(_e.Binary(Opcode.Eq, R(held), R(_e.Address(ObjectDescriptor())), IrType.I32), done, typed);
         _e.SetBlock(typed);
         VReg described = _e.Binary(Opcode.Sub, _e.Load(IrTypes.Word, value, 0), _t.DescriptorBytes);
         _e.Branch(_e.Binary(Opcode.Eq, R(held), R(described), IrType.I32), done, slow);

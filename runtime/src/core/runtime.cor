@@ -5603,7 +5603,9 @@ public static partial class Runtime
         }
         nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
         nuint element = Meta.HeadIdentity(desc, Meta.ElementWord);
-        if (element == 0)
+        // An array of object -- its element object's own descriptor -- holds
+        // any reference; one of no named element (a pointer's) checks nothing.
+        if (element == 0 || (Meta.Word(element, Meta.FlagsWord) & ObjectFlag) != 0)
         {
             return;
         }
@@ -5656,7 +5658,7 @@ public static partial class Runtime
         }
         nuint desc = (Sys.ReadAddress(array)) - Meta.HeadBytes;
         nuint element = Meta.HeadIdentity(desc, Meta.ElementWord);
-        if (element == 0)
+        if (element == 0 || (Meta.Word(element, Meta.FlagsWord) & ObjectFlag) != 0)
         {
             return;
         }
@@ -5700,7 +5702,144 @@ public static partial class Runtime
             return false;
         }
         nuint had = Meta.HeadIdentity(desc, Meta.ElementWord);
-        return had != 0 && DescribedAs(had, element);
+        return ElementFits(had, element);
+    }
+
+    /// <summary>
+    /// WHETHER AN ARRAY OF `had` IS ONE OF `wanted`, as the CLR casts arrays
+    /// (TypeDesc::CanCastParam): the same element; a reference element that
+    /// derives from or implements the wanted reference type (covariance);
+    /// two value elements of one integral kind with its sign folded --
+    /// int[] is uint[] and an int enum's array, as GetNormalizedIntegralArray-
+    /// ElementType folds them, bool and char never -- and nothing else for a
+    /// value element: an int[] is no object[], nor an IList&lt;object&gt;.
+    /// </summary>
+    public static bool ElementFits(nuint had, nuint wanted)
+    {
+        if (had == wanted) return true;
+        if (had == 0 || wanted == 0) return false;
+        bool hadValue = (Meta.Word(had, Meta.FlagsWord) & TypeValueFlag) != 0;
+        bool wantedValue = (Meta.Word(wanted, Meta.FlagsWord) & TypeValueFlag) != 0;
+        if (hadValue || wantedValue)
+        {
+            if (!hadValue || !wantedValue) return false;
+            int a = NormalizedIntegral(had), b = NormalizedIntegral(wanted);
+            return a != 0 && a == b;
+        }
+        return DescribedAs(had, wanted);
+    }
+
+    // ---- Array.Copy's decision, before the first element ----------------
+    //
+    // CoreCLR's CanAssignArrayType (Array.CoreCLR.cs), from the two arrays'
+    // elements (their word 10): one answer for the whole copy, so a copy that
+    // cannot be made is refused with nothing copied.
+
+    public const int CopySimple = 0, CopyWrong = 1, CopyCast = 2, CopyBox = 3, CopyUnbox = 4, CopyWiden = 5;
+
+    /// The element an array names (its descriptor's word 10, typeof(element)),
+    /// or 0 for a pointer's or a type parameter's.
+    public static nuint ArrayElementOf(object array)
+    {
+        nuint desc = Sys.ReadAddress(Sys.ObjectAddress(array)) - Meta.HeadBytes;
+        return (Meta.Word(desc, Meta.FlagsWord) & 3) == 1 ? Meta.HeadIdentity(desc, Meta.ElementWord) : 0;
+    }
+
+    /// <summary>
+    /// How elements of `src` go into an array of `dst` (CanAssignArrayType):
+    /// the same element, or a reference one of a type the other derives from
+    /// or implements, or two integral kinds alike once their sign is folded --
+    /// a simple copy; a value into a reference it converts to -- boxed; a
+    /// reference into a value either way of the two converts -- unboxed, each
+    /// checked; two primitives the CLR widens (CanPrimitiveWiden) -- widened;
+    /// two references only one way convertible, or either an interface --
+    /// each element cast; anything else refused, before any element.
+    /// </summary>
+    public static int ArrayAssign(nuint src, nuint dst)
+    {
+        if (src == dst) return CopySimple;
+        if (src == 0 || dst == 0) return CopyWrong;
+        bool sv = (Meta.Word(src, Meta.FlagsWord) & TypeValueFlag) != 0;
+        bool dv = (Meta.Word(dst, Meta.FlagsWord) & TypeValueFlag) != 0;
+        if (sv && !dv) return DescribedAs(src, dst) ? CopyBox : CopyWrong;
+        if (!sv && dv) return DescribedAs(dst, src) ? CopyUnbox : CopyWrong;
+        if (sv && dv)
+        {
+            int a = ElementTypeCode(src), b = ElementTypeCode(dst);
+            if (a == 0 || b == 0) return CopyWrong;
+            if (Folded(a) == Folded(b)) return CopySimple;
+            return (Widens(a) & (1 << b)) != 0 ? CopyWiden : CopyWrong;
+        }
+        if (DescribedAs(src, dst)) return CopySimple;
+        if (DescribedAs(dst, src)) return CopyCast;
+        if ((Meta.Word(dst, Meta.FlagsWord) & InterfaceFlag) != 0 || (Meta.Word(src, Meta.FlagsWord) & InterfaceFlag) != 0) return CopyCast;
+        return CopyWrong;
+    }
+
+    /// Whether `value` may go into an array of `element`: null into a
+    /// reference array, an object of the type or one deriving from it.
+    public static bool ElementAccepts(nuint element, object? value)
+    {
+        if (value == null) return (Meta.Word(element, Meta.FlagsWord) & TypeValueFlag) == 0;
+        nuint vtable = Sys.ReadAddress(Sys.ObjectAddress(value));
+        return vtable != 0 && DescribedAs(vtable - Meta.HeadBytes, element);
+    }
+
+    /// A primitive or enum box's CorElementType (BOOLEAN 2, CHAR 3, I1 4 ...
+    /// R8 13, I 0x18, U 0x19) from its box kind (Lowering.BoxKind); 0 for a
+    /// struct, which only copies into its own type.
+    static int ElementTypeCode(nuint desc)
+    {
+        nuint flags = Meta.Word(desc, Meta.FlagsWord);
+        if ((flags & (TypePrimitiveFlag | TypeEnumFlag)) == 0) return 0;
+        switch ((int)((flags >> 12) & 0xFF))
+        {
+            case 1: return 4;  case 2: return 5;  case 3: return 6;  case 4: return 7;
+            case 5: return 8;  case 6: return 9;  case 7: return 10; case 8: return 11;
+            case 9: return 0x18; case 10: return 0x19; case 11: return 3; case 12: return 2;
+            case 13: return 12; case 14: return 13;
+        }
+        return 0;
+    }
+
+    /// GetNormalizedIntegralArrayElementType: an unsigned integer as its
+    /// signed twin; BOOLEAN and CHAR stay themselves.
+    static int Folded(int code)
+    {
+        return code == 5 || code == 7 || code == 9 || code == 11 || code == 0x19 ? code - 1 : code;
+    }
+
+    /// RuntimeHelpers.CanPrimitiveWiden's table: the CorElementTypes a
+    /// primitive widens to, one bit each.
+    static int Widens(int code)
+    {
+        switch (code)
+        {
+            case 2: return 0x0004;
+            case 3: return 0x3F88;
+            case 4: return 0x3550;
+            case 5: return 0x3FE8;
+            case 6: return 0x3540;
+            case 7: return 0x3F88;
+            case 8: return 0x3500;
+            case 9: return 0x3E00;
+            case 10: return 0x3400;
+            case 11: return 0x3800;
+            case 12: return 0x3000;
+            case 13: return 0x2000;
+        }
+        return 0;
+    }
+
+    /// A value element's integral kind with its sign folded (1 the bytes, 2
+    /// the shorts, 3 the ints, 4 the longs, 5 the native integers), an enum's
+    /// by its underlying integer (Lowering.BoxKind); 0 for anything else.
+    static int NormalizedIntegral(nuint desc)
+    {
+        nuint flags = Meta.Word(desc, Meta.FlagsWord);
+        if ((flags & (TypePrimitiveFlag | TypeEnumFlag)) == 0) return 0;
+        int kind = (int)((flags >> 12) & 0xFF);
+        return kind >= 1 && kind <= 10 ? (kind + 1) / 2 : 0;
     }
 
     /// Whether the type a descriptor describes is `want`'s, derives from it,
@@ -5762,7 +5901,7 @@ public static partial class Runtime
             if ((wantFlags & WalkerFaceFlag) != 0 && (descFlags & ArrayWalkerFlag) != 0)
             {
                 nuint walked = Meta.HeadIdentity(desc, Meta.ElementWord);
-                return elements == 0 || walked != 0 && DescribedAs(walked, elements);
+                return elements == 0 || ElementFits(walked, elements);
             }
         }
         if ((wantFlags & (FaceComparableFlag | FaceFormattableFlag | FaceOfFlag | FaceConvertibleFlag)) != 0 && BoxedFace(desc, want, wantFlags))
@@ -5786,17 +5925,20 @@ public static partial class Runtime
                 }
             }
         }
-        // Two arrays of references: covariance, element by element. Every
-        // array of references is an object[], whose element is named by none.
+        // Two arrays: covariance of references and the CLR's folded integral
+        // kinds, element by element (ElementFits). Every array of references
+        // is an object[], its element object's own descriptor.
         if ((Meta.Word(desc, Meta.FlagsWord) & 3) == 1 && (wantFlags & 3) == 1)
         {
             nuint had = Meta.HeadIdentity(desc, Meta.ElementWord);
             nuint wanted = Meta.HeadIdentity(want, Meta.ElementWord);
+            // One whose element no copy named (a type parameter's) takes any
+            // array of references, as object[] did before elements were named.
             if (wanted == 0)
             {
                 return (wantFlags & ReferenceElementsFlag) != 0 && (Meta.Word(desc, Meta.FlagsWord) & ReferenceElementsFlag) != 0;
             }
-            return had != 0 && DescribedAs(had, wanted);
+            return ElementFits(had, wanted);
         }
         return false;
     }
@@ -5967,7 +6109,7 @@ public static partial class Runtime
                 return (Meta.Word(arrayAsked, Meta.FlagsWord) & ReferenceElementsFlag) != 0;
             }
             nuint element = Meta.HeadIdentity(arrayAsked, Meta.ElementWord);
-            return element != 0 && DescribedAs(element, a0);
+            return ElementFits(element, a0);
         }
         nuint faces = Meta.HeadRef(desc, Meta.InterfacesWord);
         nuint listed = faces == 0 ? 0 : Meta.Count(faces);
