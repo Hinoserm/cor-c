@@ -4860,11 +4860,12 @@ public class TextBox : Control
     /// the limit, as the edit control's ReplaceSel deletes the selection and
     /// cuts what it inserts to the room left. With no room the character is
     /// refused, with the edit control's beep (MessageBeep(0) where a typed
-    /// character inserts nothing, user32 0x77E51723); a paste or a
-    /// replacement cut to the room left beeps too (0x77E52F1D), where
-    /// Windows also sends EN_MAXTEXT (0x77E52F2F), a notification .NET's
-    /// TextBox has no event for. Text set by the program is not cut
-    /// (WM_SETTEXT is not limited).
+    /// character inserts nothing, user32 0x77E51723); a paste cut to the
+    /// room left is not (the beep at 0x77E52F1D, with EN_MAXTEXT, is a
+    /// single-line edit without ES_AUTOHSCROLL refusing text wider than
+    /// itself -- flag 0x200 at +0x60 -- which this TextBox, always
+    /// scrolling, never is). Text set by the program is not cut (WM_SETTEXT
+    /// is not limited).
     /// </summary>
     public int MaxLength
     {
@@ -4885,10 +4886,9 @@ public class TextBox : Control
         string put = text.Length > room ? text.Substring(0, room) : text;
         // Nothing to delete and nothing to put in: no change, and the undo
         // level kept (EDIT_EM_ReplaceSel returns first).
-        // NO ROOM: the edit control's beep (MessageBeep(0)) -- for a typed
-        // character that goes nowhere (user32 0x77E51723, nothing changed),
-        // and for a paste or replacement cut short (0x77E52F1D).
-        if (typing ? text.Length > 0 && put.Length == 0 : put.Length < text.Length) { SystemMenus.Sound(0); }
+        // NO ROOM FOR A TYPED CHARACTER: the edit control's beep
+        // (MessageBeep(0), user32 0x77E51723), with nothing changed.
+        if (typing && text.Length > 0 && put.Length == 0) { SystemMenus.Sound(0); }
         if (SelectionLength == 0 && put.Length == 0) { return; }
         Remember(typing);
         DeleteSelection();

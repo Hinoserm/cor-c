@@ -433,6 +433,11 @@ public class Font : IDisposable
     /// The cell width asked (a LOGFONT's lfWidth), 0 for none.
     public int CellWidth { get; private set; }
 
+    /// The size a cell's height rather than an em's (a LOGFONT's positive
+    /// lfHeight) with no width asked: a TrueType face sized to the cell
+    /// (TrueTypeMetrics). Set before the font is first measured.
+    internal bool CellHeight { get; set; }
+
     /// The face fitted to Size, or null for the bitmap system font. Bold
     /// takes the family's bold design where it has one.
     internal SizedFace? Scaled
@@ -466,7 +471,7 @@ public class Font : IDisposable
                     // at Windows' ppem, through the stretch where there is one.
                     int px = (int)(Size + 0.5f);
                     if (px < 1) { px = 1; }
-                    TrueTypeMetrics m = TrueTypeMetrics.For(face, CellWidth != 0 ? px : -px, CellWidth);
+                    TrueTypeMetrics m = TrueTypeMetrics.For(face, CellWidth != 0 || CellHeight ? px : -px, CellWidth);
                     _metrics = m;
                     _scaled = m.ScaleX == m.ScaleY ? TrueTypeSize.For(face, m.Ppem)
                         : TrueTypeSize.ForMatrix(face, m.ScaleX, 0, 0, -m.ScaleY) ?? TrueTypeSize.For(face, m.Ppem);
@@ -482,7 +487,7 @@ public class Font : IDisposable
     /// A TrueType face's TEXTMETRIC as Windows makes it, null for a raster
     /// face or none (Scaled sets it).
     TrueTypeMetrics? _metrics;
-    internal TrueTypeMetrics? Metrics { get { SizedFace? s = Scaled; return _metrics; } }
+    internal TrueTypeMetrics? Metrics { get { if (Scaled == null) return null; return _metrics; } }
 
     /// The style still to be faked when drawing: bold only when the
     /// family had no bold face of its own, italic unless the size makes it
@@ -531,18 +536,31 @@ public class Font : IDisposable
         return width;
     }
 
-    /// From the top of a line down to its baseline: thirteen rows of the
-    /// system font's sixteen, the face's own ascent (a raster size's,
-    /// stretched) otherwise.
+    /// From the top of a line down to its baseline -- where the glyphs are
+    /// drawn and underlines measured from: thirteen rows of the system
+    /// font's sixteen, a TrueType face's tmAscent as Windows makes it
+    /// (TrueTypeMetrics: usWinAscent scaled, or VDMX's), a raster size's
+    /// own (stretched) otherwise.
     public int Ascent { get { SizedFace? s = Scaled; return s == null ? 13 : _metrics != null ? _metrics.Ascent : s.Ascent; } }
 
     public bool Bold { get { return (Style & FontStyle.Bold) != 0; } }
     public bool Italic { get { return (Style & FontStyle.Italic) != 0; } }
     public float SizeInPoints { get { return Size; } }
 
-    /// The line's height: the bitmap font's fixed sixteen, or a scalable
-    /// face's own ascent and descent at this size.
-    public int Height { get { SizedFace? s = Scaled; return s == null ? 16 : s.LineSpacing; } }
+    /// The line's height: the bitmap font's fixed sixteen; a TrueType face's
+    /// tmHeight and tmExternalLeading, Windows' line spacing
+    /// (TrueTypeMetrics) -- so Height is TextHeight and ExternalLeading
+    /// together; a raster size's own spacing.
+    public int Height
+    {
+        get
+        {
+            SizedFace? s = Scaled;
+            if (s == null) return 16;
+            if (_metrics != null) return _metrics.Ascent + _metrics.Descent + _metrics.ExternalLeading;
+            return s.LineSpacing;
+        }
+    }
 
     /// TEXTMETRIC's tmHeight: ascent and descent, the cell without the
     /// external leading -- what DrawText steps a line by (DrawTextExWorker's
@@ -659,8 +677,10 @@ public static class SystemFonts
             FontStyle style = (weight >= 600 ? FontStyle.Bold : FontStyle.Regular) | ((flags & 1) != 0 ? FontStyle.Italic : FontStyle.Regular)
                             | ((flags & 2) != 0 ? FontStyle.Underline : FontStyle.Regular) | ((flags & 4) != 0 ? FontStyle.Strikeout : FontStyle.Regular);
             // A negative height is the em in pixels, which is this Font's
-            // size; a positive one is the cell, taken as the em.
+            // size; a positive one is the cell, as a LOGFONT's lfHeight is
+            // (TrueTypeMetrics sizes a TrueType face to it).
             made = new Font(FontFamily.Find(face) ?? FontFamily.GenericSansSerif, height < 0 ? -height : height, style);
+            if (height > 0) made.CellHeight = true;
         }
         else made = new Font(FontFamily.GenericSansSerif, DefaultSize, bold ? FontStyle.Bold : FontStyle.Regular);
         _theme[kind] = made;
@@ -942,7 +962,7 @@ public class Graphics : IDisposable
         // hand one back by reading the pixel underneath. A caller that
         // knows what it just painted -- almost every control does --
         // wants the overload below instead.
-        if (scaled != null) { DrawScalableString(s, scaled, font.Height, font.Synthetic, solid.Color, false, Color.Transparent, Color.Transparent, true, x, y); return; }
+        if (scaled != null) { DrawScalableString(s, scaled, font.Height, font.Ascent, font.Synthetic, solid.Color, false, Color.Transparent, Color.Transparent, true, x, y); return; }
 
         int cx = x + _originX, cy = y + _originY;
         for (int i = 0; i < s.Length; i++)
@@ -982,7 +1002,7 @@ public class Graphics : IDisposable
 
         SizedFace? scaled = font.Scaled;
 
-        if (scaled != null) { DrawScalableString(s, scaled, font.Height, font.Synthetic, solid.Color, true, background, Color.Transparent, true, x, y); return; }
+        if (scaled != null) { DrawScalableString(s, scaled, font.Height, font.Ascent, font.Synthetic, solid.Color, true, background, Color.Transparent, true, x, y); return; }
 
         StringAt(s, font, solid, x, y);
     }
@@ -1010,12 +1030,12 @@ public class Graphics : IDisposable
     /// reason -- and for the bitmap system font, which has no coverage
     /// to blend from.
     /// </summary>
-    void DrawScalableString(string s, SizedFace scaled, int lineHeight, FontStyle style, Color foreground, bool hasBlend, Color blend, Color background, bool transparent, int x, int y)
+    void DrawScalableString(string s, SizedFace scaled, int lineHeight, int ascent, FontStyle style, Color foreground, bool hasBlend, Color blend, Color background, bool transparent, int x, int y)
     {
         // A bitmap face has only its one-bit glyphs, at any colour depth.
         bool antialiased = hasBlend && _target.Colours > 256 && scaled.HasCoverage;
 
-        if (antialiased) { DrawScalableStringAA(s, scaled, lineHeight, style, foreground, blend, background, transparent, x, y); return; }
+        if (antialiased) { DrawScalableStringAA(s, scaled, lineHeight, ascent, style, foreground, blend, background, transparent, x, y); return; }
         bool bold = (style & FontStyle.Bold) != 0;
         bool italic = (style & FontStyle.Italic) != 0;
 
@@ -1064,7 +1084,9 @@ public class Graphics : IDisposable
 
             int advance = bitmap.Advance + boldExtra;
 
-            int baseline = lineTop + scaled.Ascent;
+            // THE FONT'S BASELINE, Windows' tmAscent (Font.Ascent: usWinAscent
+            // or VDMX), which underlines and the cell are measured from.
+            int baseline = lineTop + ascent;
             int glyphX = penX + bitmap.Left + _originX;
             int glyphTop = baseline - bitmap.Top + _originY;
 
@@ -1207,7 +1229,7 @@ public class Graphics : IDisposable
     /// edge -- costs an extra blend and its own small fill, which is what
     /// keeps this affordable on text-sized glyphs at ordinary sizes.
     /// </summary>
-    void DrawScalableStringAA(string s, SizedFace scaled, int lineHeight, FontStyle style, Color foreground, Color blend, Color background, bool transparent, int x, int y)
+    void DrawScalableStringAA(string s, SizedFace scaled, int lineHeight, int ascent, FontStyle style, Color foreground, Color blend, Color background, bool transparent, int x, int y)
     {
         byte[] gamma = GammaTable();
         bool bold = (style & FontStyle.Bold) != 0;
@@ -1241,7 +1263,9 @@ public class Graphics : IDisposable
 
             int advance = bitmap.Advance + boldExtra;
 
-            int baseline = lineTop + scaled.Ascent;
+            // THE FONT'S BASELINE, Windows' tmAscent (Font.Ascent: usWinAscent
+            // or VDMX), which underlines and the cell are measured from.
+            int baseline = lineTop + ascent;
             int glyphX = penX + bitmap.Left + _originX;
             int glyphTop = baseline - bitmap.Top + _originY;
 
@@ -1381,7 +1405,7 @@ public class Graphics : IDisposable
             GlyphBitmap? bitmap = scaled.Glyph(scaled.Face.GlyphIndex(c));
             if (bitmap == null) continue;
             int glyphX = penX + bitmap.Left;
-            int glyphTop = y + scaled.Ascent - bitmap.Top;
+            int glyphTop = y + font.Ascent - bitmap.Top;
             for (int line = 0; line < bitmap.Height; line++)
             {
                 // DrawScalableString's shear, about the baseline.
@@ -1421,7 +1445,7 @@ public class Graphics : IDisposable
         // Opaque already knows its own background -- it is about to
         // paint the whole cell with it -- so that same colour is what
         // antialiasing blends the letter's edges against too.
-        if (scaled != null) { DrawScalableString(s, scaled, font.Height, font.Synthetic, foreground, true, background, background, false, x, y); return; }
+        if (scaled != null) { DrawScalableString(s, scaled, font.Height, font.Ascent, font.Synthetic, foreground, true, background, background, false, x, y); return; }
 
         int cx = x + _originX, cy = y + _originY;
         for (int i = 0; i < s.Length; i++)

@@ -273,15 +273,15 @@ static class WinSeat
         _count++;
     }
 
-    /// Every queued event of `kind` for `window` taken out, the rest kept in order.
-    static void Unqueue(int kind, int window)
+    /// Every queued event of `kind` for `window` whose A is `a` taken out, the rest kept in order.
+    static void Unqueue(int kind, int window, int a)
     {
         int slots = _events.Length / 4, kept = 0;
         int[] left = new int[_events.Length];
         for (int i = 0; i < _count; i++)
         {
             int at = ((_head + i) % slots) * 4;
-            if (_events[at] == kind && _events[at + 1] == window) continue;
+            if (_events[at] == kind && _events[at + 1] == window && _events[at + 2] == a) continue;
             for (int k = 0; k < 4; k++) left[kept * 4 + k] = _events[at + k];
             kept++;
         }
@@ -584,7 +584,7 @@ static class WinSeat
             case WmNcLButtonDblClk:
                 // The caption icon's double-click is Windows' close: the
                 // system menu its first press queued is not opened over it.
-                if ((int)wParam == 3) Unqueue(22, id);
+                if ((int)wParam == 3) Unqueue(22, id, 0xF093);           // SC_MOUSEMENU | HTSYSMENU only
                 break;
             case WmCommand:
                 // A bar's item chosen (HIWORD 0) or its key pressed (1): the
@@ -1607,6 +1607,7 @@ static class WinSeat
         public readonly Dictionary<int, int> Ids = new Dictionary<int, int>();         // a 16-bit command -> the item's id
         public readonly Dictionary<int, int> Commands = new Dictionary<int, int>();    // an item's id -> its 16-bit command
         public bool Stale;                        // set while a popup opened: the HMENUs not refilled then are, after
+        public int NextCommand = 1;               // where CommandOf's search for a free command goes on from
     }
 
     /// An item's command in the tree's HMENUs: a 16-bit number, as WM_COMMAND
@@ -1617,7 +1618,13 @@ static class WinSeat
         int command;
         if (tree.Commands.TryGetValue(item, out command)) return command;
         command = item > 0 && item <= 0xFFFF && !tree.Ids.ContainsKey(item) ? item : 0;
-        for (int c = 1; command == 0 && c <= 0xFFFF; c++) if (!tree.Ids.ContainsKey(c)) command = c;
+        // Else the next free one from where the last search stopped, round.
+        for (int tried = 0; command == 0 && tried < 0xFFFF; tried++)
+        {
+            int c = tree.NextCommand;
+            tree.NextCommand = c >= 0xFFFF ? 1 : c + 1;
+            if (!tree.Ids.ContainsKey(c)) command = c;
+        }
         if (command == 0) return 0;
         tree.Ids[command] = item;
         tree.Commands[item] = command;
@@ -1646,6 +1653,7 @@ static class WinSeat
     static void IndexMenus(MenuTree tree)
     {
         tree.Menus.Clear();
+        HashSet<int> named = new HashSet<int>();
         byte[] t = tree.Bytes;
         int count = Word(t, 8), at = 12;
         for (int m = 0; m < count && at + 8 <= t.Length; m++)
@@ -1653,8 +1661,14 @@ static class WinSeat
             int menu = Word(t, at), n = Word(t, at + 4);
             tree.Menus[menu] = at;
             at += 8;
-            for (int i = 0; i < n && at + 24 <= t.Length; i++) at = NextItem(t, at);
+            for (int i = 0; i < n && at + 24 <= t.Length; i++) { named.Add(Word(t, at + 8)); at = NextItem(t, at); }
         }
+        // AN ITEM NO LONGER NAMED gives its command back (CommandOf): ids
+        // are never reused, and a tree rebuilt at every Popup would use all
+        // 65535 up. One still named keeps its own.
+        List<int> gone = new List<int>();
+        foreach (KeyValuePair<int, int> c in tree.Commands) if (!named.Contains(c.Key)) gone.Add(c.Key);
+        foreach (int item in gone) { tree.Ids.Remove(tree.Commands[item]); tree.Commands.Remove(item); }
     }
 
     /// The item after the one at `at`.
@@ -1799,6 +1813,8 @@ static class WinSeat
     /// Every tree a popup's opening left part-filled, filled whole.
     static void MenusSettled()
     {
+        // Not under a popup still being answered (a handler that pumps).
+        if (_openingTree != null) return;
         foreach (MenuTree tree in _menus.Values) if (tree.Stale) Refill(tree);
     }
 
@@ -1851,6 +1867,9 @@ static class WinSeat
         }
         MenuTree? tree;
         if (!_menus.TryGetValue(rootId, out tree)) return -Inval;
+        // The same tree again: its HMENU stays -- the one a menu loop may be
+        // running on (a Popup handler setting the form's Menu).
+        if (w.MenuRoot == rootId && w.MenuBarHandle != 0) return 0;
         DropBar(w);
         nuint bar = CreateMenu();
         if (bar == 0) return -NoMem;
@@ -1939,7 +1958,7 @@ static class WinSeat
         if (tree.AccelBytes != null && SameBytes(tree.AccelBytes, accels) && (tree.Accel != 0) == (count > 0)) return 0;
         RetireTable(tree.Accel);
         tree.Accel = 0;
-        tree.AccelBytes = accels;
+        tree.AccelBytes = (byte[])accels.Clone();                // as the program gave them, before mapping
         if (count == 0) return 0;
         // Each key's command the item's in the tree's HMENUs (CommandOf).
         for (int i = 0; i < count; i++)

@@ -21509,7 +21509,12 @@ public abstract class Array : IList, ICollection {
                 return;
             }
             if (move == 2) {
-                Span<object?>.Move(Sys.As<object?[]>(source), sourceIndex, Sys.As<object?[]>(destination), destinationIndex, length);
+                // Decided already (ArrayAssign): the raw move, a store and its
+                // barrier an element -- not the array overload, whose checked
+                // stores are for a destination nothing has decided.
+                nuint word = (nuint)sizeof(nuint);
+                Span<object?>.Move(source, Runtime.NativeData(source) + (nuint)sourceIndex * word,
+                    destination, Runtime.NativeData(destination) + (nuint)destinationIndex * word, length);
                 return;
             }
         }

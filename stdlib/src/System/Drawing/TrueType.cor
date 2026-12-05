@@ -164,7 +164,7 @@ public class TrueTypeFace : FontFace
 
     /// WINDOWS' OWN VERTICAL METRICS, font units, as ttfd reads them: OS/2's
     /// usWinAscent and usWinDescent, or hhea's ascender and -descender for a
-    /// face with no OS/2 table; hhea's advanceWidthMax (MaxCharInc); and the
+    /// face with no OS/2 table; head's xMax - xMin (MaxCharInc); and the
     /// average width Windows states -- xAvgCharWidth, half the widest
     /// advance where that is 0, two thirds of it with no OS/2 table at all
     /// (the GUI module's RealizedFont, win32k's IFIMETRICS fill).
@@ -313,16 +313,19 @@ public class TrueTypeFace : FontFace
         LineGap = S16(_hhea + 8);
         _metricCount = U16(_hhea + 34);
 
-        // OS/2's xAvgCharWidth, font units: TEXTMETRIC's tmAveCharWidth
-        // once scaled (0 where the face has no OS/2 table).
+        // OS/2's xAvgCharWidth as the file states it, font units (0 where
+        // the face has no OS/2 table); the width Windows states, with its
+        // fallbacks, is WindowsAverageWidth.
         int os2Length;
         int os2 = Table("OS/2", out os2Length);
         AverageCharWidth = os2 != 0 && os2Length >= 4 ? S16(os2 + 2) : 0;
-        MaxCharInc = U16(_hhea + 10);
+        // fwdMaxCharInc as the GUI module's FontRecord has it: head's xMax -
+        // xMin; an OS/2 table counts only at its version-0 length, 78 bytes.
+        MaxCharInc = (short)(S16(_head + 40) - S16(_head + 36));
         bool hasWin = os2 != 0 && os2Length >= 78;
         WinAscent = hasWin ? U16(os2 + 74) : Ascender;
         WinDescent = hasWin ? U16(os2 + 76) : -Descender;
-        WindowsAverageWidth = os2 == 0 ? 2 * MaxCharInc / 3 : AverageCharWidth != 0 ? AverageCharWidth : MaxCharInc / 2;
+        WindowsAverageWidth = !hasWin ? 2 * MaxCharInc / 3 : AverageCharWidth != 0 ? AverageCharWidth : MaxCharInc / 2;
 
         GlyphCount = U16(_maxp + 4);
         MaxPoints = U16(_maxp + 6);
@@ -3175,14 +3178,6 @@ class TrueTypeRaster
 // ---------------------------------------------------------------------------
 
 /// <summary>
-/// A face fitted to a size, with the glyphs it has drawn so far kept.
-///
-/// A glyph costs a program run and a fill the first time and a lookup
-/// every time after, which is what makes text at this quality affordable
-/// on a machine of this period: a screen of text is a few hundred
-/// lookups and a few dozen rasterisations, not one per letter per frame.
-/// </summary>
-/// <summary>
 /// A TRUETYPE FACE'S TEXTMETRIC AS WINDOWS MAKES IT for a LOGFONT height and
 /// width (win32k, its TrueType driver inside it; the GUI module's
 /// RealizedFont.FromTrueType, read from the same binary): the y scale S,
@@ -3272,6 +3267,14 @@ public sealed class TrueTypeMetrics
     static long Fix(int ppem, int upem) { return (((long)ppem << 16) + upem / 2) / upem; }
 }
 
+/// <summary>
+/// A face fitted to a size, with the glyphs it has drawn so far kept.
+///
+/// A glyph costs a program run and a fill the first time and a lookup
+/// every time after, which is what makes text at this quality affordable
+/// on a machine of this period: a screen of text is a few hundred
+/// lookups and a few dozen rasterisations, not one per letter per frame.
+/// </summary>
 public class TrueTypeSize : SizedFace
 {
     readonly TrueTypeFace _face;
@@ -3390,24 +3393,6 @@ public class TrueTypeSize : SizedFace
 
     public override int PixelsPerEm { get { return _ppem; } }
 
-    /// tmAveCharWidth at this size, as win32k makes it: OS/2's
-    /// xAvgCharWidth times the face's scale S -- ppem / unitsPerEm as 16.16,
-    /// rounded half up (0xA0087D87, 0xA0031786) -- rounded half up again
-    /// (0xA0033C7B; the IFIMETRICS path, 0xA0044499 through lCvt
-    /// 0xA0016DD3, rounds the same way). Not the exact quotient: for a face
-    /// whose unitsPerEm is no power of two the two part at a half. 0 where
-    /// the face states none. A made-up bold's one more is Font's.
-    public int AverageWidth
-    {
-        get
-        {
-            int units = _face.AverageCharWidth, upem = _face.UnitsPerEm;
-            if (units <= 0 || upem <= 0) return 0;
-            long scale = (((long)_ppem << 16) + upem / 2) / upem;
-            return (int)((units * scale + 0x8000) >> 16);
-        }
-    }
-
     /// Whether the face's own programs ran: false when it has none, or
     /// when one of them failed and the outline is being drawn unfitted.
     public bool Hinted { get { return _hinted; } }
@@ -3438,6 +3423,9 @@ public class TrueTypeSize : SizedFace
 
         long value = (long)units * _ppem;
         int upem = _face.UnitsPerEm;
+        // THROUGH A STRETCH (ForMatrix) as the advances are: x scaled by the
+        // matrix's m11 over the y axis's scale (16.16).
+        if (_matrix != null) value = value * _matrix[0] >> 16;
         return (int)((value >= 0 ? value + upem / 2 : value - upem / 2) / upem);
     }
 
