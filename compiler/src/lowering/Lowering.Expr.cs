@@ -2804,7 +2804,7 @@ public sealed partial class Lowering
 
     /// <summary>The class library's System.Array (Core.cor), which every array is.</summary>
     private static bool SystemArrayClass(TypeSymbol t)
-        => t is { Kind: TypeKind.Class, Name: "Array", Decl: { Outer: null, TypeParams.Count: 0, Template: null } } && IsLibrary(t);
+        => t is { Kind: TypeKind.Class, Name: "Array", Decl: { Outer: null, TypeParams.Count: 0, Template: null } } && SystemCode(t);
 
     private VReg TypeTest(VReg obj, TypeSymbol want)
     {

@@ -507,7 +507,7 @@ public sealed class Type : IEquatable<Type>
             && Equals(Element, other.Element)
             // A POINTER'S POINTEE, whose '?' only it carries (PointerTo):
             // `int?*` is no `int*`, its stride 8 where that one's is 4.
-            && (PointerDepth == 0 || Pointee is null || other.Pointee is null || Pointee.Equals(other.Pointee))
+            && (PointerDepth == 0 || Equals(Pointee, other.Pointee))
             && SameArgs(other);
     }
 
@@ -547,6 +547,12 @@ public sealed class Type : IEquatable<Type>
 
     private string Text(bool annotations, bool shown = false)
     {
+        // A POINTER AS ITS POINTEE WRITES IT, then the star: the pointee's '?'
+        // is only there (PointerTo) -- `int?*`, not `int*`.
+        if (PointerDepth > 0 && Pointee is { } pointee)
+        {
+            return pointee.Text(annotations, shown) + "*";
+        }
         if (shown && !IsArray && Symbol is { Decl.Template: string template } made
             && (UseArgs ?? (IReadOnlyList<Type>)made.TemplateArgTypes) is { Count: > 0 } madeFrom)
         {

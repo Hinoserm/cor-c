@@ -10660,6 +10660,17 @@ public sealed partial class Binder
             return true;
         }
 
+        // AND BETWEEN TWO TYPED POINTERS, NOTHING ELSE: a pointer keeps its
+        // pointee's primitive (Type.PointerTo), so the numeric rules below
+        // took `int*` for an `int` -- `int*` widened to `long*`, and `int?*`
+        // was `int*`, a read of the Nullable's flag word for its value. C#
+        // converts one to another only by a cast. (A void* source stays as
+        // this compiler has always taken it.)
+        if (from.IsPointer && to.IsPointer && !(from.PointerDepth == 1 && from.Prim == Prim.Void && from.Symbol is null))
+        {
+            return false;
+        }
+
         // AN ARRAY OF THINGS IS AN ARRAY OF THINGS THAT MAY BE NULL, AT
         // EVERY DEPTH. A reference annotation is a promise about what is
         // read out, not a different type: `string?[]` and `string[]` are

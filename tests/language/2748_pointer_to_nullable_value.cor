@@ -44,6 +44,7 @@ static unsafe class P
         int?** twice = &second;
         int?*[] each = new int?*[] { (int?*)data, second, second + 1 };
         Console.WriteLine(Say(*each[0]) + " " + Say(**twice) + " " + Say(*each[2]));
+        GC.KeepAlive(a);
         return 0;
     }
 }
