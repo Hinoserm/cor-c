@@ -2976,12 +2976,11 @@ public static class TextRenderer
     /// piece still ends inside `width`; the piece that would not starts the
     /// next line (0x77E2573C); one space or tab at that line's start is
     /// dropped when left aligned or centred, and a centred or right-aligned
-    /// line also drops the space or tab it ends on (0x77E1855A). A
-    /// first piece wider than the
-    /// line alone is broken after the last character that fits, at least
-    /// one, under TextBoxControl without WordEllipsis (0x77E2574F, the
-    /// edit control's way and .NET's Label's), and otherwise left whole
-    /// to run past the edge. With ExpandTabs a tab reaches the next stop,
+    /// line also drops the space or tab it ends on (0x77E1855A). A first
+    /// piece wider than the line alone is broken after the last character
+    /// that fits, at least one, under TextBoxControl without WordEllipsis
+    /// (0x77E2574F, the edit control's way and .NET's Label's), and
+    /// otherwise left whole to run past the edge. With ExpandTabs a tab reaches the next stop,
     /// every eight average character widths from the line's start.
     /// </summary>
     internal static int[] Lines(string text, Font font, int width, TextFormatFlags flags)
