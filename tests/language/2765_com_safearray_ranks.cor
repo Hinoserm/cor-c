@@ -11,7 +11,10 @@
 // as many dimensions as it has, the bounds kept right to left (rgsabound[0]
 // the rightmost), the cells column-major -- the leftmost index running
 // fastest (OleVariant::TransposeArrayData) -- and read back as T[,] and
-// T[,,], in process and over NDR; its VARIANT's type VT_ARRAY | VT_I4.
+// T[,,], in process and over NDR, where the bounds go left to right, the
+// reverse of rgsabound (Wine usrmarshal.c, checked against oleaut32: the
+// pinned wire bytes below), the cells in storage order; its VARIANT's type
+// VT_ARRAY | VT_I4.
 
 using System;
 using System.Runtime.InteropServices;

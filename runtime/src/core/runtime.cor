@@ -5855,17 +5855,17 @@ public static partial class Runtime
         return Meta.Identity(record, 8);
     }
 
+    /// An array object's element type (TypeArrayElement of its descriptor):
+    /// a vector's or a rectangular array's, 0 for any other object.
+    public static nuint ObjectArrayElement(object array)
+    {
+        return TypeArrayElement(Sys.ReadAddress(Sys.ObjectAddress(array)) - Meta.HeadBytes);
+    }
+
     /// An array's element stride in bytes (its descriptor's size word).
     public static nuint ArrayStride(object array)
     {
         return Meta.Word(Sys.ReadAddress(Sys.ObjectAddress(array)) - Meta.HeadBytes, Meta.SizeWord);
-    }
-
-    /// Whether two objects are of one descriptor: arrays whose elements
-    /// name no type (pointers) are one type only when they are.
-    public static bool SameDescriptor(object a, object b)
-    {
-        return Sys.ReadAddress(Sys.ObjectAddress(a)) == Sys.ReadAddress(Sys.ObjectAddress(b));
     }
 
     /// <summary>
@@ -5876,7 +5876,8 @@ public static partial class Runtime
     /// do (word 10, through the loader's slot for another image's type):
     /// equal, or each fitting the other (an array of arrays, whose element
     /// is itself such an instantiation). Two arrays whose elements name no
-    /// type (pointers) are taken alike by kind and stride.
+    /// type (pointers) are taken alike by kind, stride and what the
+    /// collector reads of their elements.
     /// </summary>
     public static bool SameArrayType(object a, object b)
     {
@@ -5884,16 +5885,33 @@ public static partial class Runtime
         if (da == db) return true;
         if ((Meta.Word(da, Meta.FlagsWord) & 3) != 1 || (Meta.Word(db, Meta.FlagsWord) & 3) != 1) return false;
         nuint ea = Meta.HeadIdentity(da, Meta.ElementWord), eb = Meta.HeadIdentity(db, Meta.ElementWord);
-        if (ea == 0 || eb == 0) return ea == eb && Meta.Word(da, Meta.SizeWord) == Meta.Word(db, Meta.SizeWord);
+        if (ea == 0 || eb == 0)
+            return ea == eb && Meta.Word(da, Meta.SizeWord) == Meta.Word(db, Meta.SizeWord)
+                && Meta.Word(da, Meta.GcFlagsWord) == Meta.Word(db, Meta.GcFlagsWord)
+                && (Meta.Word(da, Meta.FlagsWord) & ReferenceElementsFlag) == (Meta.Word(db, Meta.FlagsWord) & ReferenceElementsFlag);
         return SameElement(ea, eb);
     }
 
-    /// Whether two element identities name one type: equal, or each a
-    /// reference type fitting the other.
+    /// <summary>
+    /// Whether two element identities name one type, exactly: equal; two
+    /// vector arrays (each image's own descriptor of one instantiation)
+    /// whose elements are one type, asked again of them -- not "each fits
+    /// the other", which an int[] and a uint[] do (the folded integral
+    /// casts); else two reference types each fitting the other (a class or
+    /// an interface fits another both ways only when it is it).
+    /// </summary>
     static bool SameElement(nuint a, nuint b)
     {
         if (a == b) return true;
-        if ((Meta.Word(a, Meta.FlagsWord) & TypeValueFlag) != 0 || (Meta.Word(b, Meta.FlagsWord) & TypeValueFlag) != 0) return false;
+        nuint fa = Meta.Word(a, Meta.FlagsWord), fb = Meta.Word(b, Meta.FlagsWord);
+        bool va = (fa & 3) == 1, vb = (fb & 3) == 1;
+        if (va || vb)
+        {
+            if (!va || !vb || Meta.Word(a, Meta.SizeWord) != Meta.Word(b, Meta.SizeWord)) return false;
+            nuint ea = Meta.HeadIdentity(a, Meta.ElementWord), eb = Meta.HeadIdentity(b, Meta.ElementWord);
+            return ea != 0 && eb != 0 && SameElement(ea, eb);
+        }
+        if ((fa & TypeValueFlag) != 0 || (fb & TypeValueFlag) != 0) return false;
         return DescribedAs(a, b) && DescribedAs(b, a);
     }
 

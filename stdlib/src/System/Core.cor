@@ -10860,7 +10860,7 @@ public unsafe readonly ref struct Span<T> {
     /// Memory refuse one: a string[] held as object[] would take any object
     /// written through it, past the store check an element's store makes.
     /// </summary>
-    internal static bool Refused(T[] array) => !typeof(T).IsValueType && !Runtime.ArrayExactlyOf(array, typeof(T).Descriptor$);
+    internal static bool Refused(T[] array) => !typeof(T).IsValueType && array.GetType() != typeof(T[]) && !Runtime.ArrayExactlyOf(array, typeof(T).Descriptor$);
 
     /// The refusal, ArrayTypeMismatchException with .NET's default message.
     internal static void Exact(T[] array) { if (Refused(array)) { throw new ArrayTypeMismatchException(); } }
@@ -21494,8 +21494,8 @@ public abstract class Array : IList, ICollection {
         Array destination = destinationArray is __RectangularArray dr ? dr.Items : destinationArray;
         nuint wanted = Runtime.ArrayElementOf(destination);
         nuint had = Runtime.ArrayElementOf(source);
-        // AN ARRAY WHOSE ELEMENT NAMES NO TYPE (pointers): copied into its
-        // own type only.
+        // AN ARRAY WHOSE ELEMENT NAMES NO TYPE (pointers): copied into an
+        // array alike by kind, stride and collector flags only (SameArrayType).
         int how = wanted == 0 || had == 0 ? (Runtime.SameArrayType(source, destination) ? Runtime.CopySimple : Runtime.CopyWrong)
             : Runtime.ArrayAssign(had, wanted);
         if (how == Runtime.CopyWrong) throw new ArrayTypeMismatchException("Source array type cannot be assigned to destination array type.");

@@ -15,6 +15,7 @@
 // memory ArrayTypeMismatchException
 // list InvalidCastException
 // readonly 1
+// jagged ArrayTypeMismatchException
 //
 // Array.Copy decided before the first element as CoreCLR's
 // CanAssignArrayType decides it: sign-folded integer arrays moved as bytes,
@@ -61,6 +62,10 @@ static class Program
         catch (InvalidCastException) { Console.WriteLine("list InvalidCastException"); }
         ReadOnlySpan<object> view = new ReadOnlySpan<object>(new string[] { "x" });
         Console.WriteLine("readonly " + view.Length);
+        // A uint[][] is no int[][] to a Span, though each element casts.
+        try { Span<int[]> folded = new Span<int[]>((int[][])(object)new uint[1][]); Console.WriteLine("jagged made " + folded.Length); }
+        catch (ArrayTypeMismatchException) { Console.WriteLine("jagged ArrayTypeMismatchException"); }
+        catch (InvalidCastException) { Console.WriteLine("jagged cast refused"); }
         return 0;
     }
 }

@@ -692,10 +692,19 @@ namespace System.Runtime.InteropServices
             // of it; the bounds left to right on the wire (SafeArrayBody),
             // and as many cells as they hold.
             if (dims < 1 || dims > 0xFFFF || (long)dims * 8 > Left) throw new InvalidOperationException("a SAFEARRAY of " + dims + " dimensions in " + Left + " bytes");
+            // Every bound non-negative, their product never past the cells
+            // (no wrap), and no more cells than bytes left: each takes one.
+            if (cells < 0 || cells > Left) throw new InvalidOperationException("a SAFEARRAY of " + cells + " cells in " + Left + " bytes");
             int[] lengths = new int[dims];
             long product = 1;
-            for (int d = 0; d < dims; d++) { lengths[d] = Int(); Long(); product *= Math.Max(lengths[d], 0); }
-            if (product != cells) throw new InvalidOperationException("a SAFEARRAY of " + cells + " cells whose bounds hold " + product);
+            for (int d = 0; d < dims; d++)
+            {
+                lengths[d] = Int(); Long();
+                if (lengths[d] < 0) throw new InvalidOperationException("a SAFEARRAY bound of " + lengths[d]);
+                product *= lengths[d];
+                if (product > cells && lengths[d] != 0) { product = cells + 1L; }
+            }
+            if (product != cells) throw new InvalidOperationException("a SAFEARRAY of " + cells + " cells whose bounds hold another count");
             Int();                                          // the conformance
             if (vt == 0)
             {

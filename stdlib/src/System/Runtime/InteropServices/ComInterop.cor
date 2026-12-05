@@ -1114,7 +1114,7 @@ namespace System.Runtime.InteropServices
         /// by its element type (Type.GetElementType), as a vector's by its own.
         public static int ArrayVt(object o)
         {
-            if (o is Array ranked && ranked.Rank > 1) return ElementVt(o.GetType().GetElementType());
+            if (o is Array ranked && ranked.Rank > 1) return ElementVt(Runtime.ObjectArrayElement(o));
             if (o is int[]) return VtI4;
             if (o is string[]) return VtBstr;
             if (o is double[]) return VtR8;
@@ -1131,22 +1131,23 @@ namespace System.Runtime.InteropServices
             return VtVariant;
         }
 
-        /// The VARTYPE an element type becomes, as ArrayVt maps a vector's.
-        static int ElementVt(Type? e)
+        /// The VARTYPE an element type becomes (its descriptor's identity,
+        /// Runtime.ObjectArrayElement), as ArrayVt maps a vector's.
+        static int ElementVt(nuint e)
         {
-            if (e == typeof(int)) return VtI4;
-            if (e == typeof(string)) return VtBstr;
-            if (e == typeof(double)) return VtR8;
-            if (e == typeof(byte)) return VtUi1;
-            if (e == typeof(short)) return VtI2;
-            if (e == typeof(long)) return VtI8;
-            if (e == typeof(float)) return VtR4;
-            if (e == typeof(bool)) return VtBool;
-            if (e == typeof(uint)) return VtUi4;
-            if (e == typeof(ushort)) return VtUi2;
-            if (e == typeof(sbyte)) return VtI1;
-            if (e == typeof(ulong)) return VtUi8;
-            if (e == typeof(DateTime)) return VtDate;
+            if (e == typeof(int).Descriptor$) return VtI4;
+            if (e == typeof(string).Descriptor$) return VtBstr;
+            if (e == typeof(double).Descriptor$) return VtR8;
+            if (e == typeof(byte).Descriptor$) return VtUi1;
+            if (e == typeof(short).Descriptor$) return VtI2;
+            if (e == typeof(long).Descriptor$) return VtI8;
+            if (e == typeof(float).Descriptor$) return VtR4;
+            if (e == typeof(bool).Descriptor$) return VtBool;
+            if (e == typeof(uint).Descriptor$) return VtUi4;
+            if (e == typeof(ushort).Descriptor$) return VtUi2;
+            if (e == typeof(sbyte).Descriptor$) return VtI1;
+            if (e == typeof(ulong).Descriptor$) return VtUi8;
+            if (e == typeof(DateTime).Descriptor$) return VtDate;
             return VtVariant;
         }
 
@@ -1166,12 +1167,6 @@ namespace System.Runtime.InteropServices
             return new int[] { ArrayLength(a) };
         }
 
-        /// <summary>
-        /// A SAFEARRAY's cell `cell` as a rectangular array's indices: its cells
-        /// are in column-major order, the leftmost index running fastest, where
-        /// .NET's are row-major -- CoreCLR's marshaler transposes them
-        /// (OleVariant::TransposeArrayData), and so does this.
-        /// </summary>
         /// The next cell's indices in a SAFEARRAY's order: the leftmost index
         /// counted up, carried into the next as it wraps.
         public static void NextCell(int[] at, int[] lengths)
@@ -1183,6 +1178,12 @@ namespace System.Runtime.InteropServices
             }
         }
 
+        /// <summary>
+        /// A SAFEARRAY's cell `cell` as a rectangular array's indices: its cells
+        /// are in column-major order, the leftmost index running fastest, where
+        /// .NET's are row-major -- CoreCLR's marshaler transposes them
+        /// (OleVariant::TransposeArrayData), and so does this.
+        /// </summary>
         static int[] CellIndices(int[] lengths, int cell)
         {
             int[] at = new int[lengths.Length];
