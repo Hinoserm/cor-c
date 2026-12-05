@@ -92,6 +92,8 @@ public enum SeatIoctl : long
     OwnerSet = 0x475500A1,                        // argument: the owner's handle; 0 for none
     EnabledSet = 0x475500A2,                      // argument: 1 enabled, 0 disabled
     FrameMaximum = 0x475500A3,                    // argument: width | height << 16, 0 for no limit on that side
+    MessagesTake = 0x475500A4,                    // argument: 1 the window takes Windows programs' messages, 0 not
+    MessageReply = 0x475500A5,                    // argument: a user pointer to {token, result}, 32 bits each
     FrameStyle = 0x4755003B,
     FrameExStyle = 0x4755003C,
     FrameIcon = 0x4755003D,
@@ -2274,6 +2276,28 @@ public class Seat : IDrawingTarget, IFontStore, ISystemTheme, IPathTarget, IPage
     /// it held is let go.
     /// </summary>
     public bool SetEnabled(int handle, bool enabled) { Flush(); Select(handle); return Ioctl(SeatIoctl.EnabledSet, enabled ? 1 : 0) >= 0; }
+
+    /// <summary>
+    /// Whether `handle` takes the messages Windows programs send or post to
+    /// it (WM_USER and up: SendMessage, PostMessage to its HWND), as Message
+    /// events, rather than win32k answering them alone. Turned off, senders
+    /// still waiting get 0. False for a window the seat refuses it for.
+    /// </summary>
+    public bool SetMessagesTake(int handle, bool take) { Flush(); Select(handle); return Ioctl(SeatIoctl.MessagesTake, take ? 1 : 0) >= 0; }
+
+    /// <summary>
+    /// The answer to a sent message (its token, from the Message event):
+    /// SendMessage returns `result` to the program waiting on it. False when
+    /// nobody waits any more (-ENOENT) or the window is not this program's.
+    /// </summary>
+    public bool MessageReply(uint token, int result)
+    {
+        byte[] args = new byte[8];
+        PutWord(args, 0, (int)token);
+        PutWord(args, 4, result);
+        Flush();
+        return Ioctl(SeatIoctl.MessageReply, Sys.ArrayData(args)) >= 0;
+    }
 
     public void ResizeWindow(int handle, int w, int h)
     {

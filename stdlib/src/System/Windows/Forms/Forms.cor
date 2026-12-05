@@ -289,7 +289,12 @@ public class InputLanguageCollection : IEnumerable<InputLanguage>
     }
 }
 
-/// A message, as WndProc sees one. The four words of the seat's event.
+/// <summary>
+/// A message, as WndProc sees one: the four words of the seat's event (Kind,
+/// Window, A, B), and for a Windows message sent to the window by a Windows
+/// program (Kind 37) .NET's own fields -- HWnd, Msg, WParam, LParam -- with
+/// Result the answer the sender gets back.
+/// </summary>
 public struct Message
 {
     public int Kind;
@@ -297,6 +302,11 @@ public struct Message
     public int A;
     public int B;
     public bool Handled;
+    public nint HWnd;
+    public int Msg;
+    public nint WParam;
+    public nint LParam;
+    public nint Result;
 }
 
 // ---------------------------------------------------------------------------
@@ -2206,6 +2216,8 @@ public class Form : ScrollableControl
         _handle = seat.CreateWindow(Left, Top, Width, Height);
         // A form shut out before it had a window starts disabled.
         if (ModalBlocked) SendEnabled();
+        // One that answers Windows programs' messages says so at once.
+        if (TakesWindowsMessages) { try { seat.SetMessagesTake(_handle, true); } catch (IOException) { } }
         seat.SetTitle(_handle, Text);
         // Every control takes double clicks (Windows Forms' CS_DBLCLKS): the
         // seat says which presses are (DoubleClick events).
@@ -2253,6 +2265,16 @@ public class Form : ScrollableControl
     /// it takes no focus, no keyboard and no activation from whatever had
     /// them. Overridden by the few that want it.
     protected virtual bool ShowWithoutActivation { get { return false; } }
+
+    /// <summary>
+    /// True for a form whose window takes the messages Windows programs send
+    /// or post to its HWND (WM_USER and up), as winsrv's console window
+    /// takes console.dll's CM_PROPERTIES_UPDATE: each reaches WndProc as a
+    /// Message of kind 37 with HWnd, Msg, WParam and LParam, and a sent one's
+    /// sender gets m.Result back when WndProc returns. Asked once, when the
+    /// window is made. Not .NET's: a .NET form's window takes them natively.
+    /// </summary>
+    protected virtual bool TakesWindowsMessages { get { return false; } }
     internal bool StaysInactive { get { return ShowWithoutActivation; } }
 
     internal static Control? FirstFocusable(Control c)
@@ -8068,6 +8090,24 @@ public static class Application
             at = found;
         }
         return TopModal();
+    }
+
+    /// <summary>
+    /// A Windows program's message to `f`'s window: its WndProc runs on it,
+    /// and a sender waiting (`token` not 0) gets m.Result back -- at once,
+    /// whatever happened: the form gone, or the window procedure throwing,
+    /// the answer is 0 and the sender never hangs.
+    /// </summary>
+    internal static void WindowsMessage(Form? f, int window, int msg, long wParam, long lParam, uint token)
+    {
+        Message m = new Message();
+        m.Kind = 37; m.Window = window; m.HWnd = window; m.Msg = msg;
+        m.WParam = (nint)wParam; m.LParam = (nint)lParam;
+        try { if (f != null && !f.IsClosed) f.DispatchRaw(ref m); }
+        finally
+        {
+            if (token != 0) { try { Seat.Current.MessageReply(token, (int)m.Result); } catch (IOException) { } }
+        }
     }
 
     /// A form hidden: the focus and the active form no longer in it, its
