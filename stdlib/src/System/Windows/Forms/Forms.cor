@@ -701,7 +701,7 @@ public class ControlCollection
     public List<Control>.Enumerator GetEnumerator() { return _items.GetEnumerator(); }
 }
 
-public class Control
+public class Control : IWin32Window
 {
     // THE SEAT'S FONTS AND THEME BEFORE THE FIRST CONTROL'S OWN: a control
     // takes the system's colours and font as it is made, and a program
@@ -1523,12 +1523,35 @@ public class Form : ScrollableControl
     Button? _accept;
     public Button? CancelButton;
 
-    /// Shows the form and runs the message loop until it closes; what
-    /// it returns is the form's DialogResult. Other windows keep taking
-    /// input meanwhile -- the loop is the same loop -- which is enough for
-    /// a message box and will grow a proper modal state when a dialog
-    /// needs to shut its owner out.
-    public DialogResult ShowDialog() { return Application.RunModal(this); }
+    /// <summary>
+    /// Shows the form modally and runs the message loop until it closes;
+    /// what it returns is the form's DialogResult. As .NET's ShowDialog
+    /// and the dialog manager do it: the owner is the one given, or else
+    /// the active form; every other window of the program is shut out for
+    /// the dialog's life (.NET's DisableWindowsForModalLoop; DialogBox's
+    /// EnableWindow(owner, FALSE)) -- a press on one brings the dialog up
+    /// instead, and nothing else of the mouse reaches it -- and as the
+    /// dialog closes, before its window goes, they are let in again and the
+    /// owner is activated (EndDialog), so the focus goes back to it.
+    /// </summary>
+    public DialogResult ShowDialog() { return ShowDialog(null); }
+
+    public DialogResult ShowDialog(IWin32Window? owner)
+    {
+        Form? ownerForm = owner is Control c ? c.FindForm() : null;
+        if (ownerForm == this) throw new ArgumentException("Forms cannot own themselves or their owners.", "owner");
+        if (Visible) throw new InvalidOperationException("Form that is already visible cannot be displayed as a modal dialog box. Set the form's visible property to false before calling showDialog.");
+        return Application.RunModal(this, ownerForm);
+    }
+
+    // THE MODAL STATE: how many dialogs shut this form out (one each, for
+    // nested dialogs), and what this form, run as a dialog, does as it
+    // closes -- let the others in and activate its owner.
+    internal int ModalBlocks;
+    internal Action? ModalEnd;
+
+    /// Shut out by a dialog: no mouse, and a press brings the dialog up.
+    internal bool ModalBlocked { get { return ModalBlocks > 0; } }
 
     bool _wantsDrops, _dropRegistered;
 
@@ -2106,6 +2129,11 @@ public class Form : ScrollableControl
         _closed = true;
         Application.Unregister(this);
         if (_dropRegistered) { Action<Form>? revoke = DragDrop_.ComRevoke; if (revoke != null) { try { revoke(this); } catch (Exception) { } } }
+        // A dialog lets its owner in and activates it BEFORE its own window
+        // goes, so the focus never lands anywhere else (EndDialog's order).
+        Action? end = ModalEnd;
+        ModalEnd = null;
+        if (end != null) end();
         if (_handle != 0) Seat.Current.DestroyWindow(_handle);
         _handle = 0;
         if (_systemMenu != null) SystemMenus.Unregister(_systemMenu);
@@ -2893,15 +2921,20 @@ public static class MessageBox
     public static DialogResult Show(string text) { return Show(text, "", MessageBoxButtons.OK, MessageBoxIcon.None); }
     public static DialogResult Show(string text, string caption) { return Show(text, caption, MessageBoxButtons.OK, MessageBoxIcon.None); }
     public static DialogResult Show(string text, string caption, MessageBoxButtons buttons) { return Show(text, caption, buttons, MessageBoxIcon.None); }
-    public static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
+    public static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon) { return Show(null, text, caption, buttons, icon); }
+    public static DialogResult Show(IWin32Window? owner, string text) { return Show(owner, text, "", MessageBoxButtons.OK, MessageBoxIcon.None); }
+    public static DialogResult Show(IWin32Window? owner, string text, string caption) { return Show(owner, text, caption, MessageBoxButtons.OK, MessageBoxIcon.None); }
+    public static DialogResult Show(IWin32Window? owner, string text, string caption, MessageBoxButtons buttons) { return Show(owner, text, caption, buttons, MessageBoxIcon.None); }
+
+    /// The box, modal to `owner`, or with none to the active window (.NET's
+    /// MessageBox passes GetActiveWindow() then).
+    public static DialogResult Show(IWin32Window? owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
     {
         Form box = Build(text, caption, buttons, icon, _open);
         _open++;
-        try { return box.ShowDialog(); }
+        try { return box.ShowDialog(owner); }
         finally { _open--; }
     }
-    public static DialogResult Show(IWin32Window? owner, string text, string caption) { return Show(text, caption); }
-    public static DialogResult Show(IWin32Window? owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon) { return Show(text, caption, buttons, icon); }
 
     /// Message boxes up at once: each one further is placed a caption
     /// button's width and height on from the centre. user32 reads the
@@ -7770,7 +7803,49 @@ public static class Application
         _running = was;
     }
 
-    internal static DialogResult RunModal(Form dialog)
+    internal static DialogResult RunModal(Form dialog) { return RunModal(dialog, null); }
+
+    internal static DialogResult RunModal(Form dialog, Form? owner)
+    {
+        if (owner == null)
+        {
+            Form? active = _active;
+            if (active != null && active != dialog && active.Visible && !active.IsClosed) owner = active;
+        }
+        // Every other window of the program shut out while the dialog runs.
+        List<Form> shut = new List<Form>();
+        foreach (Form other in _forms) { if (other != dialog && !other.IsClosed) { other.ModalBlocks++; shut.Add(other); } }
+        Form? back = owner;
+        dialog.ModalEnd = () =>
+        {
+            foreach (Form other in shut) other.ModalBlocks--;
+            shut.Clear();
+            if (back != null && back.Visible && !back.IsClosed && !back.ModalBlocked)
+            {
+                _active = back;
+                back.Activate();
+            }
+        };
+        try { return Loop(dialog); }
+        finally
+        {
+            // The loop left without the dialog closing (the seat gone, Exit):
+            // the others let in all the same.
+            Action? end = dialog.ModalEnd;
+            dialog.ModalEnd = null;
+            if (end != null) end();
+        }
+    }
+
+    /// The topmost dialog of this program, if one is running: the one a
+    /// press on a window it shuts out brings up.
+    static Form? TopModal()
+    {
+        for (int i = _forms.Count - 1; i >= 0; i--) { Form d = _forms[i]; if (d.ModalEnd != null && !d.ModalBlocked && !d.IsClosed) return d; }
+        return null;
+    }
+
+    static DialogResult Loop(Form dialog)
     {
         dialog.Show();
         dialog.Activate();
@@ -7885,6 +7960,21 @@ public static class Application
             && m.Kind != Seat.TimerElapsed && m.Kind != Seat.HotKeyPressed
             && m.Kind != Seat.KeyChar && m.Kind != Seat.InputLanguageRequest && m.Kind != Seat.InputLanguageChanged
             && (m.Kind < Seat.ShellCreated || m.Kind > Seat.ShellTray)) return;
+        // A WINDOW SHUT OUT BY A DIALOG (ModalBlocked): a press on it, or its
+        // taking the focus, brings the dialog up instead -- the last active
+        // popup Windows activates in a disabled owner's place -- and the
+        // rest of the mouse, its caption buttons and the seat's scroll bars
+        // do nothing there. Painting and sizing go on.
+        if (f != null && f.ModalBlocked)
+        {
+            if (m.Kind == 4 || m.Kind == Seat.DoubleClick || (m.Kind == 9 && m.A != 0))
+            {
+                Form? dialog = TopModal();
+                if (dialog != null) dialog.Activate();
+                return;
+            }
+            if (m.Kind == 3 || m.Kind == 5 || m.Kind == 6 || m.Kind == 7 || m.Kind == 22 || m.Kind == Seat.ScrollEvent || m.Kind == Seat.CursorSet) return;
+        }
         // A step of a scroll bar the seat tracks for one of this program's
         // controls (ScrollWidgets).
         if (m.Kind == Seat.ScrollEvent) { ScrollWidgets.Raise(m.A & 0xFFFF, (m.A >> 16) & 0xFFFF, m.B); return; }
