@@ -1110,9 +1110,11 @@ namespace System.Runtime.InteropServices
         static int SaData { get { return WordSize.Bytes == 8 ? 16 : 12; } }
         static int SaBounds { get { return WordSize.Bytes == 8 ? 24 : 16; } }
 
-        /// The VARTYPE a .NET array's elements become.
+        /// The VARTYPE a .NET array's elements become -- a rectangular one's
+        /// by its element type (Type.GetElementType), as a vector's by its own.
         public static int ArrayVt(object o)
         {
+            if (o is Array ranked && ranked.Rank > 1) return ElementVt(o.GetType().GetElementType());
             if (o is int[]) return VtI4;
             if (o is string[]) return VtBstr;
             if (o is double[]) return VtR8;
@@ -1127,6 +1129,97 @@ namespace System.Runtime.InteropServices
             if (o is ulong[]) return VtUi8;
             if (o is DateTime[]) return VtDate;
             return VtVariant;
+        }
+
+        /// The VARTYPE an element type becomes, as ArrayVt maps a vector's.
+        static int ElementVt(Type? e)
+        {
+            if (e == typeof(int)) return VtI4;
+            if (e == typeof(string)) return VtBstr;
+            if (e == typeof(double)) return VtR8;
+            if (e == typeof(byte)) return VtUi1;
+            if (e == typeof(short)) return VtI2;
+            if (e == typeof(long)) return VtI8;
+            if (e == typeof(float)) return VtR4;
+            if (e == typeof(bool)) return VtBool;
+            if (e == typeof(uint)) return VtUi4;
+            if (e == typeof(ushort)) return VtUi2;
+            if (e == typeof(sbyte)) return VtI1;
+            if (e == typeof(ulong)) return VtUi8;
+            if (e == typeof(DateTime)) return VtDate;
+            return VtVariant;
+        }
+
+        /// <summary>
+        /// A .NET array's dimensions as a SAFEARRAY has them: a vector's one,
+        /// a rectangular array's each, left to right (SafeArrayCreate's order;
+        /// the SAFEARRAY keeps them right to left, SafeArrayCreateRanks).
+        /// </summary>
+        public static int[] ArrayLengths(object a)
+        {
+            if (a is Array ranked && ranked.Rank > 1)
+            {
+                int[] lengths = new int[ranked.Rank];
+                for (int d = 0; d < lengths.Length; d++) lengths[d] = ranked.GetLength(d);
+                return lengths;
+            }
+            return new int[] { ArrayLength(a) };
+        }
+
+        /// <summary>
+        /// A SAFEARRAY's cell `cell` as a rectangular array's indices: its cells
+        /// are in column-major order, the leftmost index running fastest, where
+        /// .NET's are row-major -- CoreCLR's marshaler transposes them
+        /// (OleVariant::TransposeArrayData), and so does this.
+        /// </summary>
+        static int[] CellIndices(int[] lengths, int cell)
+        {
+            int[] at = new int[lengths.Length];
+            for (int d = 0; d < lengths.Length; d++) { at[d] = cell % lengths[d]; cell /= lengths[d]; }
+            return at;
+        }
+
+        /// <summary>
+        /// A rectangular array of `vt`'s element type, of `lengths` (two or
+        /// three of them), from the SAFEARRAY's cells in column-major order.
+        /// Lower bounds are not kept: this library's arrays start at 0.
+        /// </summary>
+        public static Array RankedFrom(int vt, int[] lengths, object?[] cells)
+        {
+            Array made;
+            switch (vt)
+            {
+                case VtI4: case VtInt: case VtError: made = Ranked<int>(lengths); break;
+                case VtBstr: made = Ranked<string?>(lengths); break;
+                case VtR8: made = Ranked<double>(lengths); break;
+                case VtUi1: made = Ranked<byte>(lengths); break;
+                case VtI1: made = Ranked<sbyte>(lengths); break;
+                case VtI2: made = Ranked<short>(lengths); break;
+                case VtUi2: made = Ranked<ushort>(lengths); break;
+                case VtUi4: case VtUint: made = Ranked<uint>(lengths); break;
+                case VtI8: made = Ranked<long>(lengths); break;
+                case VtUi8: made = Ranked<ulong>(lengths); break;
+                case VtR4: made = Ranked<float>(lengths); break;
+                case VtBool: made = Ranked<bool>(lengths); break;
+                case VtDate: made = Ranked<DateTime>(lengths); break;
+                default: made = Ranked<object?>(lengths); break;
+            }
+            for (int i = 0; i < cells.Length; i++) made.SetValue(cells[i], CellIndices(lengths, i));
+            return made;
+        }
+
+        /// A vector's elements as objects, in order.
+        public static object?[] CellsOf(Array flat)
+        {
+            object?[] cells = new object?[flat.Length];
+            for (int i = 0; i < cells.Length; i++) cells[i] = flat.GetValue(i);
+            return cells;
+        }
+
+        static Array Ranked<T>(int[] lengths)
+        {
+            if (lengths.Length == 2) return new T[lengths[0], lengths[1]];
+            return new T[lengths[0], lengths[1], lengths[2]];
         }
 
         public static int ElementBytes(int vt)
@@ -1147,22 +1240,37 @@ namespace System.Runtime.InteropServices
         /// VARTYPE kept in front, its data zeroed.
         public static nuint SafeArrayCreate(int vt, int count, int lowerBound)
         {
+            return SafeArrayCreateRanks(vt, new int[] { count }, lowerBound);
+        }
+
+        /// <summary>
+        /// SafeArrayCreate of `lengths.Length` dimensions, each from
+        /// `lowerBound`: the bounds kept right to left, as a SAFEARRAY keeps
+        /// them (rgsabound[0] the rightmost dimension), its data zeroed.
+        /// </summary>
+        public static nuint SafeArrayCreateRanks(int vt, int[] lengths, int lowerBound)
+        {
+            int dims = lengths.Length, count = 1;
+            foreach (int n in lengths) count *= n;
             int elem = ElementBytes(vt);
-            int header = SaBounds + 8;
+            int header = SaBounds + 8 * dims;
             nuint block = MarshalHeap.Alloc((nuint)(16 + header));
             for (int i = 0; i < 16 + header; i++) Sys.Write8(block + (nuint)i, 0);
             nuint sa = block + 16;
             int features = FadfHaveVartype | (vt == VtBstr ? FadfBstr : vt == VtUnknown ? FadfUnknown : vt == VtDispatch ? FadfDispatch : vt == VtVariant ? FadfVariant : 0);
             Sys.Write32(sa - 4, (uint)vt);
-            Sys.Write16(sa, 1);
+            Sys.Write16(sa, (ushort)dims);
             Sys.Write16(sa + 2, (ushort)features);
             Sys.Write32(sa + 4, (uint)elem);
             Sys.Write32(sa + 8, 0);
             nuint data = MarshalHeap.Alloc((nuint)Math.Max(1, elem * count));
             for (int i = 0; i < elem * count; i++) Sys.Write8(data + (nuint)i, 0);
             Sys.WriteAddress(sa + (nuint)SaData, data);
-            Sys.Write32(sa + (nuint)SaBounds, (uint)count);
-            Sys.Write32(sa + (nuint)(SaBounds + 4), (uint)lowerBound);
+            for (int k = 0; k < dims; k++)
+            {
+                Sys.Write32(sa + (nuint)(SaBounds + 8 * k), (uint)lengths[dims - 1 - k]);
+                Sys.Write32(sa + (nuint)(SaBounds + 8 * k + 4), (uint)lowerBound);
+            }
             return sa;
         }
 
@@ -1214,22 +1322,26 @@ namespace System.Runtime.InteropServices
         }
 
         /// A .NET array as a new SAFEARRAY of the VARTYPE its elements are;
-        /// 0 for null. One dimension, from 0.
+        /// 0 for null. As many dimensions as it has, each from 0, its cells in
+        /// column-major order (ArrayItem).
         public static nuint SafeArrayFor(object? a)
         {
             if (a == null) return 0;
             int vt = ArrayVt(a);
             int count = ArrayLength(a);
-            nuint sa = SafeArrayCreate(vt, count, 0);
+            nuint sa = SafeArrayCreateRanks(vt, ArrayLengths(a), 0);
             nuint data = SafeArrayData(sa);
             int elem = ElementBytes(vt);
             for (int i = 0; i < count; i++) WriteValue(vt, data + (nuint)(i * elem), ArrayItem(a, i));
             return sa;
         }
 
-        /// An array's length and one element, whatever its element type.
+        /// An array's cells and one of them, whatever its element type: a
+        /// rectangular array's every cell, the `at`th in a SAFEARRAY's
+        /// column-major order (CellIndices).
         public static int ArrayLength(object a)
         {
+            if (a is Array ranked && ranked.Rank > 1) return ranked.Length;
             if (a is int[] i) return i.Length;
             if (a is double[] d) return d.Length;
             if (a is byte[] b) return b.Length;
@@ -1249,6 +1361,7 @@ namespace System.Runtime.InteropServices
 
         public static object? ArrayItem(object a, int at)
         {
+            if (a is Array ranked && ranked.Rank > 1) return ranked.GetValue(CellIndices(ArrayLengths(a), at));
             if (a is int[] i) return i[at];
             if (a is double[] d) return d[at];
             if (a is byte[] b) return b[at];
@@ -1287,11 +1400,26 @@ namespace System.Runtime.InteropServices
             throw new NotSupportedException("a SAFEARRAY of type " + vt);
         }
 
-        /// A SAFEARRAY as a .NET array of its elements' type (one
-        /// dimension; a SAFEARRAY of more is read as one of all its cells).
+        /// A SAFEARRAY as a .NET array of its elements' type: a vector for one
+        /// dimension, a rectangular array for two or three (its cells
+        /// transposed from column-major, RankedFrom), and for more, which
+        /// this library's arrays cannot be, a vector of all its cells.
         public static object? FromSafeArray(nuint sa)
         {
             if (sa == 0) return null;
+            int dims = SafeArrayDims(sa);
+            if (dims == 2 || dims == 3)
+            {
+                int[] lengths = new int[dims];
+                for (int k = 0; k < dims; k++) lengths[dims - 1 - k] = (int)Sys.Read32(sa + (nuint)(SaBounds + 8 * k));
+                if (FromSafeArrayFlat(sa) is Array flat) return RankedFrom(SafeArrayVt(sa), lengths, CellsOf(flat));
+            }
+            return FromSafeArrayFlat(sa);
+        }
+
+        /// A SAFEARRAY's cells as a vector of its elements' type.
+        static object? FromSafeArrayFlat(nuint sa)
+        {
             int vt = SafeArrayVt(sa);
             int cells = SafeArrayCells(sa);
             int elem = (int)Sys.Read32(sa + 4);

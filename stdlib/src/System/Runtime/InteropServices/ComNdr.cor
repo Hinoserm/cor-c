@@ -307,26 +307,29 @@ namespace System.Runtime.InteropServices
 
         public void SafeArray(object? a) { User(() => { Long(a == null ? 0 : 1); SafeArrayBody(a); }, 4); }
 
-        /// The SAFEARRAY a .NET array is, after its pointer: one dimension
-        /// from 0, its cells in their wire forms.
+        /// The SAFEARRAY a .NET array is, after its pointer: as many
+        /// dimensions as it has, each from 0, their bounds right to left as a
+        /// SAFEARRAY keeps them, its cells in column-major order
+        /// (ComMarshal.ArrayItem) in their wire forms.
         public void SafeArrayBody(object? a)
         {
             if (a == null) return;
             int vt = ComMarshal.ArrayVt(a);
             int cells = ComMarshal.ArrayLength(a);
+            int[] lengths = ComMarshal.ArrayLengths(a);
             int union = UnionType(vt);
             int features = ComMarshal.FadfHaveVartype | (vt == ComMarshal.VtBstr ? ComMarshal.FadfBstr : vt == ComMarshal.VtVariant ? ComMarshal.FadfVariant : 0);
             int elementWire = vt == ComMarshal.VtBstr ? 4 : vt == ComMarshal.VtVariant ? 16 : ComMarshal.ElementBytes(vt);
             Align(4);
-            Long(1);                                        // cDims
-            Short(1);
+            Long(lengths.Length);                           // cDims
+            Short(lengths.Length);
             Short(features);
             Long(elementWire);
             Long((long)vt << 16);                           // cLocks, the VARTYPE above it
             Long(union);
             Long(cells);
             Long(cells == 0 ? 0 : 2);                       // pvData
-            Long(cells); Long(0);                           // the bound
+            for (int d = lengths.Length - 1; d >= 0; d--) { Long(lengths[d]); Long(0); }   // the bounds, right to left
             Long(cells);
             if (cells == 0) return;
             if (union == UnionI8) Align(8);
@@ -679,7 +682,8 @@ namespace System.Runtime.InteropServices
             int cells = Int();
             Long();                                         // pvData
             if (union == 0x800D) Guid();                    // SF_HAVEIID
-            for (int d = 0; d < dims; d++) { Long(); Long(); }
+            int[] lengths = new int[Math.Max(dims, 0)];
+            for (int d = 0; d < dims; d++) { lengths[dims - 1 - d] = Int(); Long(); }   // right to left, as kept
             Int();                                          // the conformance
             if (vt == 0)
             {
@@ -710,6 +714,8 @@ namespace System.Runtime.InteropServices
                     default: throw new NotSupportedException("a SAFEARRAY of interfaces does not cross processes here");
                 }
             }
+            // TWO OR THREE DIMENSIONS, a rectangular array (cells column-major).
+            if (dims == 2 || dims == 3) return ComMarshal.RankedFrom(vt, lengths, ComMarshal.CellsOf((Array)Typed(vt, items)));
             return Typed(vt, items);
         }
 

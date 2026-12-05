@@ -1,0 +1,49 @@
+// test: com_safearray_ranks
+// expect-exit: 0
+// expect-output:
+// dims 2 bounds 3 2 cells 0,10,1,11,2,12
+// back Int32[,] 2 3 12
+// ndr Int32[,] 2 3 12 String[,,] 2 1 2 b,a
+// vt 8195
+//
+// A rectangular array as COM's SAFEARRAY, as CoreCLR's marshaler makes one:
+// as many dimensions as it has, the bounds kept right to left (rgsabound[0]
+// the rightmost), the cells column-major -- the leftmost index running
+// fastest (OleVariant::TransposeArrayData) -- and read back as T[,] and
+// T[,,], in process and over NDR; its VARIANT's type VT_ARRAY | VT_I4.
+
+using System;
+using System.Runtime.InteropServices;
+
+static class Program
+{
+    static int Main()
+    {
+        int[,] r = new int[2, 3];
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 3; j++) r[i, j] = 10 * i + j;
+        nuint sa = ComMarshal.SafeArrayFor(r);
+        int dims = ComMarshal.SafeArrayDims(sa);
+        int sb = WordSize.Bytes == 8 ? 24 : 16;
+        uint b0 = Sys.Read32(sa + (nuint)sb), b1 = Sys.Read32(sa + (nuint)(sb + 8));
+        nuint data = ComMarshal.SafeArrayData(sa);
+        string cells = "";
+        for (int k = 0; k < 6; k++) cells += (k > 0 ? "," : "") + (int)Sys.Read32(data + (nuint)(k * 4));
+        Console.WriteLine("dims " + dims + " bounds " + b0 + " " + b1 + " cells " + cells);
+        int[,] back = (int[,])ComMarshal.FromSafeArray(sa)!;
+        Console.WriteLine("back " + back.GetType().Name + " " + back.GetLength(0) + " " + back.GetLength(1) + " " + back[1, 2]);
+        ComMarshal.SafeArrayDestroy(sa);
+
+        string[,,] s3 = new string[2, 1, 2];
+        s3[0, 0, 1] = "a"; s3[1, 0, 0] = "b";
+        NdrWriter w = new NdrWriter();
+        w.SafeArray(r);
+        w.SafeArray(s3);
+        NdrReader rd = new NdrReader(w.ToArray());
+        int[,] n2 = (int[,])rd.SafeArray()!;
+        string?[,,] n3 = (string?[,,])rd.SafeArray()!;
+        Console.WriteLine("ndr " + n2.GetType().Name + " " + n2.GetLength(0) + " " + n2.GetLength(1) + " " + n2[1, 2]
+            + " " + n3.GetType().Name + " " + n3.GetLength(0) + " " + n3.GetLength(1) + " " + n3.GetLength(2) + " " + n3[1, 0, 0] + "," + n3[0, 0, 1]);
+        Console.WriteLine("vt " + (ComMarshal.VtArray | ComMarshal.ArrayVt(r)));
+        return 0;
+    }
+}
