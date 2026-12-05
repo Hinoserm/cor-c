@@ -4596,6 +4596,25 @@ public class TextBox : Control
     public char PasswordChar = '\0';
     public bool ReadOnly = false;
     public bool UseSystemPasswordChar { get { return PasswordChar == '*'; } set { PasswordChar = value ? '*' : '\0'; } }
+
+    /// <summary>
+    /// The most characters the user may type in (.NET's MaxLength,
+    /// EM_LIMITTEXT): 32767 at first, 0 for no limit. Typing replaces the
+    /// selection and is taken only while the text stays within it, as the
+    /// edit control's ReplaceSel cuts what it inserts to the room left; a
+    /// character with no room is refused (Windows beeps there, EN_MAXTEXT).
+    /// Text set by the program is not cut (WM_SETTEXT is not limited).
+    /// </summary>
+    public int MaxLength
+    {
+        get { return _maxLength; }
+        set { if (value < 0) throw new ArgumentOutOfRangeException("MaxLength"); _maxLength = value; }
+    }
+    int _maxLength = 32767;
+
+    /// Room for `count` more characters once the selection is gone.
+    bool Fits(int count) { return _maxLength == 0 || Text.Length - SelectionLength + count <= _maxLength; }
+
     public TextBox() { BackColor = SystemColors.Window; ForeColor = SystemColors.WindowText; Width = 100; Height = 20; }
     public int SelectionStart { get { return _caret < _anchor ? _caret : _anchor; } set { _caret = _anchor = Clamp(value); Invalidate(); } }
     public int SelectionLength
@@ -4700,6 +4719,7 @@ public class TextBox : Control
         else if (c == (char)1) { SelectAll(); e.Handled = true; }             // Ctrl+A
         else if (c >= ' ' && c < (char)127)
         {
+            if (!Fits(1)) { e.Handled = true; return; }
             DeleteSelection();
             int after = _caret + 1;
             Text = Text.Substring(0, _caret) + c + Text.Substring(_caret); _caret = _anchor = after;

@@ -1,0 +1,34 @@
+// test: TextBox.MaxLength as .NET's
+// expect-exit: 0
+// expect-output:
+// 32767
+// 80
+// 0
+// ArgumentOutOfRangeException
+// 80
+// abcdef
+//
+// .NET's MaxLength: 32767 until set, 0 for no limit, a negative value
+// refused and the old one kept; text the program sets is never cut to it.
+
+using System;
+using System.Windows.Forms;
+
+static class Program
+{
+    static void Main()
+    {
+        TextBox t = new TextBox();
+        Console.WriteLine(t.MaxLength);
+        t.MaxLength = 80;
+        Console.WriteLine(t.MaxLength);
+        t.MaxLength = 0;
+        Console.WriteLine(t.MaxLength);
+        t.MaxLength = 80;
+        try { t.MaxLength = -1; } catch (ArgumentOutOfRangeException e) { Console.WriteLine(e.GetType().Name); }
+        Console.WriteLine(t.MaxLength);
+        t.MaxLength = 3;
+        t.Text = "abcdef";
+        Console.WriteLine(t.Text);
+    }
+}
