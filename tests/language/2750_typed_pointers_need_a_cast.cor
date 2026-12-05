@@ -1,0 +1,20 @@
+// test: one typed pointer is not another without a cast
+// expect-compile-error: cannot convert 'int*' to 'long*'
+//
+// A pointer keeps its pointee's primitive, and the integer rules took `int*`
+// for an `int`: it widened to `long*` and a read through it took eight bytes
+// of a four-byte int. C# converts typed pointers only by a cast (23.5.1).
+
+using System;
+
+static unsafe class P
+{
+    static int Main()
+    {
+        int x = 1;
+        int* p = &x;
+        long* q = p;
+        Console.WriteLine(*q);
+        return 0;
+    }
+}

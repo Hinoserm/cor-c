@@ -10660,13 +10660,15 @@ public sealed partial class Binder
             return true;
         }
 
-        // AND BETWEEN TWO TYPED POINTERS, NOTHING ELSE: a pointer keeps its
-        // pointee's primitive (Type.PointerTo), so the numeric rules below
-        // took `int*` for an `int` -- `int*` widened to `long*`, and `int?*`
-        // was `int*`, a read of the Nullable's flag word for its value. C#
-        // converts one to another only by a cast. (A void* source stays as
-        // this compiler has always taken it.)
-        if (from.IsPointer && to.IsPointer && !(from.PointerDepth == 1 && from.Prim == Prim.Void && from.Symbol is null))
+        // AND A POINTER CONVERTS TO NOTHING ELSE, NOR ANYTHING ELSE TO A
+        // POINTER, without a cast (C# 23.5.1; null and void* are above). A
+        // pointer keeps its pointee's primitive and symbol (Type.PointerTo),
+        // so the rules below took `int*` for an `int`: `int*` widened to
+        // `long*`, an `int` to an `int*`, a `long` was made of an `int*`, a
+        // `Foo*` passed for a `Foo` -- and `int?*` was `int*`, a read of the
+        // Nullable's flag word for its value. A function pointer is no
+        // pointer here (its Function, PointerDepth 0).
+        if (from.IsPointer || to.IsPointer)
         {
             return false;
         }

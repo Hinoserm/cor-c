@@ -1,0 +1,22 @@
+// test: a pointer is no integer, nor an integer a pointer, without a cast
+// expect-compile-error: cannot convert 'int*' to 'long'
+//
+// `long l = p` for an `int* p` widened the pointee's int to a long, a
+// number made of an address with no cast to say so. C# refuses it, and its
+// converse, `int* p = n` (23.5.1); `(long)p` and `(int*)n` say what is meant.
+
+using System;
+
+static unsafe class P
+{
+    static int Main()
+    {
+        int x = 1;
+        int* p = &x;
+        long fine = (long)p;
+        int* back = (int*)fine;
+        long l = p;
+        Console.WriteLine(l + *back);
+        return 0;
+    }
+}
