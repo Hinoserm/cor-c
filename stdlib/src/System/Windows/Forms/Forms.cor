@@ -1580,7 +1580,7 @@ public class Form : ScrollableControl
     internal void Block() { if (ModalBlocks++ == 0) SendEnabled(); }
 
     /// One dialog fewer; the last enables the window again.
-    internal void Unblock() { if (--ModalBlocks == 0) SendEnabled(); }
+    internal void Unblock() { if (ModalBlocks <= 0) return; if (--ModalBlocks == 0) SendEnabled(); }
 
     /// The window's enabled state to the seat, as the modal state has it.
     void SendEnabled()
@@ -2082,7 +2082,10 @@ public class Form : ScrollableControl
             Invalidate();
             if (!ShowWithoutActivation)
             {
-                Application.SetFocus(FirstFocusable(this) ?? this);
+                // Its own focus again, as .NET's ActiveControl stays.
+                Control? last = LastFocus;
+                if (last != null && (last.FindForm() != this || !last.Visible || !last.Enabled)) last = null;
+                Application.SetFocus(last ?? FirstFocusable(this) ?? this);
                 Seat.Current.FocusWindow(_handle);
             }
             return;
@@ -2131,6 +2134,9 @@ public class Form : ScrollableControl
         // ShowWithoutActivation, and it means what it says.
         if (ShowWithoutActivation)
         {
+            // Pressed, it comes forward and the keyboard stays where it was
+            // (MA_NOACTIVATE: the seat never activates it).
+            try { seat.SetClickActivation(_handle, 3); } catch (IOException) { }
             Application.RegisterQuietly(this);
             OnLoad(EventArgs.Empty);
             seat.ShowWindow(_handle);
@@ -5069,7 +5075,7 @@ public class TextBox : Control
         _clickFocus = false;
         base.OnGotFocus(e);
     }
-    protected override void OnLostFocus(EventArgs e) { _dragging = false; DropCaret(); base.OnLostFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { _dragging = false; _clickFocus = false; DropCaret(); base.OnLostFocus(e); }
     bool _clickFocus;
     internal void FocusByClick() { _clickFocus = true; }
 }
@@ -7728,6 +7734,10 @@ public static class Application
     {
         if (_focus == c) return;
         Control? old = _focus;
+        // The focus leaving a form for another (or for none): kept as that
+        // form's own, for its next activation, whatever moved it.
+        Form? left = old == null ? null : old.FindForm();
+        if (left != null && (c == null || c.FindForm() != left)) left.LastFocus = old;
         _focus = c;
         if (old != null) old.RaiseLostFocus();
         if (c != null) c.RaiseGotFocus();
@@ -7874,7 +7884,8 @@ public static class Application
     internal static DialogResult RunModal(Form dialog) { return RunModal(dialog, null, ModalScope.Thread); }
 
     /// <summary>
-    /// `dialog` run modally for `owner` (null: the active form) until it
+    /// `dialog` run modally for `owner` (null: the active form under
+    /// ModalScope.Thread, none under ModalScope.Owner) until it
     /// closes or hides; what it answered. What `scope` says is shut out
     /// meanwhile (ModalBlocks, the seat's disabled state): every other form,
     /// or the owner alone; the mouse capture and a held button are let
@@ -7918,9 +7929,10 @@ public static class Application
             // passed for its own owner.
             for (int depth = 0; back != null && (back.IsClosed || back == dialog || !back.Visible) && depth < 64; depth++) back = back.ModalOwner;
             if (!wasActive || back == null || !back.Visible || back.ModalBlocked || back.WindowState == FormWindowState.Minimized) return;
-            _active = back;
+            if (focused != null && focused.FindForm() == back && focused.Visible && focused.Enabled) back.LastFocus = focused;
             try { back.Activate(); } catch (IOException) { }
-            if (focused != null && focused.FindForm() == back && focused.Visible && focused.Enabled) SetFocus(focused);
+            // The owner active now, with its own focus (LastFocus).
+            Activated(back);
         };
         try { return Loop(dialog); }
         finally
@@ -8112,11 +8124,14 @@ public static class Application
             && m.Kind != Seat.TimerElapsed && m.Kind != Seat.HotKeyPressed
             && m.Kind != Seat.KeyChar && m.Kind != Seat.InputLanguageRequest && m.Kind != Seat.InputLanguageChanged
             && (m.Kind < Seat.ShellCreated || m.Kind > Seat.ShellTray)) return;
-        // A WINDOW SHUT OUT BY A DIALOG (ModalBlocked): a press on it, or its
-        // taking the focus, brings the dialog up instead -- the last active
-        // popup Windows activates in a disabled owner's place -- and the
-        // rest of the mouse, its caption buttons and the seat's scroll bars
-        // do nothing there. Painting and sizing go on.
+        // A WINDOW SHUT OUT BY A DIALOG (ModalBlocked). The seat has it
+        // disabled (SetEnabled): its presses reach no one, the main button's
+        // bringing up its enabled popup, and a focus asked for it goes there.
+        // What still comes here -- its taking the focus, a press from a seat
+        // that does not disable (WinSeat leaves it to Windows, which does) --
+        // brings the dialog up instead; the rest of the mouse, its caption
+        // buttons and the seat's scroll bars do nothing there. Painting and
+        // sizing go on.
         if (f != null && f.ModalBlocked)
         {
             if (m.Kind == 4 || m.Kind == Seat.DoubleClick || (m.Kind == 9 && m.A != 0))
@@ -8299,7 +8314,7 @@ public static class Application
                     activate.B = m.A == 0 ? 0 : m.B == 2 ? 2 : 1;
                     f!.DispatchRaw(ref activate);
                 }
-                if (m.A != 0) Activated(f!);
+                if (m.A != 0) { if (!f!.StaysInactive) Activated(f!); }
                 else { Deactivated(f!); f!.RaiseDeactivate(); }
                 break;
             case 11:

@@ -190,6 +190,8 @@ static class WinSeat
         public int X, Y, W, H;                  // where and how big, the frame included
         public int Style, ExStyle;
         public bool Shown, Painted, DoubleClicks, Tracking, Sizing;
+        public bool Disabled;                   // EnabledSet: kept through every restyle
+        public int Owner;                       // OwnerSet: the owner's id, 0 for none
         public int MinW, MinH;
         public nuint Dib, Dc;
         public nuint Bits;                      // the DIB's pixels: W * H words, 0x00RRGGBB, top row first
@@ -1586,16 +1588,31 @@ static class WinSeat
             {
                 // GWL_HWNDPARENT (-8): Windows' own owner, which its own
                 // disabled-window handling follows.
+                // A window handle is 32 bits significant on 64-bit Windows
+                // too (interprocess handle rules), so SetWindowLongW carries
+                // it on both; SetWindowLongPtrW is no export of 32-bit user32.
                 w = Selected();
                 if (w == null) return -BadF;
                 Window? owner = null;
                 if (arg != 0 && !_windows.TryGetValue((int)arg, out owner)) return -Inval;
+                // Refused as the kernel's seat refuses it: a chain that
+                // leads back to the window.
+                Window? up = owner;
+                for (int depth = 0; up != null && depth < 256; depth++)
+                {
+                    if (up == w) return -Inval;
+                    Window? next = null;
+                    if (up.Owner != 0) _windows.TryGetValue(up.Owner, out next);
+                    up = next;
+                }
+                w.Owner = owner == null ? 0 : owner.Id;
                 SetWindowLongW(w.Hwnd, -8, owner == null ? 0 : (int)owner.Hwnd);
                 return 0;
             }
             case SeatIoctl.EnabledSet:
                 w = Selected();
                 if (w == null) return -BadF;
+                w.Disabled = arg == 0;
                 EnableWindow(w.Hwnd, arg != 0 ? 1 : 0);
                 return 0;
             case SeatIoctl.FrameIconImage:
@@ -1801,7 +1818,7 @@ static class WinSeat
 
     static void Restyle(Window w)
     {
-        int style = Windowed(w.Style) | WsClipChildren | (w.Shown ? WsVisible : 0);
+        int style = Windowed(w.Style) | WsClipChildren | (w.Shown ? WsVisible : 0) | (w.Disabled ? WsDisabled : 0);
         SetWindowLongW(w.Hwnd, -16, style);
         SetWindowLongW(w.Hwnd, -20, Windowed2(w.ExStyle));
         SetWindowPos(w.Hwnd, 0, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
