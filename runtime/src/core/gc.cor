@@ -13871,7 +13871,9 @@ public static class Gc
     /// chunk whose stamp vouches for its marks, every set bit is on a block that is
     /// live (a header with a size, not free), at a block's start
     /// (a start bit of this cycle's table, where the table is this cycle's),
-    /// and none lies at or above the end, up to the table's last word. A
+    /// and none lies at or above the end, up to the table's last word; and,
+    /// with generations, every block so marked carries its scan flag
+    /// (SayUnscanned). A
     /// bit anywhere else would mark whatever is laid there next: a freed
     /// block's bit left set, an end lowered over bits, a reset that missed
     /// a word.
@@ -13902,14 +13904,23 @@ public static class Gc
                     if ((header & FlagFree) != 0 || (header & SizeMask) < LeastBlock) why = "gc verify mark bits: a set bit off a live block, chunk ";
                     else if (starts != 0 && !HeapChunks.TestBit(chunk, starts, block)) why = "gc verify mark bits: a set bit inside a block, not at its start, chunk ";
                 }
+                // A bit seen off a live block is read again too, for the same owner.
+                if (why != null && block >= first && block < end && !(dedicated && block != first)
+                    && (!HeapChunks.TestBit(chunk, marks, block) || Sys.ReadAddress(block) != header)) continue;
                 if (why == null)
                 {
-                    // MARKED AND UNSCANNED, on a page no sweep stepped through
-                    // (a thread's own, a captured one): a swept page's were
-                    // said before the sweep stamped them (SayUnscanned). Only
-                    // with generations: without, a sweep writes its survivors'
-                    // headers bare.
-                    if (_generational && (header & FlagScan) == 0) SayUnscanned(chunk, block, header);
+                    // MARKED AND UNSCANNED, where no sweep stepped through -- a
+                    // thread's own or captured page, a mixed chunk's buffer
+                    // ranges: a swept block's was said before the sweep
+                    // stamped it (SayUnscanned). Only with generations:
+                    // without, a sweep writes its survivors' headers bare.
+                    // Bit and header read again, both still so: a buffer's
+                    // owner may free and lay out a block there meanwhile.
+                    if (_generational && (header & FlagScan) == 0
+                        && HeapChunks.TestBit(chunk, marks, block) && Sys.ReadAddress(block) == header)
+                    {
+                        SayUnscanned(chunk, block, header);
+                    }
                     continue;
                 }
                 SayNumber(why, chunk);
