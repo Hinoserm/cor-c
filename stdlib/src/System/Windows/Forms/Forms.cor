@@ -7933,7 +7933,9 @@ public static class Application
             try { back.Activate(); } catch (IOException) { }
             // The owner active now, with its own focus (LastFocus), at once:
             // the keys after the dialog are its. Its Activated event comes
-            // with the seat's activation, once, as WM_ACTIVATE brings it.
+            // with the seat's activation, once, as WM_ACTIVATE brings it --
+            // later if the seat or Windows does not make it the foreground
+            // now (the user went elsewhere), when it next does.
             _active = back;
             GiveFocus(back);
         };
@@ -8322,16 +8324,26 @@ public static class Application
                     // ignores that click, winsrv 0x5FFB5ED4) -- and 0
                     // (WA_INACTIVE) for one losing it.
                     // A window procedure that marks it Handled keeps .NET's
-                    // Activated and Deactivate from it, as one that does not
-                    // pass WM_ACTIVATE on. A form never activated (shown
-                    // without activation) has neither.
+                    // Activated and Deactivate events from it, as one that
+                    // does not pass WM_ACTIVATE on; which form is active and
+                    // where its focus is follow the seat all the same. A form
+                    // never activated (shown without activation) has neither.
                     Message activate = m;
                     activate.B = m.A == 0 ? 0 : m.B == 2 ? 2 : 1;
                     f!.DispatchRaw(ref activate);
-                    if (activate.Handled || f!.StaysInactive) break;
+                    if (m.A != 0)
+                    {
+                        if (f!.StaysInactive) break;
+                        _active = f;
+                        GiveFocus(f!);
+                        if (!activate.Handled) f!.RaiseActivated();
+                    }
+                    else
+                    {
+                        Deactivated(f!);
+                        if (!activate.Handled && !f!.StaysInactive) f!.RaiseDeactivate();
+                    }
                 }
-                if (m.A != 0) Activated(f!);
-                else { Deactivated(f!); f!.RaiseDeactivate(); }
                 break;
             case 11:
                 Shell.RaiseWindowsChanged();

@@ -402,7 +402,9 @@ static class WinSeat
             case WmActivate:
             {
                 // A whether it gains the focus; B how, Windows' own word:
-                // WA_ACTIVE 1, WA_CLICKACTIVE 2 (the kernel's seat's b).
+                // WA_ACTIVE 1, WA_CLICKACTIVE 2 (the kernel's seat's b). The
+                // minimized flag in the high word is not passed: a minimized
+                // form is activated as any other, as .NET raises Activated.
                 int how = (int)wParam & 0xFFFF;
                 Queue(9, id, how != 0 ? 1 : 0, how);
                 return 0;
@@ -1532,8 +1534,10 @@ static class WinSeat
             {
                 // {window, answer}: how a press activates it (WM_MOUSEACTIVATE).
                 Window? clicked;
-                if (!_windows.TryGetValue(LoadInt((nuint)arg), out clicked)) return -BadF;
-                clicked.MouseActivate = LoadInt((nuint)arg + 4);
+                if (!_windows.TryGetValue(LoadInt(block), out clicked)) return -BadF;
+                int answer = LoadInt(block + 4);
+                if (answer < 1 || answer > 4) return -Inval;  // MA_ACTIVATE .. MA_NOACTIVATEANDEAT
+                clicked.MouseActivate = answer;
                 return 0;
             }
             case SeatIoctl.HitCursor: case SeatIoctl.ReloadSettings: case SeatIoctl.VanishPointer:
