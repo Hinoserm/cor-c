@@ -144,8 +144,8 @@ public sealed class BitmapFontFace : FontFace
         // The character table: WORD width and WORD offset (2.0), or WORD
         // width and DWORD offset (3.0), one a character.
         int count = f.LastChar - f.FirstChar + 1;
-        int table = version == 0x200 ? 0x76 : 0x94;
-        int entry = version == 0x200 ? 4 : 6;
+        int table, entry;
+        TableShape(version, out table, out entry);
         f.Widths = new int[count];
         f.Offsets = new int[count];
         for (int i = 0; i < count; i++)
@@ -254,9 +254,17 @@ public sealed class BitmapFontFace : FontFace
         int height = U16(d, at + 0x58), ascent = U16(d, at + 0x4A);
         if (last < first || height == 0 || ascent > height) return false;
         int count = last - first + 1;
-        int table = version == 0x200 ? 0x76 : 0x94;
-        int entry = version == 0x200 ? 4 : 6;
+        int table, entry;
+        TableShape(version, out table, out entry);
         return table + count * entry <= length;
+    }
+
+    /// Where an FNT version's character table starts, and each entry's
+    /// bytes: 2.0's WORD width and WORD offset, 3.0's WORD and DWORD.
+    static void TableShape(int version, out int table, out int entry)
+    {
+        table = version == 0x200 ? 0x76 : 0x94;
+        entry = version == 0x200 ? 4 : 6;
     }
 
     /// The face name (dfFace) of the FNT resource at `at`, or null.
