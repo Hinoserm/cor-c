@@ -523,6 +523,18 @@ public sealed class BitmapFontSize : SizedFace
 
     public override int PixelsPerEm { get { return _face.Em * Ys; } }
 
+    /// tmAveCharWidth at this size: the face's dfAvgWidth, no wider than
+    /// its widest glyph, stretched across, and one more where bold is made
+    /// up (every glyph drawn twice, a pixel apart, as Advance counts it).
+    public int AverageWidth
+    {
+        get
+        {
+            int average = _face.AvgWidth < _face.CxMax ? _face.AvgWidth : _face.CxMax;
+            return average * Xs + (Bold ? 1 : 0);
+        }
+    }
+
     /// The glyph's height, the cell's at this size.
     public int Height { get { return _face.PixHeight * Ys; } }
 

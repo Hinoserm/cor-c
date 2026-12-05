@@ -1,0 +1,47 @@
+// test: TextRenderer breaks lines as user32's DrawText does
+// expect-exit: 0
+// expect-output:
+// words 96x80
+// split 96x48
+// whole 208x16
+// breaks 8x64 / 8x48
+// tabs 72x16 / 24x16
+// empty 0x0
+// centred 16x32 / left 24x32
+//
+// DrawText's word break (user32 DrawTextExWorker): a line takes pieces --
+// a run that is not blank, or one space or tab -- while they end inside the
+// width; the one that does not starts the next line, and one blank there
+// is dropped. A trailing space that fitted stays on a left-aligned line and
+// counts in its width; a centred line drops it. Under TextBoxControl (the
+// edit control's way, a message box's and .NET Label's) a word too long
+// for a line is broken at the edge, otherwise it runs past it. CR, LF, CR
+// LF and LF CR each end a line once; a last line break adds no empty line.
+// Tabs reach every eight average widths under ExpandTabs. The System face
+// is eight pixels a character and sixteen rows.
+
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+static class Program
+{
+    static string M(string text, int width, TextFormatFlags flags)
+    {
+        Size s = TextRenderer.MeasureText(text, new Font("System", 16), new Size(width, 1000), flags);
+        return s.Width + "x" + s.Height;
+    }
+
+    static void Main()
+    {
+        TextFormatFlags wrap = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl;
+        // "The dynamic " / "link library" / "comdlx32.dll" / "could not be" / "found".
+        Console.WriteLine("words " + M("The dynamic link library comdlx32.dll could not be found", 100, wrap));
+        Console.WriteLine("split " + M("abcdefghijklmnopqrstuvwxyz", 100, wrap));
+        Console.WriteLine("whole " + M("abcdefghijklmnopqrstuvwxyz", 100, TextFormatFlags.WordBreak));
+        Console.WriteLine("breaks " + M("a\r\nb\n\rc\rd\n", 100, wrap) + " / " + M("a\n\nb", 100, wrap));
+        Console.WriteLine("tabs " + M("a\tb", 0, TextFormatFlags.ExpandTabs) + " / " + M("a\tb", 0, TextFormatFlags.Default));
+        Console.WriteLine("empty " + M("", 100, wrap));
+        Console.WriteLine("centred " + M("ab cd", 24, wrap | TextFormatFlags.HorizontalCenter) + " / left " + M("ab cd", 24, wrap));
+    }
+}

@@ -531,6 +531,34 @@ public class Font : IDisposable
     public int Height { get { SizedFace? s = Scaled; return s == null ? 16 : s.LineSpacing; } }
 
     /// <summary>
+    /// TEXTMETRIC's tmAveCharWidth: what DrawText's tab stops are counted
+    /// in (eight of them a stop, DrawTextExWorker's setup 0x77E2527C). A
+    /// raster face states it, dfAvgWidth (at most its widest glyph, as the
+    /// font mapper clamps it), times its stretch and one more for a made-up
+    /// bold, which widens every glyph by one; any other face answers
+    /// <see cref="DialogUnitWidth"/>, an average of its real glyphs.
+    /// </summary>
+    internal int AverageCharWidth
+    {
+        get
+        {
+            SizedFace? s = Scaled;
+            if (s == null) { return 8; }
+            BitmapFontSize? raster = s as BitmapFontSize;
+            return raster != null ? raster.AverageWidth : DialogUnitWidth;
+        }
+    }
+
+    /// <summary>
+    /// The width Windows lays dialogs and message boxes out in (win32k's
+    /// GetCharDimensions, user32's cxMsgFontChar): the fifty-two letters
+    /// a..z and A..Z measured, halved per letter pair and rounded,
+    /// (extent / 26 + 1) / 2. A fixed-pitch face comes out at its glyph
+    /// width.
+    /// </summary>
+    internal int DialogUnitWidth { get { return (TextWidth("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") / 26 + 1) / 2; } }
+
+    /// <summary>
     /// Meaningful only for the bitmap font, which is fixed-width: every
     /// glyph is this many pixels wide, and that is the whole of how the
     /// widget set lays out text today. A scalable font has no single

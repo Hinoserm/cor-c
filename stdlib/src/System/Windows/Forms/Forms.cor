@@ -1870,7 +1870,12 @@ public class Form : ScrollableControl
         Invalidate();
         Seat seat = Seat.Current;
         if (StartPosition == FormStartPosition.CenterScreen)
-            base.SetBounds((seat.Width - Width) / 2, (seat.Height - Height) / 2, Width, Height);
+        {
+            // On the working area, as .NET's CenterToScreen: not under a
+            // taskbar.
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            base.SetBounds(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2, Width, Height);
+        }
         else if (StartPosition == FormStartPosition.WindowsDefaultLocation && _state != FormWindowState.Maximized)
         {
             // A maximized form has its place already: the whole screen. The
@@ -2736,73 +2741,139 @@ public static class MessageBox
     public static DialogResult Show(string text, string caption, MessageBoxButtons buttons) { return Show(text, caption, buttons, MessageBoxIcon.None); }
     public static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
     {
-        Form box = Build(text, caption, buttons, icon);
-        return box.ShowDialog();
+        Form box = Build(text, caption, buttons, icon, _open);
+        _open++;
+        try { return box.ShowDialog(); }
+        finally { _open--; }
     }
     public static DialogResult Show(IWin32Window? owner, string text, string caption) { return Show(text, caption); }
     public static DialogResult Show(IWin32Window? owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon) { return Show(text, caption, buttons, icon); }
 
-    const int Margin = 12, IconSize = 32, ButtonW = 75, ButtonH = 23, Gap = 8;
+    /// Message boxes up at once: each one further is placed a caption
+    /// button's width and height on from the centre (the desktop's count
+    /// user32 reads at 0x77E2B8D1).
+    static int _open;
 
-    /// The box as a form, laid out and not yet shown.
-    internal static Form Build(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
+    /// Every button name user32 has (win32k's message table, 0xB7..0xC1):
+    /// the longest of them by characters sets the narrowest a button gets.
+    static readonly string[] AllNames = new string[] { "OK", "Cancel", "&Abort", "&Retry", "&Ignore", "&Yes", "&No", "&Close", "Help", "&Try Again", "&Continue" };
+
+    /// <summary>
+    /// THE BOX AS USER32 LAYS IT OUT (SoftModalMessageBox 0x77E2B5CF), as a
+    /// form not yet shown. Its measures are the message font's dialog units:
+    /// cx its average character width (GetCharDimensions), cy its height.
+    ///
+    /// The text is wrapped as DrawText wraps it (WordBreak, ExpandTabs,
+    /// NoPrefix, TextBoxControl) to a box at most 5/8 of the work area wide;
+    /// a box that then comes out taller than the work area is tried at 3/4,
+    /// and then at 7/8 of the whole screen (0x77E49270). The box is as wide
+    /// as its text with a 7-unit margin each side and the icon's column, or
+    /// as its caption with room for the caption buttons, whichever is wider
+    /// and within that limit, and never narrower than its buttons; and the
+    /// text is wrapped again to the width it gets. Buttons are 50 units wide
+    /// (or the longest name and two widths of "0", win32k 0xA00A3C4D) and 14
+    /// high, 4 apart, centred, 7 above the bottom; the icon is 7 units in
+    /// from the top left; the text 10 units right of the icon's column,
+    /// centred on the icon when shorter. The box is centred on the work
+    /// area and kept on it. Every place goes through dialog units and back,
+    /// rounded each way, as the dialog template carries it (MB_AddItem
+    /// 0x77E2BEED, MB_UpdateDlgHdr 0x77E2BCEB).
+    /// </summary>
+    internal static Form Build(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon) { return Build(text, caption, buttons, icon, 0); }
+
+    internal static Form Build(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, int nested)
     {
         Form box = new Form();
         box.Text = caption;
         box.FormBorderStyle = FormBorderStyle.FixedDialog;
         box.MinimizeBox = false;
         box.MaximizeBox = false;
-        box.StartPosition = FormStartPosition.CenterScreen;
-        Font font = box.Font;
+        box.StartPosition = FormStartPosition.Manual;
+        Font font = SystemFonts.MessageBoxFont;
+        box.Font = font;
 
-        // The text's extent: the longest line and the number of lines.
-        int lines = 1, longest = 0, run = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] == '\n') { if (run > longest) longest = run; run = 0; lines++; }
-            else run++;
-        }
-        if (run > longest) longest = run;
-        int textW = TextRenderer.MeasureText(text, font).Width, textH = lines * font.Height;
+        int cx = font.DialogUnitWidth, cy = font.Height;
+        if (cx < 1) { cx = 1; }
+        if (cy < 1) { cy = 1; }
+        int frameW = box.Width - box.ClientSize.Width, frameH = box.Height - box.ClientSize.Height;
+        Size iconSize = SystemInformation.IconSize, captionButton = SystemInformation.CaptionButtonSize;
+        bool pictured = icon != MessageBoxIcon.None;
+        int iconW = pictured ? iconSize.Width + (10 * cx + 2) / 4 : 0, iconH = pictured ? iconSize.Height : 0;
+        int margins = (7 * cx + 2) / 4 * 2;
 
         string[] names = Names(buttons);
-        int buttonsW = names.Length * ButtonW + (names.Length - 1) * Gap;
-        int iconW = icon == MessageBoxIcon.None ? 0 : IconSize + Margin;
-        int clientW = Margin + iconW + textW + Margin;
-        if (clientW < buttonsW + 2 * Margin) clientW = buttonsW + 2 * Margin;
-        if (clientW < 200) clientW = 200;
-        int limit = Seat.Current.Width - 40;
-        if (clientW > limit) clientW = limit;
-        int bodyH = textH > IconSize ? textH : IconSize;
-        int clientH = Margin + bodyH + Margin + ButtonH + Margin;
-        box.ClientSize = new Size(clientW, clientH);
+        string longest = AllNames[0];
+        foreach (string name in AllNames) { if (name.Length > longest.Length) { longest = name; } }
+        int buttonW = (50 * cx + 2) / 4, named = font.TextWidth(longest) + 2 * font.TextWidth("0");
+        if (named > buttonW) { buttonW = named; }
+        int buttonH = (14 * cy + 4) / 8, gap = (4 * cx + 2) / 4;
+        int row = names.Length * buttonW + (names.Length - 1) * gap;
+        int captionW = SystemFonts.CaptionFont.TextWidth(caption) + 2 * captionButton.Width;
 
-        if (icon != MessageBoxIcon.None)
+        TextFormatFlags flags = TextFormatFlags.WordBreak | TextFormatFlags.ExpandTabs | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl;
+        Rectangle area = Screen.PrimaryScreen.WorkingArea;
+        int clientW = 0, clientH = 0, textW = 0, textH = 0;
+
+        for (int eighths = 5; eighths <= 7; eighths++)
+        {
+            if (eighths == 7) { area = Screen.PrimaryScreen.Bounds; }
+            int limit = (area.Width * eighths + 4) / 8 - frameW;
+            int wanted = TextRenderer.MeasureText(text, font, new Size(limit - iconW - margins, area.Height), flags).Width + margins + iconW;
+            int widest = wanted > captionW ? wanted : captionW;
+            clientW = limit < widest ? limit : widest;
+            if (clientW < row + margins) { clientW = row + margins; }
+            textW = clientW - iconW - margins;
+            textH = TextRenderer.MeasureText(text, font, new Size(textW, area.Height), flags).Height;
+            clientH = (38 * cy + 4) / 8 + (iconH > textH ? iconH : textH);
+            if (clientH + frameH <= area.Height) { break; }
+        }
+
+        // Centred on the area, a step on for each box already up, and kept
+        // on it: left and top edges first, then right and bottom.
+        int windowW = clientW + frameW, windowH = clientH + frameH;
+        int x = (area.X + area.X + area.Width - windowW) / 2 + captionButton.Width * nested;
+        int y = (area.Y + area.Y + area.Height - windowH) / 2 + captionButton.Height * nested;
+        if (x < area.X) { x = area.X; }
+        if (y < area.Y) { y = area.Y; }
+        if (x + windowW > area.X + area.Width) { x = area.X + area.Width - windowW; }
+        if (y + windowH > area.Y + area.Height) { y = area.Y + area.Height - windowH; }
+
+        int left = frameW / 2, top = frameH - frameW / 2;
+        int placedW = Across(clientW, cx), placedH = Down(clientH, cy);
+        box.SetBounds(Across(x + left, cx) - left, Down(y + top, cy) - top, placedW + frameW, placedH + frameH);
+
+        int inX = (7 * cx + 2) / 4, inY = (7 * cy + 4) / 8;
+        if (pictured)
         {
             MessageIcon picture = new MessageIcon(icon);
-            picture.SetBounds(Margin, Margin, IconSize, IconSize);
+            picture.SetBounds(Across(inX, cx), Down(inY, cy), Across(iconSize.Width, cx), Down(iconSize.Height, cy));
             box.Controls.Add(picture);
         }
         Label body = new Label();
         body.AutoSize = false;
+        body.UseMnemonic = false;
+        body.ExtraFlags = TextFormatFlags.ExpandTabs;
+        body.Font = font;
         body.Text = text;
-        body.SetBounds(Margin + iconW, Margin, clientW - Margin - iconW - Margin, bodyH);
+        int textX = (10 * cx + 2) / 4 + iconW, textY = inY + (textH < iconH ? (iconH - textH) / 2 : 0);
+        body.SetBounds(Across(textX, cx), Down(textY, cy), Across(textW, cx), Down(textH, cy));
         box.Controls.Add(body);
 
-        int x = (clientW - buttonsW) / 2, y = clientH - Margin - ButtonH;
+        int bx = (clientW - row) / 2, by = clientH - inY - buttonH;
         for (int i = 0; i < names.Length; i++)
         {
             Button b = new Button();
+            b.Font = font;
             b.Text = names[i];
             b.DialogResult = ResultOf(names[i]);
-            b.SetBounds(x, y, ButtonW, ButtonH);
+            b.SetBounds(Across(bx, cx), Down(by, cy), Across(buttonW, cx), Down(buttonH, cy));
             box.Controls.Add(b);
             // THE FIRST BUTTON IS THE DEFAULT and a Cancel, where there is
             // one, is what Escape presses. A message box then answers to
             // Enter and Escape without anybody wiring it up.
             if (i == 0) { box.AcceptButton = b; b.Focus(); }
             if (b.DialogResult == DialogResult.Cancel) box.CancelButton = b;
-            x += ButtonW + Gap;
+            bx += buttonW + gap;
         }
         // No Cancel on it: Escape still shuts it, as Windows lets it.
         if (box.CancelButton == null && names.Length == 1) box.CancelButton = (Button)box.Controls[box.Controls.Count - 1];
@@ -2816,13 +2887,24 @@ public static class MessageBox
         return box;
     }
 
+    /// Pixels across through dialog units and back, as the template holds
+    /// them: (x*4 + cx/2) / cx units, then MulDiv(units, cx, 4).
+    static int Across(int pixels, int cx) { return MulDiv((pixels * 4 + cx / 2) / cx, cx, 4); }
+
+    /// The same down, in eighths of the font's height.
+    static int Down(int pixels, int cy) { return MulDiv((pixels * 8 + cy / 2) / cy, cy, 8); }
+
+    /// MulDiv: a * b / c rounded half away from zero.
+    static int MulDiv(int a, int b, int c) { int p = a * b; return p < 0 ? -((-p + c / 2) / c) : (p + c / 2) / c; }
+
     static string[] Names(MessageBoxButtons buttons)
     {
+        // user32's names, access keys and all (MBStrings, win32k 0xB7..).
         if (buttons == MessageBoxButtons.OKCancel) return new string[] { "OK", "Cancel" };
-        if (buttons == MessageBoxButtons.AbortRetryIgnore) return new string[] { "Abort", "Retry", "Ignore" };
-        if (buttons == MessageBoxButtons.YesNoCancel) return new string[] { "Yes", "No", "Cancel" };
-        if (buttons == MessageBoxButtons.YesNo) return new string[] { "Yes", "No" };
-        if (buttons == MessageBoxButtons.RetryCancel) return new string[] { "Retry", "Cancel" };
+        if (buttons == MessageBoxButtons.AbortRetryIgnore) return new string[] { "&Abort", "&Retry", "&Ignore" };
+        if (buttons == MessageBoxButtons.YesNoCancel) return new string[] { "&Yes", "&No", "Cancel" };
+        if (buttons == MessageBoxButtons.YesNo) return new string[] { "&Yes", "&No" };
+        if (buttons == MessageBoxButtons.RetryCancel) return new string[] { "&Retry", "Cancel" };
         return new string[] { "OK" };
     }
     static bool HasCancel(MessageBoxButtons buttons)
@@ -2833,12 +2915,28 @@ public static class MessageBox
     {
         if (name == "OK") return DialogResult.OK;
         if (name == "Cancel") return DialogResult.Cancel;
-        if (name == "Abort") return DialogResult.Abort;
-        if (name == "Retry") return DialogResult.Retry;
-        if (name == "Ignore") return DialogResult.Ignore;
-        if (name == "Yes") return DialogResult.Yes;
+        if (name == "&Abort") return DialogResult.Abort;
+        if (name == "&Retry") return DialogResult.Retry;
+        if (name == "&Ignore") return DialogResult.Ignore;
+        if (name == "&Yes") return DialogResult.Yes;
         return DialogResult.No;
     }
+}
+
+/// <summary>
+/// .NET's TextFormatFlags: DrawText's DT_ flags under .NET's names, with
+/// .NET's own padding flags in the top bits.
+/// </summary>
+public enum TextFormatFlags
+{
+    Default = 0, Left = 0, Top = 0, GlyphOverhangPadding = 0,
+    HorizontalCenter = 0x1, Right = 0x2, VerticalCenter = 0x4, Bottom = 0x8,
+    WordBreak = 0x10, SingleLine = 0x20, ExpandTabs = 0x40, NoClipping = 0x100,
+    ExternalLeading = 0x200, NoPrefix = 0x800, Internal = 0x1000, TextBoxControl = 0x2000,
+    PathEllipsis = 0x4000, EndEllipsis = 0x8000, ModifyString = 0x10000, RightToLeft = 0x20000,
+    WordEllipsis = 0x40000, NoFullWidthCharBreak = 0x80000, HidePrefix = 0x100000, PrefixOnly = 0x200000,
+    PreserveGraphicsClipping = 0x1000000, PreserveGraphicsTranslateTransform = 0x2000000,
+    NoPadding = 0x10000000, LeftAndRightPadding = 0x20000000,
 }
 
 /// <summary>
@@ -2847,20 +2945,165 @@ public static class MessageBox
 /// </summary>
 public static class TextRenderer
 {
-    public static Size MeasureText(string text, Font font)
+    /// The text's extent with no width to fit: its longest line, and a
+    /// line for every line break. Nothing at all for no text, as .NET.
+    public static Size MeasureText(string text, Font font) { return MeasureText(text, font, Size.Empty, TextFormatFlags.Default); }
+    public static Size MeasureText(string text, Font font, Size proposedSize) { return MeasureText(text, font, proposedSize, TextFormatFlags.Default); }
+
+    /// The extent DrawText's DT_CALCRECT reports: with WordBreak, every
+    /// line broken to proposedSize.Width (none at 0 or less), and every
+    /// line counted however tall the text comes out.
+    public static Size MeasureText(string text, Font font, Size proposedSize, TextFormatFlags flags)
     {
-        int widest = 0, lines = 1, start = 0;
+        if (text == null || text.Length == 0) { return Size.Empty; }
 
-        for (int i = 0; i <= text.Length; i++)
+        int[] lines = Lines(text, font, proposedSize.Width, flags);
+        int count = lines[0], widest = 0;
+
+        for (int k = 0; k < count; k++) { if (lines[3 + 3 * k] > widest) { widest = lines[3 + 3 * k]; } }
+        return new Size(widest, count * font.Height);
+    }
+
+    /// <summary>
+    /// THE LINES DRAWTEXT MAKES of `text` (user32 5.0, DrawTextExWorker
+    /// 0x77E24E1D and its line routine 0x77E25690): result[0] is the line
+    /// count, then a start, a length and a width in pixels a line.
+    ///
+    /// A line ends at a CR or an LF, and a CR LF or LF CR pair is one break
+    /// (0x77E257AC). With WordBreak (and not SingleLine) a line is filled a
+    /// piece at a time -- a run of characters that are not blanks, or one
+    /// space or tab on its own (the word scan, 0x77E257EF) -- while the
+    /// piece still ends inside `width`; the piece that would not starts the
+    /// next line (0x77E2573C); one space or tab at that line's start is
+    /// dropped when left aligned or centred, and a centred or right-aligned
+    /// line also drops the space or tab it ends on (0x77E1855A). A
+    /// first piece wider than the
+    /// line alone is broken after the last character that fits, at least
+    /// one, under TextBoxControl without WordEllipsis (0x77E2574F, the
+    /// edit control's way and .NET's Label's), and otherwise left whole
+    /// to run past the edge. With ExpandTabs a tab reaches the next stop,
+    /// every eight average character widths from the line's start.
+    /// </summary>
+    internal static int[] Lines(string text, Font font, int width, TextFormatFlags flags)
+    {
+        bool wrap = (flags & TextFormatFlags.WordBreak) != 0 && (flags & TextFormatFlags.SingleLine) == 0 && width > 0;
+        bool split = (flags & (TextFormatFlags.TextBoxControl | TextFormatFlags.WordEllipsis)) == TextFormatFlags.TextBoxControl;
+        int align = (int)(flags & (TextFormatFlags.HorizontalCenter | TextFormatFlags.Right));
+        bool singleLine = (flags & TextFormatFlags.SingleLine) != 0;
+        int stop = (flags & TextFormatFlags.ExpandTabs) != 0 ? 8 * font.AverageCharWidth : 0;
+
+        int[] made = new int[1 + 3 * 4];
+        int count = 0, i = 0, n = text.Length;
+
+        while (i < n)
         {
-            if (i < text.Length && text[i] != '\n') { continue; }
+            int start = i, x = 0, end = -1, next = n;
+            bool wrapped = false;
 
-            int wide = font.TextWidth(text, start, i - start);
-            if (wide > widest) { widest = wide; }
-            if (i < text.Length) { lines++; }
-            start = i + 1;
+            while (i < n)
+            {
+                char c = text[i];
+                if (!singleLine && (c == '\r' || c == '\n'))
+                {
+                    end = i;
+                    next = Break(text, i);
+                    break;
+                }
+
+                int pieceEnd = i + 1;
+                if (c != ' ' && c != '\t')
+                {
+                    while (pieceEnd < n && text[pieceEnd] != ' ' && text[pieceEnd] != '\t'
+                           && (singleLine || (text[pieceEnd] != '\r' && text[pieceEnd] != '\n'))) { pieceEnd++; }
+                }
+                int wide = PieceWidth(text, i, pieceEnd - i, font, x, stop);
+
+                if (wrap && x + wide > width)
+                {
+                    if (i != start)
+                    {
+                        // The line ends before this piece.
+                        end = i;
+                        next = i;
+                        wrapped = true;
+                        break;
+                    }
+                    if (split)
+                    {
+                        int fit = 1;
+                        while (i + fit < pieceEnd && PieceWidth(text, i, fit + 1, font, 0, stop) <= width) { fit++; }
+                        x = PieceWidth(text, i, fit, font, 0, stop);
+                        end = i + fit;
+                        next = end;
+                        break;
+                    }
+                    // Whole, past the edge: the line is this piece alone,
+                    // and a line break right after it is this line's own.
+                    x = wide;
+                    end = pieceEnd;
+                    next = pieceEnd;
+                    if (next < n && (text[next] == '\r' || text[next] == '\n')) { next = Break(text, next); }
+                    else { wrapped = true; }
+                    break;
+                }
+                x += wide;
+                i = pieceEnd;
+            }
+            if (end < 0) { end = n; next = n; }
+
+            // Where a line was broken to fit (0x77E1855A): a centred or
+            // right-aligned line loses the blank it ends on, and a left or
+            // centred one does not carry a blank onto the next line.
+            // Both centring bits at once is neither, and does neither.
+            if (wrapped && align != 3)
+            {
+                if (align != 0 && end > start && (text[end - 1] == ' ' || text[end - 1] == '\t'))
+                {
+                    end--;
+                    x = PieceWidth(text, start, end - start, font, 0, stop);
+                }
+                if (align != 2 && next < n && (text[next] == ' ' || text[next] == '\t')) { next++; }
+            }
+            if (made.Length < 1 + 3 * (count + 1))
+            {
+                int[] grown = new int[made.Length * 2];
+                Array.Copy(made, grown, made.Length);
+                made = grown;
+            }
+            made[1 + 3 * count] = start;
+            made[2 + 3 * count] = end - start;
+            made[3 + 3 * count] = x;
+            count++;
+            i = next;
         }
-        return new Size(widest, lines * font.Height);
+        made[0] = count;
+        return made;
+    }
+
+    /// Past the line break at `at`: a CR or an LF, and the other of the
+    /// two right after it with it.
+    static int Break(string text, int at)
+    {
+        int next = at + 1;
+        if (next < text.Length && (text[next] == '\r' || text[next] == '\n') && text[next] != text[at]) { next++; }
+        return next;
+    }
+
+    /// How wide characters [at, at + count) come out starting `x` pixels
+    /// into a line: a tab under ExpandTabs goes on to the next stop.
+    internal static int PieceWidth(string text, int at, int count, Font font, int x, int stop)
+    {
+        if (stop <= 0) { return font.TextWidth(text, at, count); }
+
+        int wide = 0, run = at, end = at + count;
+        for (int k = at; k <= end; k++)
+        {
+            if (k < end && text[k] != '\t') { continue; }
+            wide += font.TextWidth(text, run, k - run);
+            if (k < end) { wide = ((x + wide) / stop + 1) * stop - x; }
+            run = k + 1;
+        }
+        return wide;
     }
 }
 
@@ -2941,6 +3184,16 @@ public class Label : Control
     /// is why this is here and why AutoSize is off when it is used.
     public ContentAlignment TextAlign = ContentAlignment.TopLeft;
 
+    /// Whether an ampersand marks the next letter as the label's access key
+    /// (.NET's UseMnemonic, on by default); off, "&" is shown as itself, as
+    /// a message box's text is (SS_NOPREFIX).
+    public bool UseMnemonic { get { return _useMnemonic; } set { _useMnemonic = value; Text = Text; Invalidate(); } }
+    bool _useMnemonic = true;
+
+    /// DrawText flags this label adds to its own (a message box's text
+    /// asks for ExpandTabs, as user32 draws it).
+    internal TextFormatFlags ExtraFlags;
+
     public override string Text
     {
         get { return base.Text; }
@@ -2951,24 +3204,32 @@ public class Label : Control
             // MEASURED WITHOUT THE MARKER: "&File" is five characters on
             // the wire and four on the screen, and a label sized to five
             // pushes everything after it a character to the right.
-            string shown = ControlPaint.StripMnemonic(value);
-            Width = shown.Length == 0 ? 0 : TextRenderer.MeasureText(shown, Font).Width;
-            Height = Lines(shown) * Font.Height;
+            Size size = TextRenderer.MeasureText(Shown, Font, Size.Empty, Flags);
+            Width = size.Width;
+            Height = size.Height > 0 ? size.Height : Font.Height;
         }
     }
 
-    static int Longest(string s)
-    {
-        int longest = 0, run = 0;
-        for (int i = 0; i < s.Length; i++) { if (s[i] == '\n') { if (run > longest) longest = run; run = 0; } else run++; }
-        return run > longest ? run : longest;
-    }
+    /// The text as drawn: without its access-key markers when it has them.
+    string Shown { get { return _useMnemonic ? ControlPaint.StripMnemonic(Text) : Text; } }
 
-    static int Lines(string s)
+    /// <summary>
+    /// How .NET's Label draws its text (ControlPaint.CreateTextFormatFlags):
+    /// TextBoxControl | WordBreak and the alignment's horizontal bits, so a
+    /// label of a fixed size wraps its text at spaces to its width, breaks
+    /// a word too long for a line at the edge, and draws no last line it
+    /// has not room for whole. A label that sizes itself never wraps.
+    /// </summary>
+    TextFormatFlags Flags
     {
-        int lines = 1;
-        for (int i = 0; i < s.Length; i++) if (s[i] == '\n') lines++;
-        return lines;
+        get
+        {
+            TextFormatFlags f = TextFormatFlags.TextBoxControl | ExtraFlags | (_useMnemonic ? TextFormatFlags.Default : TextFormatFlags.NoPrefix);
+            if (!AutoSize) { f |= TextFormatFlags.WordBreak; }
+            if (TextAlign == ContentAlignment.TopCenter || TextAlign == ContentAlignment.MiddleCenter || TextAlign == ContentAlignment.BottomCenter) { f |= TextFormatFlags.HorizontalCenter; }
+            else if (TextAlign == ContentAlignment.TopRight || TextAlign == ContentAlignment.MiddleRight || TextAlign == ContentAlignment.BottomRight) { f |= TextFormatFlags.Right; }
+            return f;
+        }
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -2980,20 +3241,62 @@ public class Label : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
-        string shown = ControlPaint.StripMnemonic(Text);
-        int high = Lines(shown) * Font.Height, wide = TextRenderer.MeasureText(shown, Font).Width;
-        int y = TextAlign == ContentAlignment.MiddleLeft || TextAlign == ContentAlignment.MiddleCenter || TextAlign == ContentAlignment.MiddleRight ? (Height - high) / 2
-              : TextAlign == ContentAlignment.BottomLeft || TextAlign == ContentAlignment.BottomCenter || TextAlign == ContentAlignment.BottomRight ? Height - high : 0;
-        int x = TextAlign == ContentAlignment.TopCenter || TextAlign == ContentAlignment.MiddleCenter || TextAlign == ContentAlignment.BottomCenter ? (Width - wide) / 2
-              : TextAlign == ContentAlignment.TopRight || TextAlign == ContentAlignment.MiddleRight || TextAlign == ContentAlignment.BottomRight ? Width - wide : 0;
+        Font font = Font;
+        string shown = Shown;
+        TextFormatFlags flags = Flags;
+        int[] lines = TextRenderer.Lines(shown, font, AutoSize ? 0 : Width, flags);
+        int count = lines[0], line = font.Height, high = count * line;
+        int top = TextAlign == ContentAlignment.MiddleLeft || TextAlign == ContentAlignment.MiddleCenter || TextAlign == ContentAlignment.MiddleRight ? (Height - high) / 2
+                : TextAlign == ContentAlignment.BottomLeft || TextAlign == ContentAlignment.BottomCenter || TextAlign == ContentAlignment.BottomRight ? Height - high : 0;
+        int stop = (flags & TextFormatFlags.ExpandTabs) != 0 ? 8 * font.AverageCharWidth : 0;
+        int key = _useMnemonic ? ControlPaint.MnemonicIndex(Text) : -1;
 
-        if (!Enabled)
+        for (int k = 0; k < count; k++)
         {
-            ControlPaint.DrawStringMnemonic(g, Text, Font, new SolidBrush(SystemColors.ControlLightLight), x + 1, y + 1, true);
-            ControlPaint.DrawStringMnemonic(g, Text, Font, new SolidBrush(SystemColors.GrayText), x, y, true);
+            int start = lines[1 + 3 * k], length = lines[2 + 3 * k], wide = lines[3 + 3 * k];
+            int y = top + k * line;
+            // The edit control's way: no line drawn that would not fit whole
+            // (DrawText under DT_EDITCONTROL, 0x77E24FF6), and none after it.
+            if (!AutoSize && k > 0 && y + line > Height) { break; }
+            int x = (flags & TextFormatFlags.HorizontalCenter) != 0 ? (Width - wide) / 2 : (flags & TextFormatFlags.Right) != 0 ? Width - wide : 0;
+            int under = key >= start && key < start + length ? key - start : -1;
+
+            if (!Enabled)
+            {
+                DrawLine(g, shown, start, length, font, SystemColors.ControlLightLight, Color.Transparent, x + 1, y + 1, stop, under);
+                DrawLine(g, shown, start, length, font, SystemColors.GrayText, Color.Transparent, x, y, stop, under);
+            }
+            else DrawLine(g, shown, start, length, font, ForeColor, EffectiveBackColor, x, y, stop, under);
         }
-        else ControlPaint.DrawStringMnemonic(g, Text, Font, new SolidBrush(ForeColor), EffectiveBackColor, x, y, true);
         base.OnPaint(e);
+    }
+
+    /// One line, a run between tabs at a time, each tab reaching on to its
+    /// stop; `under` is the access key's place in the line, or -1.
+    static void DrawLine(Graphics g, string text, int start, int length, Font font, Color ink, Color background, int x, int y, int stop, int under)
+    {
+        SolidBrush brush = new SolidBrush(ink);
+        int run = start, end = start + length, at = 0;
+
+        for (int k = start; k <= end; k++)
+        {
+            if (k < end && (stop <= 0 || text[k] != '\t')) { continue; }
+            if (k > run)
+            {
+                string piece = text.Substring(run, k - run);
+                if (background == Color.Transparent) { g.DrawString(piece, font, brush, x + at, y); }
+                else { g.DrawString(piece, font, brush, background, x + at, y); }
+            }
+            at += TextRenderer.PieceWidth(text, run, k - run, font, at, stop);
+            if (k < end) { at += TextRenderer.PieceWidth(text, k, 1, font, at, stop); }
+            run = k + 1;
+        }
+        if (under >= 0)
+        {
+            int before = TextRenderer.PieceWidth(text, start, under, font, 0, stop);
+            int wide = font.TextWidth(text, start + under, 1);
+            g.FillRectangle(brush, x + before, y + font.Ascent + 1, wide, 1);
+        }
     }
 }
 
