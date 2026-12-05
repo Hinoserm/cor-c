@@ -152,7 +152,12 @@ public static partial class Linker
         // THE LIBRARIES AGREE WITH THE OBJECTS (LibraryContract): their
         // layout and slot encoding; and a shared image exports its own.
         List<(string Name, ObjectFile Object)> given = objects.ToList();
-        byte[]? contract = dyn.Contract ?? LibraryContract.Of(given);
+        // An explicit contract (taken before the units' were stripped) is the
+        // units'; one the units still carry must say the same.
+        byte[]? carried = LibraryContract.Of(given);
+        if (dyn.Contract is not null && carried is not null && !carried.AsSpan().SequenceEqual(dyn.Contract))
+            throw new LinkException(new[] { "the contract handed to the link is not the one its objects carry" });
+        byte[]? contract = dyn.Contract ?? carried;
         if (dyn.Libraries.Count > 0) LibraryContract.Agree(contract, given, dyn.Libraries, pe: false);
         if (dyn.Shared && !dyn.Module && LibraryContract.Carrier(contract) is { } carrier) given.Add(carrier);
         objects = given;

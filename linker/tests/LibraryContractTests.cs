@@ -111,6 +111,8 @@ public static class LibraryContractTests
             ObjectFile stub = new();
             new TargetContract(TargetContract.NoTlsClaim).Attach(stub);
             Agree(new[] { ("stub", stub), ("image", User(true)) }, new[] { absolute }, pe: true);
+            Check(Refused(() => Agree(new[] { ("stub", stub), ("image", User(false)) }, new[] { absolute }, pe: true), "absolute.dll: its vtable slots are absolute"),
+                "a relative image with a stub first, over an absolute runtime DLL, is still refused");
             Check(LibraryContract.Of(new[] { ("stub", stub), ("image", User(true)) }) is { } units && TargetContract.MadeWithAbsoluteSlots(units),
                 "an assembled stub's contract taken for the units'");
             // Alone, a stub's contract is the image's -- and claims nothing, agreeing with anything.
@@ -125,11 +127,17 @@ public static class LibraryContractTests
             File.WriteAllBytes(ordinary, Linker.LinkPe(new[] { ("plain", plain) }, new Linker.PeOptions { Dll = true, ExportAll = true, Name = "ordinary.dll" }));
             ObjectFile callsAdd = User(false);
             callsAdd.Symbols.Add(new Symbol { Name = "Add" });
-            Agree(new[] { ("image", callsAdd) }, new[] { ordinary }, pe: true);
+            // Beside the runtime DLL, both used: the runtime DLL is held to the contract, the ordinary one left alone.
+            Agree(new[] { ("image", callsAdd) }, new[] { relative, ordinary }, pe: true);
+            string refusal = "";
+            try { Agree(new[] { ("image", callsAdd) }, new[] { absolute, ordinary }, pe: true); }
+            catch (LinkException e) { refusal = e.Message; }
+            Check(refusal.Contains("absolute.dll: its vtable slots are absolute", StringComparison.Ordinal) && !refusal.Contains("ordinary.dll", StringComparison.Ordinal),
+                "beside an ordinary DLL, the runtime DLL alone is held to the contract: " + refusal);
             // A LIBRARY NOT OURS (the C library, no DT_CORSAC_IMAGE), used: left alone.
             ObjectFile callsPrintf = User(false, 0);
             callsPrintf.Symbols.Add(new Symbol { Name = "printf" });
-            Agree(new[] { ("image", callsPrintf) }, new[] { "/lib64/libc.so.6" }, pe: false);
+            if (File.Exists("/lib64/libc.so.6")) Agree(new[] { ("image", callsPrintf) }, new[] { "/lib64/libc.so.6" }, pe: false);
             // A LIBRARY THAT CANNOT BE READ: refused, naming it.
             Check(Refused(() => Agree(new[] { ("image", User(false)) }, new[] { Path.Combine(work, "gone.dll") }, pe: true), "gone.dll"),
                 "a library that is not there is not refused by name");
@@ -188,6 +196,18 @@ public static class LibraryContractTests
             Check(Refused(() => Linker.LinkPe(new[] { ("image", Naming(false, "t_Object", DescriptorLayout.FieldKind.Same)) },
                 new Linker.PeOptions { Dll = true, Name = "same.dll", RuntimeSymbols = descriptors, RuntimeLibraries = new[] { relative } }), "'tc_Table' names 't_Object'"),
                 "a same-image metadata field naming the runtime DLL's descriptor is refused, naming its table");
+            // CORC LINK REFUSES A WINDOWS OBJECT in an ELF image, before the
+            // contracts it reads that from are taken out (ObjectLinkCommand).
+            string winObject = Path.Combine(work, "win.o");
+            ElfWriter.WriteObjectFile(Unit(false), winObject);
+            TextWriter saved = Console.Error;
+            StringWriter stderr = new();
+            int code;
+            try { Console.SetError(stderr); code = Corsac.ObjectLinkCommand.Run(new[] { winObject, "--shared", "-o", Path.Combine(work, "win.so") }); }
+            catch (LinkException e) { stderr.Write(e.Message); code = 1; }
+            finally { Console.SetError(saved); }
+            Check(code != 0 && stderr.ToString().Contains("was compiled for Windows", StringComparison.Ordinal),
+                "corc link took a Windows object into an ELF image: " + stderr);
             Console.WriteLine("  library contracts: exported by DLLs and shared objects, agreed or refused by name; PE identity fields read the IAT, a same field is refused");
         }
         finally { Directory.Delete(work, recursive: true); }

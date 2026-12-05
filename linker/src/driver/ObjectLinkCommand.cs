@@ -482,8 +482,12 @@ public static class ObjectLinkCommand
         // its objects once, so it takes them out here: their memory goes
         // before the image is laid out.
         // The native ABI contract taken first: a shared link exports it and
-        // holds its libraries to it (LibraryContract).
+        // holds its libraries to it (LibraryContract). And what reads it in
+        // the link asked first, before it goes: no object compiled for
+        // Windows links into an ELF image (Linker.RefuseWindowsObjects, which
+        // the link would ask of the contract no longer there).
         byte[]? contract = LibraryContract.Of(inputs);
+        Linker.RefuseWindowsObjects(inputs);
         foreach (var input in inputs)
             input.Item2.Sections.RemoveAll(section => Linker.ConsumedContract(section.Name)
                 || section.Name == UsesNotes.SectionName

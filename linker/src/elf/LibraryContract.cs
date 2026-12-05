@@ -93,9 +93,12 @@ public static class LibraryContract
             byte[]? theirs;
             try
             {
-                List<string> used = (pe ? PeReader.ExportsOf(bytes) : ElfReader.ExportsOf(bytes)).Where(undefined.Contains).ToList();
+                List<string> exported = pe ? PeReader.ExportsOf(bytes) : ElfReader.ExportsOf(bytes);
+                List<string> used = exported.Where(undefined.Contains).ToList();
                 if (used.Count == 0) continue;
-                if (pe ? !used.Any(Managed) : !ElfReader.IsCorsacImage(bytes)) continue;
+                // Ours: a DLL exporting a contract, or one the link takes a
+                // managed name from (one older than the contract).
+                if (pe ? !exported.Contains(Symbol) && !used.Any(Managed) : !ElfReader.IsCorsacImage(bytes)) continue;
                 theirs = pe ? PeReader.ExportedBytes(bytes, Symbol, TargetContract.Size) : ElfReader.ExportedBytes(bytes, Symbol, TargetContract.Size);
             }
             catch (Exception e) when (e is InvalidDataException or ElfFormatException)
@@ -127,6 +130,14 @@ public static class LibraryContract
         if (errors.Count != 0) throw new LinkException(errors);
     }
 
-    /// <summary>A managed name this toolchain gives a method or a type (m_, t_): what only a DLL of ours exports.</summary>
-    static bool Managed(string name) => name.StartsWith("m_", StringComparison.Ordinal) || name.StartsWith("t_", StringComparison.Ordinal);
+    /// <summary>
+    /// A managed name this toolchain gives (Lowering): a method (m_, mx_, mc_),
+    /// a type's descriptor (t_, i_, q_, b_, v_), its tables (tc_) or its
+    /// layout's name (z_) -- what only a DLL of ours exports.
+    /// </summary>
+    static bool Managed(string name)
+    {
+        int cut = name.IndexOf('_');
+        return cut > 0 && name.AsSpan(0, cut) is "m" or "mx" or "mc" or "t" or "i" or "q" or "b" or "v" or "tc" or "z";
+    }
 }

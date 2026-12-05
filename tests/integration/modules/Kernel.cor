@@ -21,9 +21,14 @@ public static class Drivers
 {
     static List<Driver> _all = new List<Driver>();
 
+    static int _priority;
+
     public static void Register(Driver driver)
     {
         _all.Add(driver);
+        // Its Priority asked through its slot: the slot a module's driver
+        // inherits stays the kernel function's (modules.sh's metadata PC32).
+        _priority += driver.Priority();
         Log.Write("registered " + driver.Name);
     }
 
