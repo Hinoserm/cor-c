@@ -124,8 +124,9 @@ public static partial class Linker
         // THE RUNTIME DLLS AGREE WITH THE OBJECTS (LibraryContract), and the
         // runtime DLL exports its own contract.
         List<(string Name, ObjectFile Object)> given = objects.ToList();
-        if (options.RuntimeLibraries is { Count: > 0 } runtimes) LibraryContract.Agree(given, runtimes, pe: true);
-        if (options.Dll && options.ExportAll && LibraryContract.Carrier(given) is { } carrier) given.Add(carrier);
+        byte[]? contract = LibraryContract.Of(given);
+        if (options.RuntimeLibraries is { Count: > 0 } runtimes) LibraryContract.Agree(contract, given, runtimes, pe: true);
+        if (options.Dll && options.ExportAll && LibraryContract.Carrier(contract) is { } carrier) given.Add(carrier);
         List<Input> inputs = given.Select(o => new Input(o.Name, o.Object)).ToList();
         if (inputs.Count == 0)
         {

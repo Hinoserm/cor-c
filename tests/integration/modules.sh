@@ -125,12 +125,12 @@ for ko in "$work/sb16.ko" "$work/linked/sb16.ko" "$work/project/sb16.ko"; do
     grep -qi '0x60000c09' "$ko.dynamic" || fail "$ko has no DT_CORSAC_IMAGE"
     # Only what a library has: no COPY, no TLS -- and none in text. And
     # R_386_PC32 in its metadata (DescriptorLayout): a vtable slot naming a
-    # kernel function -- Sb16's slots Driver's methods fill -- which the
+    # kernel function -- Sb16's slot for Driver.Priority, which it inherits -- which the
     # binder writes in the RELRO data before the kernel seals it (checked
     # inside the writable segment below; no TEXTREL above).
     readelf -r -W "$ko" | awk '/^[0-9a-f]+ / { print $3 }' | sort -u > "$ko.kinds"
     if grep -v -x -e R_386_RELATIVE -e R_386_32 -e R_386_GLOB_DAT -e R_386_JMP_SLOT -e R_386_PC32 "$ko.kinds"; then fail "$ko has a relocation the binder does not apply"; fi
-    case $ko in */sb16.ko) grep -q -x R_386_PC32 "$ko.kinds" || fail "$ko's slots naming the kernel's Driver methods are no metadata PC32" ;; esac
+    case $ko in */sb16.ko) grep -q -x R_386_PC32 "$ko.kinds" || fail "$ko's slot naming the kernel's Driver.Priority is no metadata PC32" ;; esac
     writable=$(readelf -l -W "$ko" | awk '$1 == "LOAD" && $7 ~ /W/ { printf "%d %d\n", strtonum($3), strtonum($3) + strtonum($6) }')
     readelf -r -W "$ko" | awk -v range="$writable" 'BEGIN { split(range, r, " ") } /^[0-9a-f]+ / { at = strtonum("0x" $1); if (at < r[1] || at >= r[2]) bad = 1 } END { exit bad }' \
         || fail "$ko relocates outside its writable segment"
@@ -221,7 +221,9 @@ table_offset() {
     local at
     at=$(readelf -s -W "$1" | awk -v n="$2" '$8 == n && $7 != "UND" { print $2; exit }')
     test -n "$at" || return 0
-    readelf -r -W "$1" | awk -v at="$at" -v m="$3" '/^Relocation section/ { s = ($0 ~ /\.rel\.data\.rel\.ro. /) }
+    # Descriptors are metadata (DescriptorLayout), their relocations RELA in
+    # .rela.rodata.corsac.meta.types: a slot's offset from its descriptor's start.
+    readelf -r -W "$1" | awk -v at="$at" -v m="$3" '/^Relocation section/ { s = ($0 ~ /\.rela?\.rodata\.corsac\.meta\.types/) }
         s && $5 ~ m { print strtonum("0x" $1) - strtonum("0x" at); exit }'
 }
 m=$work/units
@@ -256,7 +258,12 @@ readelf -h "$ko" | grep -q 'DYN (Shared object file)' || fail "$ko is not a shar
 readelf -d "$ko" > "$ko.dynamic"
 if grep -q 'NEEDED\|TEXTREL' "$ko.dynamic"; then fail "$ko needs a library or relocates its text"; fi
 readelf -r -W "$ko" | awk '/^[0-9a-f]+ / { print $3 }' | sort -u > "$ko.kinds"
-if grep -v -x -e R_386_RELATIVE -e R_386_32 -e R_386_GLOB_DAT -e R_386_JMP_SLOT "$ko.kinds"; then fail "$ko has a relocation the binder does not apply"; fi
+# R_386_PC32 only in its metadata (a slot naming a kernel function), in its
+# writable segment: the binder writes it there before the seal.
+if grep -v -x -e R_386_RELATIVE -e R_386_32 -e R_386_GLOB_DAT -e R_386_JMP_SLOT -e R_386_PC32 "$ko.kinds"; then fail "$ko has a relocation the binder does not apply"; fi
+writable=$(readelf -l -W "$ko" | awk '$1 == "LOAD" && $7 ~ /W/ { printf "%d %d\n", strtonum($3), strtonum($3) + strtonum($6) }')
+readelf -r -W "$ko" | awk -v range="$writable" 'BEGIN { split(range, r, " ") } /R_386_PC32/ { at = strtonum("0x" $1); if (at < r[1] || at >= r[2]) bad = 1 } END { exit bad }' \
+    || fail "$ko relocates a metadata word outside its writable segment"
 readelf --dyn-syms -W "$ko" > "$ko.syms"
 if awk '$7 != "UND" && $8 ~ /^m_(Runtime|Gc|String)_/ { found = 1 } END { exit !found }' "$ko.syms"; then fail "$ko carries a runtime"; fi
 readelf -p .corsac.modinfo "$ko" | sed -n 's/^ *\[ *[0-9a-f]*\]  //p' > "$ko.modinfo"
@@ -389,7 +396,10 @@ test ! -e "$work/wrong.ko"
 
 # AND THE SEVERAL-FILE MODULE'S: its units are refused by kernel b's link,
 # and its index made on a's refused beside b's index.
-if "$corc" link $objects --kernel "$b/kernel" -o "$m/wrong.ko" 2> "$m/wrong-link.log"; then fail "a several-file module calling what the kernel no longer has linked"; fi
+# Its ordinary units ($m's), not the relocated-text ones $objects last held.
+units=$(cut -f2 "$m/units.tsv" | tr '\n' ' ')
+# shellcheck disable=SC2086
+if "$corc" link $units --kernel "$b/kernel" -o "$m/wrong.ko" 2> "$m/wrong-link.log"; then fail "a several-file module calling what the kernel no longer has linked"; fi
 grep -q "'m_Kernel\$Log_Write_1_V\$String_r\$V\$Void' is imported" "$m/wrong-link.log" || { cat "$m/wrong-link.log"; fail "the several-file wrong link said otherwise"; }
 mkdir -p "$m/wrong"
 sed "s|$m/|$m/wrong/|g" "$m/units.tsv" > "$m/wrong/units.tsv"

@@ -51,14 +51,14 @@ public static partial class Linker
     /// a library may call back into its consumer; everything the objects
     /// define and export appears in .dynsym.
     /// </summary>
-    public static byte[] LinkShared(IEnumerable<(string Name, ObjectFile Object)> objects, string soname, IEnumerable<string>? needed = null, string? runPath = null, ulong loadAddress = 0, IEnumerable<string>? libraries = null, bool? longMode = null)
+    public static byte[] LinkShared(IEnumerable<(string Name, ObjectFile Object)> objects, string soname, IEnumerable<string>? needed = null, string? runPath = null, ulong loadAddress = 0, IEnumerable<string>? libraries = null, bool? longMode = null, byte[]? contract = null)
     {
         ArgumentNullException.ThrowIfNull(objects);
         ArgumentNullException.ThrowIfNull(soname);
         List<(string Name, ObjectFile Object)> inputs = objects.ToList();
         // ITS EXPORTS ITS PUBLIC SURFACE, as its units say (PublicApi), and no
         // caller's to widen.
-        Dyn dyn = new() { Shared = true, Soname = soname, Withheld = PublicApi.Withheld(inputs.Select(i => i.Object)) };
+        Dyn dyn = new() { Shared = true, Soname = soname, Withheld = PublicApi.Withheld(inputs.Select(i => i.Object)), Contract = contract };
         if (needed is not null)
         {
             // A LIBRARY NEEDS ITS OWN RUNPATH. DT_RUNPATH is used for the
@@ -96,12 +96,12 @@ public static partial class Linker
     /// libraries whose names go in DT_NEEDED and whose symbols the loader
     /// supplies. The executable's own code stays non-PIC.
     /// </summary>
-    public static byte[] Link(IEnumerable<(string Name, ObjectFile Object)> objects, string entrySymbol, IEnumerable<string> sharedLibs, string? runPath = null, ulong loadAddress = DefaultLoadAddress, ProgramInfo? program = null, IEnumerable<string>? libraries = null, bool? longMode = null)
+    public static byte[] Link(IEnumerable<(string Name, ObjectFile Object)> objects, string entrySymbol, IEnumerable<string> sharedLibs, string? runPath = null, ulong loadAddress = DefaultLoadAddress, ProgramInfo? program = null, IEnumerable<string>? libraries = null, bool? longMode = null, byte[]? contract = null)
     {
         _program = program;
         ArgumentNullException.ThrowIfNull(sharedLibs);
         ArgumentNullException.ThrowIfNull(entrySymbol);
-        Dyn dyn = new() { Shared = false, Interpreter = Elf.DefaultInterpreter };
+        Dyn dyn = new() { Shared = false, Interpreter = Elf.DefaultInterpreter, Contract = contract };
         HashSet<string> runPaths = new(StringComparer.Ordinal);
         foreach (string lib in sharedLibs)
         {
@@ -152,8 +152,9 @@ public static partial class Linker
         // THE LIBRARIES AGREE WITH THE OBJECTS (LibraryContract): their
         // layout and slot encoding; and a shared image exports its own.
         List<(string Name, ObjectFile Object)> given = objects.ToList();
-        if (dyn.Libraries.Count > 0) LibraryContract.Agree(given, dyn.Libraries, pe: false);
-        if (dyn.Shared && !dyn.Module && LibraryContract.Carrier(given) is { } carrier) given.Add(carrier);
+        byte[]? contract = dyn.Contract ?? LibraryContract.Of(given);
+        if (dyn.Libraries.Count > 0) LibraryContract.Agree(contract, given, dyn.Libraries, pe: false);
+        if (dyn.Shared && !dyn.Module && LibraryContract.Carrier(contract) is { } carrier) given.Add(carrier);
         objects = given;
         List<Input> inputs = new();
         foreach ((string name, ObjectFile o) in objects)
@@ -293,6 +294,8 @@ public static partial class Linker
         /// its own -- the kernel binds modules by their exported names.
         /// </summary>
         public bool Module { get; init; }
+        /// <summary>The objects' native ABI contract where the caller took it before stripping the units' (ObjectLinkCommand); else read from them.</summary>
+        public byte[]? Contract { get; init; }
         public string? Soname { get; init; }
 
         /// <summary>

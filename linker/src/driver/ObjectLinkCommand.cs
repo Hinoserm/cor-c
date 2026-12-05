@@ -481,11 +481,11 @@ public static class ObjectLinkCommand
         // would pass them over (Linker.ConsumedContract). This command links
         // its objects once, so it takes them out here: their memory goes
         // before the image is laid out.
-        // (The native ABI contract stays: a shared link exports it and holds
-        // its libraries to it -- LibraryContract -- and the layout passes it
-        // over; 32 bytes a unit.)
+        // The native ABI contract taken first: a shared link exports it and
+        // holds its libraries to it (LibraryContract).
+        byte[]? contract = LibraryContract.Of(inputs);
         foreach (var input in inputs)
-            input.Item2.Sections.RemoveAll(section => (Linker.ConsumedContract(section.Name) && section.Name != TargetContract.SectionName)
+            input.Item2.Sections.RemoveAll(section => Linker.ConsumedContract(section.Name)
                 || section.Name == UsesNotes.SectionName
                 || section.Name == InterruptNotes.SectionName
                 || section.Name == X87Notes.SectionName);
@@ -509,8 +509,8 @@ public static class ObjectLinkCommand
             HashSet<string> defined = new(inputs.SelectMany(x => x.Item2.Symbols).Where(s => s.IsDefined).Select(s => s.Name), StringComparer.Ordinal);
             HashSet<string> unresolved = new(inputs.SelectMany(x => x.Item2.Symbols).Where(s => !s.IsDefined && !defined.Contains(s.Name)).Select(s => s.Name), StringComparer.Ordinal);
             List<string> needed = sharedLibraries.Distinct(StringComparer.Ordinal).Where(path => ElfReader.ExportsOf(File.ReadAllBytes(path)).Any(unresolved.Contains)).ToList();
-            image = shared ? Linker.LinkShared(inputs, Path.GetFileName(output), needed, runpath, baseAddress ?? 0, sharedLibraries, longMode: longMode)
-                : Linker.Link(inputs, entry, needed, runpath, libraries: sharedLibraries, longMode: longMode);
+            image = shared ? Linker.LinkShared(inputs, Path.GetFileName(output), needed, runpath, baseAddress ?? 0, sharedLibraries, longMode: longMode, contract: contract)
+                : Linker.Link(inputs, entry, needed, runpath, libraries: sharedLibraries, longMode: longMode, contract: contract);
         }
         else
         {

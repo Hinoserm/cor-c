@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Corsac.Lang.Ir;
 using Corsac.Lang.Pe;
 
@@ -14,7 +15,8 @@ namespace Corsac.Lang.Elf;
 /// over a runtime built with another linked cleanly and read the runtime's
 /// descriptors as garbage at its first type test. A library of ours that
 /// exports no contract was linked before it was carried, and is older than
-/// the relative metadata: refused, to be linked again.
+/// the relative metadata: refused, to be linked again. An assembled stub's
+/// contract (NoTlsClaim) claims nothing, on either side.
 /// </summary>
 public static class LibraryContract
 {
@@ -22,29 +24,35 @@ public static class LibraryContract
     public const string Symbol = "__corsac_abi";
 
     /// <summary>
-    /// The contract the objects' compiled units carry, or null for none: an
-    /// assembled stub's (NoTlsClaim, flags 0) claims nothing, as
-    /// TargetContract.Validate and the kernel's exports read it.
+    /// The contract the objects carry: their compiled units', or where there
+    /// are none an assembled stub's (NoTlsClaim, which claims nothing), or
+    /// null for none at all. A stub's is read past, as TargetContract.Validate
+    /// and the kernel's exports read it, while a unit's is there.
     /// </summary>
     public static byte[]? Of(IEnumerable<(string Name, ObjectFile Object)> inputs)
     {
+        byte[]? stub = null;
         foreach ((_, ObjectFile o) in inputs)
             foreach (Section s in o.Sections)
                 if (s.Name == TargetContract.SectionName && s.Bytes.Count == TargetContract.Size)
                 {
                     byte[] bytes = s.Bytes.ToArray();
-                    if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(20)) != TargetContract.NoTlsClaim) return bytes;
+                    if (!ClaimsNothing(bytes)) return bytes;
+                    stub ??= bytes;
                 }
-        return null;
+        return stub;
     }
+
+    /// <summary>An assembled stub's contract: it makes no claim of a thread block, a store barrier or a slot encoding.</summary>
+    public static bool ClaimsNothing(byte[] contract) => BinaryPrimitives.ReadUInt32LittleEndian(contract.AsSpan(20)) == TargetContract.NoTlsClaim;
 
     /// <summary>
     /// The object a shared link adds to export its contract: `__corsac_abi`,
-    /// the contract's bytes in read-only data. Null when the inputs carry none.
+    /// the contract's bytes in read-only data. Null for no contract.
     /// </summary>
-    public static (string Name, ObjectFile Object)? Carrier(IEnumerable<(string Name, ObjectFile Object)> inputs)
+    public static (string Name, ObjectFile Object)? Carrier(byte[]? contract)
     {
-        if (Of(inputs) is not byte[] contract) return null;
+        if (contract is null) return null;
         ObjectFile carrier = new();
         Section data = new(".rodata.corsac.abi", SectionKind.ReadOnlyData) { Align = 4 };
         data.Bytes.AddRange(contract);
@@ -56,35 +64,43 @@ public static class LibraryContract
     /// <summary>
     /// The libraries a link is over, each it USES (one exporting a name the
     /// objects leave undefined) and that is ours held to the objects'
-    /// contract: its layout version and its slot encoding. A library offered
-    /// and not used -- every file of a library directory is offered -- says
-    /// nothing of the image. Ours: a shared object by DT_CORSAC_IMAGE; a DLL
-    /// by the managed names it exports (a runtime DLL's every global is one).
-    /// Any other -- a C library, a system DLL -- is left alone.
+    /// contract `mine`: its layout version and its slot encoding. A library
+    /// offered and not used -- every file of a library directory is offered --
+    /// says nothing of the image. Ours: a shared object by DT_CORSAC_IMAGE; a
+    /// DLL by the managed names (m_, t_) the link takes from it. Any other --
+    /// a C library, a system DLL, an ordinary DLL's [DllExport]s -- is left
+    /// alone. An image or a library whose contract claims nothing (assembly
+    /// alone) agrees with anything.
     /// </summary>
-    public static void Agree(IEnumerable<(string Name, ObjectFile Object)> inputs, IEnumerable<string> libraries, bool pe)
+    public static void Agree(byte[]? mine, IEnumerable<(string Name, ObjectFile Object)> inputs, IEnumerable<string> libraries, bool pe)
     {
-        List<(string Name, ObjectFile Object)> given = inputs.ToList();
-        if (Of(given) is not byte[] mine) return;
+        if (mine is null || ClaimsNothing(mine)) return;
         bool myAbsolute = TargetContract.MadeWithAbsoluteSlots(mine);
+        List<(string Name, ObjectFile Object)> given = inputs.ToList();
         HashSet<string> defined = new(given.SelectMany(i => i.Object.Symbols).Where(s => s.IsDefined).Select(s => s.Name), StringComparer.Ordinal);
         HashSet<string> undefined = new(given.SelectMany(i => i.Object.Symbols).Where(s => !s.IsDefined && !defined.Contains(s.Name)).Select(s => s.Name), StringComparer.Ordinal);
         List<string> errors = new();
         foreach (string path in libraries.Distinct(StringComparer.Ordinal))
         {
             string name = Path.GetFileName(path);
+            byte[] bytes;
+            try { bytes = File.ReadAllBytes(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                errors.Add(name + ": " + e.Message);
+                continue;
+            }
             byte[]? theirs;
             try
             {
-                byte[] bytes = File.ReadAllBytes(path);
-                List<string> exported = pe ? PeReader.ExportsOf(bytes) : ElfReader.ExportsOf(bytes);
-                if (!exported.Any(undefined.Contains)) continue;
-                if (pe ? !exported.Any(Managed) : !ElfReader.IsCorsacImage(bytes)) continue;
+                List<string> used = (pe ? PeReader.ExportsOf(bytes) : ElfReader.ExportsOf(bytes)).Where(undefined.Contains).ToList();
+                if (used.Count == 0) continue;
+                if (pe ? !used.Any(Managed) : !ElfReader.IsCorsacImage(bytes)) continue;
                 theirs = pe ? PeReader.ExportedBytes(bytes, Symbol, TargetContract.Size) : ElfReader.ExportedBytes(bytes, Symbol, TargetContract.Size);
             }
-            catch (Exception e) when (e is IOException or InvalidDataException or ElfFormatException or IndexOutOfRangeException or ArgumentOutOfRangeException or OverflowException)
+            catch (Exception e) when (e is InvalidDataException or ElfFormatException)
             {
-                errors.Add(name + ": not a library this link can read (" + e.Message + ")");
+                errors.Add(name + ": not a " + (pe ? "DLL" : "shared object") + " this link can read (" + e.Message + ")");
                 continue;
             }
             if (theirs is null)
@@ -102,6 +118,7 @@ public static class LibraryContract
                 errors.Add(name + ": " + old);
                 continue;
             }
+            if (ClaimsNothing(theirs)) continue;
             bool absolute = TargetContract.MadeWithAbsoluteSlots(theirs);
             if (absolute != myAbsolute)
                 errors.Add(name + ": its vtable slots are " + (absolute ? "absolute" : "relative") + ", and this image's "

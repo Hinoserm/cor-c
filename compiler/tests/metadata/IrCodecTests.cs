@@ -24,7 +24,7 @@ public static class IrCodecTests
         Check(budget.Used > bytes.Length && budget.Used < budget.Limit, "Decoded node accounting is missing");
         Check(bytes.SequenceEqual(IrFunctionCodec.Write(restored)), "IR function reserialization differs");
         Check(restored.Params.Count == 1 && restored.SourceFile == "test.cor" && restored.Coalescible, "IR function fields lost");
-        byte[] damaged = (byte[])bytes.Clone(); damaged[0] = 1;
+        byte[] damaged = (byte[])bytes.Clone(); damaged[0] = (byte)(bytes[0] ^ 0x80);   // a version no reader takes
         Reject(() => IrFunctionCodec.Read(damaged));
         Reject(() => IrFunctionCodec.Read(bytes[..^1]));
         Reject(() => IrFunctionCodec.Read(bytes.Concat(new byte[] { 0 }).ToArray()));

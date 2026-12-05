@@ -179,6 +179,7 @@ internal static class Program
         RebuiltCarriesEverything();
         DeferredFpuFacts();
         PicExceptionEntry();
+        PicRelativeSwitch();
         string outDir = Path.Combine(Path.GetTempPath(), "corsac-x86tests");
         Directory.CreateDirectory(outDir);
 
@@ -1965,6 +1966,29 @@ internal static class Program
         }
         b.Call("exit", IrType.Void, I(42));
         b.Unreachable();
+    }
+
+    /// <summary>
+    /// A SWITCH IN AN IMAGE THAT MOVES (MInstr.RelativeTable): its table of
+    /// distances, named once, encoded on every pass the encoder makes (at
+    /// least two), and two functions' tables each their own. The name set
+    /// once kept from pass to pass refused every such switch.
+    /// </summary>
+    private static void PicRelativeSwitch()
+    {
+        Module module = new("pic-relative-switch");
+        Switch(module);
+        (Function g, Builder b) = New(module, "sw2", IrType.I32, IrType.I32);
+        Block c0 = g.NewBlock("c0"), c1 = g.NewBlock("c1"), d = g.NewBlock("dflt");
+        b.Switch(R(g.Params[0]), new[] { c0, c1 }, d);
+        b.SetBlock(c0); b.Ret(I(1));
+        b.SetBlock(c1); b.Ret(I(2));
+        b.SetBlock(d); b.Ret(I(0));
+        List<string> errors = new();
+        ObjectFile image = new X86Backend { PositionIndependent = true }.Generate(module, errors);
+        Check(errors.Count == 0, "PIC switches compile: " + string.Join("; ", errors));
+        Check(image.Symbols.Count(s => s.Name.StartsWith(X86Backend.RelativeTablePrefix, StringComparison.Ordinal)) == 2,
+            "each function's relative table is named once");
     }
 
     private static void PicExceptionEntry()

@@ -40,7 +40,23 @@ public static class PeReader
     /// The `count` bytes at the address a DLL exports `name` at, from the
     /// file; null when it exports no such name or the bytes are not in the file.
     /// </summary>
-    public static byte[]? ExportedBytes(byte[] bytes, string name, int count)
+    public static byte[]? ExportedBytes(byte[] bytes, string name, int count) => Whole(() => ExportedBytesIn(bytes, name, count));
+
+    /// <summary>
+    /// A DLL's tables read whole, or InvalidDataException: a file cut short
+    /// runs the reader off its bytes, and only this reader's parsing is
+    /// wrapped (as ElfReader.Whole), so callers catch its own exception alone.
+    /// </summary>
+    private static T Whole<T>(Func<T> read)
+    {
+        try { return read(); }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException or OverflowException)
+        {
+            throw new InvalidDataException("PE image cut short or out of range: " + e.Message);
+        }
+    }
+
+    private static byte[]? ExportedBytesIn(byte[] bytes, string name, int count)
     {
         if (!IsPe(bytes)) throw new InvalidDataException("not a PE image");
         int pe = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0x3C));
@@ -83,7 +99,9 @@ public static class PeReader
     }
 
     /// <summary>The names the DLL exports, in the export directory's order (sorted, as Windows wants).</summary>
-    public static List<string> ExportsOf(byte[] bytes)
+    public static List<string> ExportsOf(byte[] bytes) => Whole(() => ExportsIn(bytes));
+
+    private static List<string> ExportsIn(byte[] bytes)
     {
         if (!IsPe(bytes)) throw new InvalidDataException("not a PE image");
         int pe = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0x3C));

@@ -11,6 +11,10 @@ public abstract class Driver
 {
     public abstract string Name { get; }
     public virtual int Bind(int port) { return -1; }
+    // Inherited by a module's driver that does not override it: its slot in
+    // the module's descriptor names this kernel function, a metadata word the
+    // kernel's binder writes (an R_386_PC32 in the module's RELRO data).
+    public virtual int Priority() { return 0; }
 }
 
 public static class Drivers

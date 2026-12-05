@@ -18,6 +18,9 @@ public static class LibraryContractTests
 {
     static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 
+    /// <summary>LibraryContract.Agree as a link calls it: the objects' contract, the objects, the libraries.</summary>
+    static void Agree((string, ObjectFile)[] inputs, string[] libraries, bool pe) => LibraryContract.Agree(LibraryContract.Of(inputs), inputs, libraries, pe);
+
     static bool Refused(Action link, string says)
     {
         try { link(); }
@@ -107,18 +110,39 @@ public static class LibraryContractTests
             // An assembled stub's contract claims nothing (NoTlsClaim): the units' says.
             ObjectFile stub = new();
             new TargetContract(TargetContract.NoTlsClaim).Attach(stub);
-            Check(Refused(() => LibraryContract.Agree(new[] { ("stub", stub), ("image", User(false)) }, new[] { absolute }, pe: true), "absolute.dll: its vtable slots are absolute"),
-                "an assembled stub's contract taken for the image's");
+            Agree(new[] { ("stub", stub), ("image", User(true)) }, new[] { absolute }, pe: true);
+            Check(LibraryContract.Of(new[] { ("stub", stub), ("image", User(true)) }) is { } units && TargetContract.MadeWithAbsoluteSlots(units),
+                "an assembled stub's contract taken for the units'");
+            // Alone, a stub's contract is the image's -- and claims nothing, agreeing with anything.
+            Agree(new[] { ("stub", stub) }, new[] { absolute }, pe: true);
+            // AN ORDINARY DLL BESIDE THE RUNTIME DLL (its [DllExport]s no managed name), used: left alone.
+            ObjectFile plain = new();
+            Section plainText = new(".text", SectionKind.Code);
+            plainText.Bytes.Add(0xC3);
+            plain.Sections.Add(plainText);
+            plain.Symbols.Add(new Symbol { Name = "Add", Section = plainText, Offset = 0, Size = 1, IsFunction = true });
+            string ordinary = Path.Combine(work, "ordinary.dll");
+            File.WriteAllBytes(ordinary, Linker.LinkPe(new[] { ("plain", plain) }, new Linker.PeOptions { Dll = true, ExportAll = true, Name = "ordinary.dll" }));
+            ObjectFile callsAdd = User(false);
+            callsAdd.Symbols.Add(new Symbol { Name = "Add" });
+            Agree(new[] { ("image", callsAdd) }, new[] { ordinary }, pe: true);
+            // A LIBRARY NOT OURS (the C library, no DT_CORSAC_IMAGE), used: left alone.
+            ObjectFile callsPrintf = User(false, 0);
+            callsPrintf.Symbols.Add(new Symbol { Name = "printf" });
+            Agree(new[] { ("image", callsPrintf) }, new[] { "/lib64/libc.so.6" }, pe: false);
+            // A LIBRARY THAT CANNOT BE READ: refused, naming it.
+            Check(Refused(() => Agree(new[] { ("image", User(false)) }, new[] { Path.Combine(work, "gone.dll") }, pe: true), "gone.dll"),
+                "a library that is not there is not refused by name");
             // A LIBRARY OFFERED AND NOT USED says nothing of the image.
             ObjectFile alone = User(false);
             alone.Symbols.RemoveAll(sym => sym.Name == "m_Lib_Run");
             alone.Sections[0].Relocs.Clear();
-            LibraryContract.Agree(new[] { ("image", alone) }, new[] { absolute }, pe: true);
+            Agree(new[] { ("image", alone) }, new[] { absolute }, pe: true);
 
             // A LIBRARY OF OURS WITH NO CONTRACT: older than the relative metadata.
             string old = Path.Combine(work, "old.dll");
             Uncontracted(relative, old);
-            Check(Refused(() => LibraryContract.Agree(new[] { ("image", User(false)) }, new[] { old }, pe: true), "old.dll: linked before the relative metadata"),
+            Check(Refused(() => Agree(new[] { ("image", User(false)) }, new[] { old }, pe: true), "old.dll: linked before the relative metadata"),
                 "a runtime DLL with no contract is refused as older");
 
             // A SHARED OBJECT TOO: it exports its contract, and one of another encoding is refused.
@@ -129,9 +153,21 @@ public static class LibraryContractTests
             File.WriteAllBytes(so, Linker.LinkShared(new[] { ("lib", elfUnit) }, "libabs.so"));
             said = ElfReader.ExportedBytes(File.ReadAllBytes(so), LibraryContract.Symbol, TargetContract.Size);
             Check(said is not null && TargetContract.MadeWithAbsoluteSlots(said), "a shared object exports its contract");
-            Check(Refused(() => LibraryContract.Agree(new[] { ("image", User(false, 0)) }, new[] { so }, pe: false), "libabs.so: its vtable slots are absolute"),
+            Check(Refused(() => Agree(new[] { ("image", User(false, 0)) }, new[] { so }, pe: false), "libabs.so: its vtable slots are absolute"),
                 "a relative image over an absolute shared object is refused, naming it");
-            LibraryContract.Agree(new[] { ("image", User(true, 0)) }, new[] { so }, pe: false);
+            Agree(new[] { ("image", User(true, 0)) }, new[] { so }, pe: false);
+            // A SHARED OBJECT OF ASSEMBLY ALONE: its contract claims nothing, and agrees with any image.
+            ObjectFile assembled = new();
+            Section asmText = new(".text", SectionKind.Code);
+            asmText.Bytes.Add(0xC3);
+            assembled.Sections.Add(asmText);
+            assembled.Symbols.Add(new Symbol { Name = "m_Lib_Run", Section = asmText, Offset = 0, Size = 1, IsFunction = true });
+            new TargetContract(TargetContract.NoTlsClaim).Attach(assembled);
+            string stubSo = Path.Combine(work, "libstub.so");
+            File.WriteAllBytes(stubSo, Linker.LinkShared(new[] { ("stub", assembled) }, "libstub.so"));
+            Check(ElfReader.ExportedBytes(File.ReadAllBytes(stubSo), LibraryContract.Symbol, TargetContract.Size) is { } stubSaid && LibraryContract.ClaimsNothing(stubSaid),
+                "a shared object of assembly alone exports its stub's contract");
+            Agree(new[] { ("image", User(true, 0)) }, new[] { stubSo }, pe: false);
 
             // PE METADATA OVER THE RUNTIME DLL: an identity field reads the IAT
             // slot (no thunk asked); a same-image field is refused, naming its table.
@@ -148,7 +184,7 @@ public static class LibraryContractTests
             calling.Symbols[calling.Symbols.IndexOf(run)] = new Symbol { Name = run.Name, Section = run.Section, Offset = 0, Size = 6, IsFunction = true };
             byte[] called = Linker.LinkPe(new[] { ("image", calling) },
                 new Linker.PeOptions { Dll = true, Name = "called.dll", RuntimeSymbols = descriptors, RuntimeLibraries = new[] { relative } });
-            Check(Thunks(called) - Thunks(image) == 1, "an import named only by identity fields has a thunk (" + Thunks(image) + ", " + Thunks(called) + ")");
+            Check(Thunks(called) - Thunks(image) == 1 && Thunks(image) == 0, "an import named only by identity fields has a thunk (" + Thunks(image) + ", " + Thunks(called) + ")");
             Check(Refused(() => Linker.LinkPe(new[] { ("image", Naming(false, "t_Object", DescriptorLayout.FieldKind.Same)) },
                 new Linker.PeOptions { Dll = true, Name = "same.dll", RuntimeSymbols = descriptors, RuntimeLibraries = new[] { relative } }), "'tc_Table' names 't_Object'"),
                 "a same-image metadata field naming the runtime DLL's descriptor is refused, naming its table");
