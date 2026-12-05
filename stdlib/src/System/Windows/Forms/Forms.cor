@@ -1568,6 +1568,9 @@ public class Form : ScrollableControl
     /// The form this one was shown modally for: where the focus goes back.
     internal Form? ModalOwner;
 
+    /// The control that had the focus when the form was last left.
+    internal Control? LastFocus;
+
     /// Shut out by a dialog: no mouse, and a press brings the dialog up.
     internal bool ModalBlocked { get { return ModalBlocks > 0; } }
 
@@ -2152,7 +2155,7 @@ public class Form : ScrollableControl
     protected virtual bool ShowWithoutActivation { get { return false; } }
     internal bool StaysInactive { get { return ShowWithoutActivation; } }
 
-    static Control? FirstFocusable(Control c)
+    internal static Control? FirstFocusable(Control c)
     {
         for (int i = 0; i < c.Controls.Count; i++)
         {
@@ -7872,8 +7875,9 @@ public static class Application
 
     /// <summary>
     /// `dialog` run modally for `owner` (null: the active form) until it
-    /// closes or hides; what it answered. Every other form is shut out
-    /// meanwhile (ModalBlocks); the mouse capture and a held button are let
+    /// closes or hides; what it answered. What `scope` says is shut out
+    /// meanwhile (ModalBlocks, the seat's disabled state): every other form,
+    /// or the owner alone; the mouse capture and a held button are let
     /// go first, as DialogBox2 sends WM_CANCELMODE to the capture and
     /// EnableWindow(FALSE) drops it. At the end -- as the dialog closes or
     /// hides, or here if the loop left another way -- the others are let in;
@@ -7884,7 +7888,9 @@ public static class Application
     /// </summary>
     internal static DialogResult RunModal(Form dialog, Form? owner, ModalScope scope)
     {
-        if (owner == null)
+        // No owner given: .NET's takes the active form; Win32's DialogBox with
+        // no parent has none, and shuts nothing out.
+        if (owner == null && scope == ModalScope.Thread)
         {
             Form? active = _active;
             if (active != null && active != dialog && active.Visible && !active.IsClosed) owner = active;
@@ -7906,10 +7912,11 @@ public static class Application
             foreach (Form other in shut) other.Unblock();
             shut.Clear();
             Form? back = dialog.ModalOwner;
-            dialog.ModalOwner = null;
-            // A dialog that stays (hidden) owns nothing any more.
+            // A dialog that stays (hidden) owns nothing at the seat any more.
             if (!dialog.IsClosed && dialog.Handle != 0) { try { Seat.Current.SetOwner(dialog.Handle, 0); } catch (IOException) { } }
-            while (back != null && (back.IsClosed || back == dialog)) back = back.ModalOwner;
+            // The nearest owner still up: one closed or hidden meanwhile is
+            // passed for its own owner.
+            for (int depth = 0; back != null && (back.IsClosed || back == dialog || !back.Visible) && depth < 64; depth++) back = back.ModalOwner;
             if (!wasActive || back == null || !back.Visible || back.ModalBlocked || back.WindowState == FormWindowState.Minimized) return;
             _active = back;
             try { back.Activate(); } catch (IOException) { }
@@ -7923,24 +7930,25 @@ public static class Application
         }
     }
 
-    /// The topmost dialog of this program, if one is running: the one a
-    /// press on a window it shuts out brings up.
+    /// The topmost dialog of this program, if one is running: what a press on
+    /// a shut-out window brings up when no dialog was shown for it.
     static Form? TopModal()
     {
         for (int i = _forms.Count - 1; i >= 0; i--) { Form d = _forms[i]; if (d.ModalEnd != null && !d.ModalBlocked && !d.IsClosed && d.Visible) return d; }
         return null;
     }
 
-    /// The dialog to bring up for a press on `blocked`: the one shown for it
-    /// (an owner-scope dialog), or for that dialog in turn while it is shut
-    /// out itself -- the last active popup of the chain -- else the topmost.
+    /// The dialog to bring up for a press on `blocked`: the newest shown for
+    /// it, or for that dialog in turn while it is shut out itself -- the
+    /// enabled popup at the end of the chain (DWP_GetEnabledPopup) -- else
+    /// the topmost dialog.
     static Form? DialogFor(Form blocked)
     {
         Form? at = blocked;
         for (int depth = 0; at != null && depth < 64; depth++)
         {
             Form? found = null;
-            foreach (Form d in _forms) { if (d.ModalEnd != null && d.ModalOwner == at && !d.IsClosed && d.Visible) { found = d; break; } }
+            for (int i = _forms.Count - 1; i >= 0; i--) { Form d = _forms[i]; if (d.ModalEnd != null && d.ModalOwner == at && !d.IsClosed && d.Visible) { found = d; break; } }
             if (found == null) break;
             if (!found.ModalBlocked) return found;
             at = found;
@@ -7948,10 +7956,37 @@ public static class Application
         return TopModal();
     }
 
-    /// A form hidden: the focus and the active form no longer in it.
+    /// A form hidden: the focus and the active form no longer in it, its
+    /// control told it lost the focus.
     internal static void Forget(Form f)
     {
-        if (_focus != null && _focus.FindForm() == f) _focus = null;
+        if (_focus != null && _focus.FindForm() == f) SetFocus(null);
+        if (_active == f) _active = null;
+    }
+
+    /// <summary>
+    /// `f` the active form, with its own focus: the control that had it when
+    /// the form was last left, or its first that takes it -- as Windows
+    /// keeps a focus per window and gives it back on WM_ACTIVATE (DefDlgProc
+    /// saves it, DefWindowProc restores) -- so keys follow the active window
+    /// and never go on to a control of the form left behind.
+    /// </summary>
+    static void Activated(Form f)
+    {
+        _active = f;
+        if (_focus == null || _focus.FindForm() != f)
+        {
+            Control? last = f.LastFocus;
+            if (last != null && (last.FindForm() != f || !last.Visible || !last.Enabled)) last = null;
+            SetFocus(last ?? Form.FirstFocusable(f) ?? f);
+        }
+        f.RaiseActivated();
+    }
+
+    /// `f` left: the control that had its focus kept for its return.
+    static void Deactivated(Form f)
+    {
+        if (_focus != null && _focus.FindForm() == f) f.LastFocus = _focus;
         if (_active == f) _active = null;
     }
 
@@ -8211,7 +8246,7 @@ public static class Application
             case Seat.DoubleClick:
                 // A press, or the seat's double click (in place of its Down).
                 ButtonHeld = true;
-                if (_active != f && !f!.StaysInactive) { _active = f; f!.RaiseActivated(); }
+                if (_active != f && !f!.StaysInactive) Activated(f!);
                 f!.WindowMouse(4, m.A & 0xFF, Seat.LowSigned(m.B), Seat.HighSigned(m.B), m.Kind == Seat.DoubleClick); break;
             case Seat.PointerLeave:
                 // The pointer left the form's window: nothing of it is hot.
@@ -8253,8 +8288,8 @@ public static class Application
             }
             case 9:
                 if (m.A == 0 && PanScroll.Active) PanScroll.End();
-                if (m.A != 0) { _active = f; f!.RaiseActivated(); }
-                else { if (_active == f) _active = null; f!.RaiseDeactivate(); }
+                if (m.A != 0) Activated(f!);
+                else { Deactivated(f!); f!.RaiseDeactivate(); }
                 break;
             case 11:
                 Shell.RaiseWindowsChanged();
