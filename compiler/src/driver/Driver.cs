@@ -1297,6 +1297,11 @@ public static class Driver
         // The runtime DLL is lowered as the library's own objects are (--obj),
         // which is how the class library has always been compiled whole.
         Corsac.Lang.Lower.Lowering.PartOfALibrary = references.Count > 0 || args.Contains("--decl-index") || args.Contains("--obj") || runtimeDll;
+        // A WHOLE LIBRARY roots every method of every type, a generic copy's
+        // too (Lowering's roots): binding checks each copy's every body, as
+        // lowering would otherwise ask for them after binding could make what
+        // they want (List<byte>.BinarySearch's Search<byte>).
+        Binder.EveryCopyBody = library && !Corsac.Lang.Lower.Lowering.PartOfALibrary;
         // Literals shared across the objects a link puts together, except in
         // position-independent code, where a global one is reached through the
         // GOT (Lowering.SharedLiterals). Not position-independent are a kernel

@@ -7637,9 +7637,16 @@ public sealed partial class Binder
     private readonly Dictionary<MethodDecl, (TypeDecl Decl, TypeSymbol Symbol)> _deferredBodies = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<MethodDecl> _wantedUnlisted = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>
+    /// Every copy's body checked, none left until used: a whole library's
+    /// compile, whose lowering roots every method of every type, the copies'
+    /// among them (Driver; Lowering.PartOfALibrary false).
+    /// </summary>
+    public static bool EveryCopyBody { get; set; }
+
     private bool LeaveUntilUsed(TypeDecl d, TypeSymbol sym, MethodDecl md)
     {
-        if (Switches.EagerCopyBodies || d.Template is null || _freshOnly) return false;
+        if (Switches.EagerCopyBodies || EveryCopyBody || d.Template is null || _freshOnly) return false;
         // NOT WHERE THE PROCESSOR'S STATE IS KEPT (Parser.PackedEverywhere):
         // where it is kept is judged across every body once binding is over
         // (PackedStateOf), and a body lowering first asked for after that
