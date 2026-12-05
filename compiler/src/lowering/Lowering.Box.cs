@@ -901,8 +901,8 @@ public sealed partial class Lowering
     private List<(int, string)> ConvertibleSlots()
     {
         List<(int, string)> slots = new();
-        if (!_b.Types.TryGetValue("IConvertible", out TypeSymbol? face) || face.Kind != TypeKind.Interface || !IsLibrary(face)
-            || !_b.Types.TryGetValue("BoxedConvertible", out TypeSymbol? routines) || !IsLibrary(routines))
+        if (!_b.Types.TryGetValue("IConvertible", out TypeSymbol? face) || face.Kind != TypeKind.Interface || !SystemCode(face)
+            || !_b.Types.TryGetValue("BoxedConvertible", out TypeSymbol? routines) || !SystemCode(routines))
         {
             return slots;
         }

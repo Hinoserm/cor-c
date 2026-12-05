@@ -505,6 +505,9 @@ public sealed class Type : IEquatable<Type>
             && PointerDepth == other.PointerDepth
             && ParamName == other.ParamName
             && Equals(Element, other.Element)
+            // A POINTER'S POINTEE, whose '?' only it carries (PointerTo):
+            // `int?*` is no `int*`, its stride 8 where that one's is 4.
+            && (PointerDepth == 0 || Pointee is null || other.Pointee is null || Pointee.Equals(other.Pointee))
             && SameArgs(other);
     }
 

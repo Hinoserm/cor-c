@@ -64,7 +64,10 @@ public sealed partial class Lowering
     /// <summary>The library's interface of one of these families, or None for any other type.</summary>
     private static ArrayFace ArrayFaceOf(TypeSymbol t)
     {
-        if (t.Kind != TypeKind.Interface || !IsLibrary(t) || t.Decl is not TypeDecl d || d.Outer is not null) return ArrayFace.None;
+        // The system library's own, by where it is written (SystemCode): a --lib
+        // unit's files are "library" in its compile alone, and two units then
+        // disagreed on what an array is.
+        if (t.Kind != TypeKind.Interface || !SystemCode(t) || t.Decl is not TypeDecl d || d.Outer is not null) return ArrayFace.None;
         (string name, int arity) = d.Template is string template ? (template, d.TemplateArgs.Count) : (t.Name, d.TypeParams.Count);
         if (name.Contains('.')) return ArrayFace.None;
         foreach ((string plain, int a, ArrayFace face) in ArrayFamilies)
@@ -106,7 +109,7 @@ public sealed partial class Lowering
         List<string>? names = null;
         foreach (TypeSymbol t in _b.Types.Values)
         {
-            if (t.Kind != TypeKind.Interface || !IsLibrary(t) || t.Decl is not TypeDecl d || d.Outer is not null) continue;
+            if (t.Kind != TypeKind.Interface || !SystemCode(t) || t.Decl is not TypeDecl d || d.Outer is not null) continue;
             if (!(d.Template is string template ? template == plain && d.TemplateArgs.Count == arity : arity == 0 && d.TypeParams.Count == 0 && t.Name == plain)) continue;
             names = t.Methods.Where(m => m.Decl?.LocalCopy != true).Select(m => m.Name).ToList();
             break;
@@ -844,7 +847,7 @@ public sealed partial class Lowering
         // the element, which every unit has.
         List<string> faces = new();
         foreach (string plain in new[] { "IDisposable", "IEnumerator" })
-            if (_b.Types.TryGetValue(plain, out TypeSymbol? face) && face.Kind == TypeKind.Interface && IsLibrary(face)) faces.Add(InterfaceDescriptor(face));
+            if (_b.Types.TryGetValue(plain, out TypeSymbol? face) && face.Kind == TypeKind.Interface && SystemCode(face)) faces.Add(InterfaceDescriptor(face));
         faces.Sort(string.CompareOrdinal);
         WriteInterfaces(item, "f_ArrayEnumerator_" + key, faces);
 

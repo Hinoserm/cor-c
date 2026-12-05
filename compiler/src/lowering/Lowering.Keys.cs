@@ -102,7 +102,7 @@ public sealed partial class Lowering
     /// </summary>
     private static bool PrimitiveMayImplement(TypeSymbol s)
     {
-        if (SystemType(s) || SystemCode(s) || s.Decl is not TypeDecl d
+        if (SystemCode(s) || s.Decl is not TypeDecl d
             || d.Namespace == "System" || d.Namespace.StartsWith("System.", StringComparison.Ordinal))
         {
             return true;

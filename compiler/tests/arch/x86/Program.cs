@@ -498,14 +498,6 @@ internal static class Program
     }
 
     /// <summary>
-    /// The flat output: what a machine with no loader is given.
-    ///
-    /// Its own little module, because what is being tested is the layout and
-    /// the layout depends on which function comes first -- a flat image is
-    /// entered at its first byte, and the linker refuses one whose entry is
-    /// anywhere else.
-    /// </summary>
-    /// <summary>
     /// A SELF-RELATIVE TABLE'S WORDS (DataItem.SelfRelative, a type context's
     /// argument table) pend with distance 0, each its own anchor; a table
     /// anchored at its start pends with its word's offset.
@@ -537,6 +529,14 @@ internal static class Program
         Check(Word("tc_T", 8) == (8 | (int)Corsac.Lang.Ir.DescriptorLayout.FieldKind.Same), "a start-anchored table's word pends at its offset");
     }
 
+    /// <summary>
+    /// The flat output: what a machine with no loader is given.
+    ///
+    /// Its own little module, because what is being tested is the layout and
+    /// the layout depends on which function comes first -- a flat image is
+    /// entered at its first byte, and the linker refuses one whose entry is
+    /// anywhere else.
+    /// </summary>
     private static void Flat()
     {
         Module m = new("flat");

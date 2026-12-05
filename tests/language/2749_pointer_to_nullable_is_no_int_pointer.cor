@@ -1,0 +1,23 @@
+// test: a pointer to an int? is no pointer to an int
+// expect-compile-error: cannot convert
+//
+// `int?*` points at an 8-byte Nullable, `int*` at 4 bytes: C# refuses the
+// one for the other (CS0266). The pointee's '?' is the pointer type's
+// (Type.Equals compares pointees); without it the two were one type, and
+// a read through the int* took the Nullable's flag word for its value.
+
+using System;
+
+static unsafe class P
+{
+    static int Main()
+    {
+        int?[] a = new int?[] { 1, null, 3 };
+        fixed (int?* p = a)
+        {
+            int* q = p;
+            Console.WriteLine(*q);
+        }
+        return 0;
+    }
+}

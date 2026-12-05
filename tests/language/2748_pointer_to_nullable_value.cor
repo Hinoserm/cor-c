@@ -5,6 +5,7 @@
 // True 7 False
 // 1 null 3
 // 9 null
+// 9 null 3
 //
 // `int?*` is a pointer to an int? (an unmanaged struct, as C# 8 reads it),
 // never a nullable pointer: no pointer is a value Nullable<T> holds. So is
@@ -38,6 +39,11 @@ static unsafe class P
         nuint data = Sys.ArrayData(a);
         At<int?>(data) = 9;
         Console.WriteLine(Say(Get<int?>(data)) + " " + Say(Get<int?>(data + (nuint)sizeof(int?))));
+        // A POINTER TO ONE, and an array of them: the '?' stays on the int?.
+        int?* second = (int?*)(data + (nuint)sizeof(int?));
+        int?** twice = &second;
+        int?*[] each = new int?*[] { (int?*)data, second, second + 1 };
+        Console.WriteLine(Say(*each[0]) + " " + Say(**twice) + " " + Say(*each[2]));
         return 0;
     }
 }
