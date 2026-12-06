@@ -1342,7 +1342,6 @@ public static class Gc
         }
         _taken = taken;
         _oldCards = Platform.MapLazy((nuint)CardTableBytes);
-        _cardsSeen = Platform.MapLazy((nuint)CardTableBytes);
         _held = held;
         _holding = holding;
         Runtime.Cards = cards;
@@ -2508,6 +2507,29 @@ public static class Gc
     {
         _cardsWhich = 0;
         _cardsOpen = false;
+        // THE RECORD MADE AT THE FIRST CHECKED MINOR CYCLE (_cardsSeen): a
+        // fourth table the size of the cards -- in long mode 2^37 bytes of
+        // address space -- is not taken by a heap no check asks of, and the
+        // checks may be turned on after the heap starts (Gc.VerifyMarks). What
+        // the cards already cover is committed in it now (CommitCards does
+        // the rest); refused, the reports go without the record.
+        if (_minor && _cardsSeen == 0 && Runtime.Cards != 0 && Checking())
+        {
+            nuint seen = Platform.MapLazy((nuint)CardTableBytes);
+            if (seen != 0)
+            {
+                for (nuint chunk = HeapChunks.Newest(); chunk != 0; chunk = HeapChunks.Next(chunk))
+                {
+                    nuint first = chunk >> Runtime.CardShift;
+                    nuint last = (HeapChunks.Limit(chunk) - 1) >> Runtime.CardShift;
+                    Platform.Commit(seen + first, last - first + 1);
+                }
+                nuint low = Sys.DataStart() >> Runtime.CardShift;
+                nuint high = (Sys.DataEnd() - 1) >> Runtime.CardShift;
+                Platform.Commit(seen + low, high - low + 1);
+                _cardsSeen = seen;
+            }
+        }
         // THIS CYCLE'S RECORD ONLY (_cardsSeen): what a byte says of a card
         // the snapshot did not look at is "nothing", not an older cycle's.
         if (_minor && _cardsSeen != 0 && Checking())
@@ -8855,7 +8877,7 @@ public static class Gc
 
     /// A label and a number on standard error without allocating: the
     /// digits are written into a fixed buffer on the stack of static data.
-    static nuint _digits;           // a page for the digits, mapped in Start
+    static nuint _digits;           // a page mapped in Start: SayFreeShape's counts at 2048; the digits are said from the frame (SayDigits)
 
     /// Called as the allocator gives up, with the request: the platform's
     /// own account of where the heap went. It must allocate nothing.
@@ -8879,37 +8901,39 @@ public static class Gc
         SayDigits(label, value, false);
     }
 
+    // NOTHING SHARED: the digits go out a word at a time through a word of
+    // this frame, as Runtime.WriteLiteral's characters do. In one page they
+    // were each report's and every thread's at once -- a refused array store
+    // said on one thread while the collector reported on another wrote over
+    // each other's digits -- and before the page was mapped a label went out
+    // with no number and no line's end.
     static void SayDigits(string label, ulong n, bool negative)
     {
         Runtime.WriteLiteral(2, label);
-
-        if (_digits == 0)
-        {
-            return;
-        }
-
-        nuint at = 24;
-
-        if (n == 0)
-        {
-            at = at - 1;
-            Sys.Write8(_digits + at, 48);
-        }
-
-        while (n > 0 && at > 1)
-        {
-            at = at - 1;
-            Sys.Write8(_digits + at, (byte)(48 + n % 10));
-            n = n / 10;
-        }
-
+        nuint word = 0;
+        nuint at = Sys.AddressOf(ref word);
+        nuint fill = 0;
         if (negative)
         {
-            at = at - 1;
-            Sys.Write8(_digits + at, 45);
+            Sys.Write8(at, 45);
+            fill = 1;
         }
-
-        Platform.WriteBytes(2, _digits + at, 24 - at);
+        // The highest power of ten in the number, then each digit from it down.
+        ulong scale = 1;
+        while (n / scale >= 10) scale = scale * 10;
+        while (true)
+        {
+            Sys.Write8(at + fill, (byte)(48 + (n / scale) % 10));
+            fill = fill + 1;
+            if (fill == WordSize.Bytes)
+            {
+                Platform.WriteBytes(2, at, fill);
+                fill = 0;
+            }
+            if (scale == 1) break;
+            scale = scale / 10;
+        }
+        if (fill != 0) Platform.WriteBytes(2, at, fill);
         Runtime.WriteLiteral(2, "\n");
     }
 
@@ -13710,7 +13734,9 @@ public static class Gc
             // a newcomer's, or a number, which the next minor lets go. Found
             // by the snapshot's chunks (the table off): an address in the
             // heap's envelope they do not hold, a chunk mapped since -- or a
-            // mapping between chunks, carded for nothing.
+            // mapping between chunks (a stack, a library: long mode, a heap
+            // spread past its window), whose slots are carded for nothing at
+            // every cycle until they change.
             if (!_concurrent) return false;
             if (home != 0) return !_minor || HeapChunks.IsYoung(home);
             return searched && HeapChunks.InEnvelope(at);
@@ -14370,6 +14396,8 @@ public static class Gc
     /// marked black, and every card of it set (ScanStopBlocks, CardsOver); a
     /// registered range is read whole at every cycle. (A young block of a
     /// chunk not walked is reached through heap slots, which ScanRange cards.)
+    /// ScanRange's loop with no Recard, kept apart so that neither pays a
+    /// test of the other's.
     static void ScanRootRange(nuint from, nuint to)
     {
         const int w = WordSize.Bytes;
