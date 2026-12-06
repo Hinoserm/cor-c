@@ -3036,7 +3036,7 @@ public static class Gc
             nuint bits = (nuint)Sys.Read32(map + (1 + index / 32) * 4) & 0xFFFFFFFF;
             if (((bits >> (int)(index & 31)) & 1) != 0)
             {
-                MarkRef(Sys.ReadAddress(payload + index * w), local);
+                MarkSlot(payload + index * w, local);
             }
             index = index + 1;
         }
@@ -8985,6 +8985,8 @@ public static class Gc
         // Expected 0 (ResetUntrustedMarks, StampFresh): a chunk a marker had
         // to make ready itself, the claim others wait out.
         SayNumber("gc: chunks made ready by a marker ", LazyClaims);
+        // Slots whose block a cycle could not name, carded for the next (MarkSlot).
+        SayNumber("gc: slots carded again ", Recarded);
         SayNumber("gc: given up, no snapshot ", GaveUpNoSnapshot);
         SayNumber("gc: given up, stop list overflowed ", GaveUpStopList);
         SayNumber("gc: given up, walk incomplete ", GaveUpWalk);
@@ -13619,7 +13621,7 @@ public static class Gc
     // in place in the scan loops (MarkRef): put into MarkRef itself, it
     // made that a call, and every null word a scan met paid for one.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    static void MarkWord(nuint at, nuint local)
+    static bool MarkWord(nuint at, nuint local)
     {
         if (CountMarks) MarkCalls = MarkCalls + 1;
         nuint block;
@@ -13677,7 +13679,15 @@ public static class Gc
             // Not the heap's: counted when a quarantined range's references
             // are (CountReferencesInto).
             if (_referencesEnd != 0) NoteReference(at);
-            return;
+            // IN A CHUNK, AND NO BLOCK THIS CYCLE CAN NAME: in a cycle beside
+            // the threads, a newcomer, or a young block of a chunk this minor
+            // cycle did not walk (BeginChunk walks the young ones only),
+            // which no start bit tells -- kept by the sweep (Newcomer) and
+            // marked by no one. The caller's slot is carded again
+            // (MarkSlot), so the next cycle reads it when the block can be
+            // named; else the card a scan consumed left the block, once its
+            // chunk was walked, an ordinary young block nothing reached.
+            return _concurrent && home != 0;
         }
 
         // NOTHING IN A LEAF TO FOLLOW: marked and scanned at once -- its bit
@@ -13690,7 +13700,7 @@ public static class Gc
         bool leaf = Sys.ReadAddress(block + KindAt) == KindLeaf;
         if (home == 0 || !MarkBlock(home, block, leaf, tail))
         {
-            return;
+            return false;
         }
         if (CountMarks) _marksNew = _marksNew + 1;
         if (_census)
@@ -13699,12 +13709,13 @@ public static class Gc
         }
         if (leaf)
         {
-            return;
+            return false;
         }
 
         if (tail == 0) block = block | (nuint)PagedBit;
         if (local != 0) PushLocal(local, block);
         else PushGrey(block);
+        return false;
     }
 
     /// THE BLOCK OF A SIZE-CLASS PAGE A WORD POINTS INTO, by its class: the
@@ -13751,14 +13762,35 @@ public static class Gc
 
     /// A word of a block being scanned, marked from: those that lie in no
     /// chunk -- null above all -- turned away by one load before the call.
-    static void MarkRef(nuint at, nuint local)
+    static bool MarkRef(nuint at, nuint local)
     {
         nuint slots = _markSlots;
         if (slots != 0 && (!InWindow(at) || Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0))
         {
-            return;
+            return false;
         }
-        MarkWord(at, local);
+        return MarkWord(at, local);
+    }
+
+    /// The word at `slot` of a heap block (or the statics) marked from, and
+    /// its card set again where the block it names cannot be named this
+    /// cycle (MarkWord): the next cycle reads the slot when it can.
+    static void MarkSlot(nuint slot, nuint local)
+    {
+        if (MarkRef(Sys.ReadAddress(slot), local)) Recard(slot);
+    }
+
+    /// Slots carded again for blocks a cycle could not name (MarkSlot).
+    public static long Recarded;
+
+    static void Recard(nuint slot)
+    {
+        nuint cards = Runtime.Cards;
+        if (cards == 0) return;
+        // Only where the cards are committed: a heap chunk's, or the statics'.
+        if (MarkChunkOf(slot) == 0 && (slot < Sys.DataStart() || slot >= Sys.DataEnd())) return;
+        Sys.Write8(cards + (slot >> Runtime.CardShift), 1);
+        Recarded = Recarded + 1;
     }
 
     /// Whether a word lies in the 4 KB table's window (HeapChunks.SlotLow,
@@ -14278,7 +14310,7 @@ public static class Gc
 
         while (p < to)
         {
-            MarkRef(Sys.ReadAddress(p), local);
+            MarkSlot(p, local);
             p = p + w;
         }
     }
@@ -14348,7 +14380,7 @@ public static class Gc
             {
                 if ((bits & 1) != 0 && at + w <= end)
                 {
-                    MarkRef(Sys.ReadAddress(at), local);
+                    MarkSlot(at, local);
                 }
                 bits = bits >> 1;
                 at = at + w;
