@@ -390,10 +390,14 @@ public static class AsyncTransform
 
         // THE BODY'S OWN RETURNS, found before the split adds the returns that
         // end an invocation to be resumed: at these the method has finished,
-        // and its saved registers are emptied below.
-        // An exception that leaves the method (an iterator's failure ends in an
-        // unwind, an async body's in its catch-all's return) finishes it too.
-        List<Instr> completions = f.Blocks.SelectMany(b => b.Instrs).Where(i => i.Op is Opcode.Ret or Opcode.Unwind).ToList();
+        // and its saved registers are emptied below. And its unwinds, where
+        // the body has no landing pad of its own: there an unwind leaves the
+        // method (an iterator's failure). With one, a throw may be caught in
+        // the body and go on -- the pad's catch-all ends in a return, which is
+        // the completion -- so no unwind is taken for one.
+        bool pads = f.Blocks.Any(b => b.IsLandingPad);
+        List<Instr> completions = f.Blocks.SelectMany(b => b.Instrs)
+            .Where(i => i.Op == Opcode.Ret || i.Op == Opcode.Unwind && !pads).ToList();
 
         // ---- split each suspension into a save and a resumption ------------------
         Block originalEntry = f.Entry;
@@ -496,7 +500,8 @@ public static class AsyncTransform
         // buffer given back) named the address the next block of that size
         // was laid at: kept by the machine's whole-word scan, and taken by the
         // checks for an old block's lost mark. Not at the returns the split
-        // made, whose invocation is resumed from these very fields.
+        // made, whose invocation is resumed from these very fields (the
+        // completions are the body's returns and leaving unwinds, above).
         // Only what may be an address: a number or a float names no block.
         List<int> emptied = regField.Where(p => p.Key.Type == word).Select(p => p.Value).OrderBy(x => x).ToList();
         if (emptied.Count > 0)

@@ -796,7 +796,10 @@ public static class Gc
     // once as it is turned on: nothing is asked for while a sweep runs.
     // BEST-EFFORT: a slot is the address's hash (blocks 512 KB apart share
     // one, the later free replacing the earlier), and its pair is two plain
-    // stores from whichever thread frees.
+    // stores from whichever thread frees. Not journaled: a whole chunk the
+    // sweep gives back (no block of it is read again before it is mapped
+    // anew), nor a region's block given back by its rewind (RegionFree),
+    // which Free never sees.
     const int JournalSlots = 65536;
     static nuint _journalAddr, _journalInfo;
 
