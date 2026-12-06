@@ -391,13 +391,12 @@ public static class AsyncTransform
         // THE BODY'S OWN RETURNS, found before the split adds the returns that
         // end an invocation to be resumed: at these the method has finished,
         // and its saved registers are emptied below. And the unwinds that
-        // leave it, as the lowering named them (AsyncFrame.LeavingUnwinds: an
+        // leave it, as the lowering marked them (Instr.LeavesMethod: an
         // iterator's failure, handed on by its outermost catch-all) -- not any
         // unwind, which a handler in the body may catch and go on from (an
         // async body's catch-all ends in a return, already a completion).
-        HashSet<Instr> leaving = new(frame.LeavingUnwinds, ReferenceEqualityComparer.Instance);
         List<Instr> completions = f.Blocks.SelectMany(b => b.Instrs)
-            .Where(i => i.Op == Opcode.Ret || i.Op == Opcode.Unwind && leaving.Contains(i)).ToList();
+            .Where(i => i.Op == Opcode.Ret || i.Op == Opcode.Unwind && i.LeavesMethod).ToList();
 
         // ---- split each suspension into a save and a resumption ------------------
         Block originalEntry = f.Entry;

@@ -36,14 +36,6 @@ public sealed class AsyncFrame
     public bool MayMove { get; init; }
 
     /// <summary>
-    /// The unwinds that leave the method: an iterator's failure, its outermost
-    /// catch-all handing the exception on (Lowering.Iterator). Every other
-    /// unwind of a coroutine body may be caught in the body and go on; these
-    /// finish it, as its returns do (AsyncTransform's completions).
-    /// </summary>
-    public List<Instr> LeavingUnwinds { get; } = new();
-
-    /// <summary>
     /// With MayMove, the data word the kickoff reads to decide whether the
     /// machine may start in its frame: cleared by the transform when a
     /// register kept across a suspension may point into the machine or

@@ -31,7 +31,7 @@ public sealed class Instr : OperandList
     private int _offset;
     private int _line;
 
-    private const byte SignedFlag = 1, NumberFlag = 2, RegionSiteFlag = 4, BigOffsetFlag = 8, BigSizeFlag = 16, DeviceFlag = 32, ImmutableFlag = 64;
+    private const byte SignedFlag = 1, NumberFlag = 2, RegionSiteFlag = 4, BigOffsetFlag = 8, BigSizeFlag = 16, DeviceFlag = 32, ImmutableFlag = 64, LeavesFlag = 128;
 
     /// <summary>
     /// A number no other instruction or block of the process ever has: what
@@ -231,6 +231,15 @@ public sealed class Instr : OperandList
     public bool Immutable { get => (_flags & ImmutableFlag) != 0; set => SetFlag(ImmutableFlag, value); }
 
     /// <summary>
+    /// An Unwind that leaves its coroutine's method: an iterator's failure,
+    /// handed on by its outermost catch-all (Lowering.Iterator). Every other
+    /// unwind of a coroutine body may be caught in the body and go on; this
+    /// one finishes it, as its returns do (AsyncTransform's completions).
+    /// On the instruction, so the IR archive carries it (IrFunctionCodec).
+    /// </summary>
+    public bool LeavesMethod { get => (_flags & LeavesFlag) != 0; set => SetFlag(LeavesFlag, value); }
+
+    /// <summary>
     /// What a call's Field says when its result is a struct its callee made
     /// for it: a struct value is returned as a block nobody else holds (every
     /// `return` copies what it did not just make), whoever the callee is, so
@@ -298,6 +307,7 @@ public sealed class Instr : OperandList
             Op = Op, Dest = Dest, Size = Size, Signed = Signed, Offset = Offset, Callee = Callee,
             DispatchType = DispatchType, Field = Field, Number = Number, Family = Family,
             RegionSite = RegionSite, Device = Device, Immutable = Immutable, Line = Line, Default = Default,
+            LeavesMethod = LeavesMethod,
         };
         foreach (Operand o in Operands) made.Operands.Add(o);
         made.PassedByValue = PassedByValue;

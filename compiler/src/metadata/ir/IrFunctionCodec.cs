@@ -27,7 +27,7 @@ public static class IrFunctionCodec
     private const int Version = 1;
 
     // An instruction's marks (Instr): one byte.
-    private const byte NumberMark = 1, RegionSiteMark = 2, FamilyMark = 4, DeviceMark = 8, PassedMark = 16, ImmutableMark = 32;
+    private const byte NumberMark = 1, RegionSiteMark = 2, FamilyMark = 4, DeviceMark = 8, PassedMark = 16, ImmutableMark = 32, LeavesMark = 64;
 
     /// <summary>
     /// What Read charges for the function's record, `payloadBytes` long:
@@ -119,7 +119,8 @@ public static class IrFunctionCodec
         // An async body is written before its lowering too -- a unit's IR for
         // the link is taken before the late passes and the async transform --
         // with what the transform reads: whether it ran, and what a suspension
-        // hands back.
+        // hands back (and, on its unwinds, which leave the method: an
+        // instruction's LeavesMark).
         if (function.Async is { Lowered: false, SuspendResult: not (null or ImmOperand) })
             throw new InvalidDataException("An async body's suspension result is not a constant");
         BinaryWriter writer = IrBinary.Writer();
@@ -212,7 +213,7 @@ public static class IrFunctionCodec
                 writer.Write(instruction.Size); writer.Write(instruction.Signed); writer.Write(instruction.Offset);
                 IrBinary.Text(writer, instruction.Callee); IrBinary.Text(writer, instruction.DispatchType); IrBinary.Text(writer, instruction.Field); writer.Write(placeless ? 0 : instruction.Line);
                 writer.Write((byte)((instruction.Number ? NumberMark : 0) | (instruction.RegionSite ? RegionSiteMark : 0) | (instruction.Family is not null ? FamilyMark : 0)
-                    | (instruction.Device ? DeviceMark : 0) | (instruction.PassedByValue != 0 ? PassedMark : 0) | (instruction.Immutable ? ImmutableMark : 0)));
+                    | (instruction.Device ? DeviceMark : 0) | (instruction.PassedByValue != 0 ? PassedMark : 0) | (instruction.Immutable ? ImmutableMark : 0) | (instruction.LeavesMethod ? LeavesMark : 0)));
                 if (instruction.Family is not null) IrBinary.Text(writer, instruction.Family);
                 if (instruction.PassedByValue != 0) writer.Write(instruction.PassedByValue);
                 writer.Write(instruction.Operands.Count);
@@ -363,11 +364,12 @@ public static class IrFunctionCodec
                         Callee = callee, DispatchType = dispatchType, Field = field, Line = reader.ReadInt32(),
                     };
                     byte marks = reader.ReadByte();
-                    if ((marks & ~(NumberMark | RegionSiteMark | FamilyMark | DeviceMark | PassedMark | ImmutableMark)) != 0) throw new InvalidDataException("Invalid IR instruction marks");
+                    if ((marks & ~(NumberMark | RegionSiteMark | FamilyMark | DeviceMark | PassedMark | ImmutableMark | LeavesMark)) != 0) throw new InvalidDataException("Invalid IR instruction marks");
                     instruction.Number = (marks & NumberMark) != 0;
                     instruction.RegionSite = (marks & RegionSiteMark) != 0;
                     instruction.Device = (marks & DeviceMark) != 0;
                     instruction.Immutable = (marks & ImmutableMark) != 0;
+                    instruction.LeavesMethod = (marks & LeavesMark) != 0;
                     if ((marks & FamilyMark) != 0)
                         instruction.Family = IrBinary.NameOrNull(reader, budget) ?? throw new InvalidDataException("Invalid IR instruction field");
                     ulong passed = (marks & PassedMark) != 0 ? reader.ReadUInt64() : 0;

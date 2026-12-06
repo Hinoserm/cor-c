@@ -1187,7 +1187,7 @@ public sealed partial class Lowering
         _e.Block.Instrs[^1].DispatchType = _catchTypes.GetValueOrDefault(keep);
     }
 
-    /// `leaving`: this unwind leaves a coroutine's method (AsyncFrame.LeavingUnwinds).
+    /// `leaving`: this unwind leaves a coroutine's method (Instr.LeavesMethod).
     private void Rethrow(VReg obj, Node at, bool handedOn = false, bool leaving = false)
     {
         int w = _t.WordSize;
@@ -1202,7 +1202,7 @@ public sealed partial class Lowering
         _e.Emit(Opcode.Unwind, null, RegOperand.Of(head), RegOperand.Of(obj));
         // What a landing pad received, handed on untouched (Instr.HandedOn).
         if (handedOn) _e.Block.Instrs[^1].DispatchType = Instr.HandedOn;
-        if (leaving && _f.Async is { } coroutine) coroutine.LeavingUnwinds.Add(_e.Block.Instrs[^1]);
+        if (leaving) _e.Block.Instrs[^1].LeavesMethod = true;
 
         _e.SetBlock(none);
         MethodSymbol? unhandled = RuntimeMethod("Unhandled", 1);

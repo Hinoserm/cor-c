@@ -727,6 +727,12 @@ public static class Gc
     // cannot mark -- leaves its card set for the next cycle. Read and cleared
     // in the cycle's marking (ScanTakenCards).
     static nuint _taken;
+    // WHAT EACH CARD'S SNAPSHOT SAID, under the checks (Checking), a byte a
+    // card: 1 set by a store, 2 in a young chunk, 4 a page left unwalked,
+    // 8 an old block there (the walk's flag or _oldCards), 16 kept to be
+    // read, 32 written this minor cycle. VerifyMinor says the parent's, so a
+    // report names the path that left it unread.
+    static nuint _cardsSeen;
     // THE CARDS A PAGE'S OLD BLOCKS LIE IN, a byte a card as the cards are,
     // written as each page is swept (SweepPage, SweepPageAlone): what a
     // minor cycle's snapshot read off every young page's blocks one by one
@@ -931,6 +937,14 @@ public static class Gc
                                 SayNumber("gc verify:   last completed ", _lastCompleted);
                                 SayNumber("gc verify:   concurrent ", _concurrent ? 1 : 0);
                                 SayNumber("gc verify:   rescan passes so far ", RescanPasses);
+                                // WHAT THE SNAPSHOT DID WITH THE OLD BLOCK'S CARD (_cardsSeen).
+                                SayNumber("gc verify:   card at the snapshot (1 set|2 young chunk|4 unwalked|8 old there|16 kept|32 recorded) ",
+                                    _cardsSeen != 0 ? Sys.Read8(_cardsSeen + (p >> Runtime.CardShift)) : 0);
+                                SayNumber("gc verify:   old cards byte ", _oldCards != 0 ? Sys.Read8(_oldCards + (p >> Runtime.CardShift)) : 0);
+                                SayNumber("gc verify:   old block's chunk walked this cycle ", HeapChunks.StartsCycle(chunk) == _cycle ? 1 : 0);
+                                SayNumber("gc verify:   old block's page class ", HeapChunks.PageClass(chunk));
+                                SayNumber("gc verify:   pages unwalked ", _pagesUnwalked ? 1 : 0);
+                                SayNumber("gc verify:   old block in a captured buffer ", BufferOverlaps(block, block + size) ? 1 : 0);
                                 SayFreed("gc verify:   old block", block + HeaderBytes);
                                 SayFreed("gc verify:   young block", target + HeaderBytes);
                                 _verifyReports = _verifyReports + 1;
@@ -1327,6 +1341,7 @@ public static class Gc
         }
         _taken = taken;
         _oldCards = Platform.MapLazy((nuint)CardTableBytes);
+        _cardsSeen = Platform.MapLazy((nuint)CardTableBytes);
         _held = held;
         _holding = holding;
         Runtime.Cards = cards;
@@ -1374,6 +1389,7 @@ public static class Gc
         Platform.Commit(cards + first, last - first + 1);
         if (_taken != 0) Platform.Commit(_taken + first, last - first + 1);
         if (_oldCards != 0) Platform.Commit(_oldCards + first, last - first + 1);
+        if (_cardsSeen != 0) Platform.Commit(_cardsSeen + first, last - first + 1);
     }
 
     /// Whether the cycle about to run may be minor: there has been a major
@@ -2512,6 +2528,7 @@ public static class Gc
     {
         nuint cards = Runtime.Cards;
         long work = 0;
+        nuint seen = minor && Checking() ? _cardsSeen : 0;
         while (true)
         {
             nuint chunk = HeapChunks.SnapshotChunk(_cardsWhich);
@@ -2552,12 +2569,14 @@ public static class Gc
                 if (!young)
                 {
                     if (set) Sys.Write8(_taken + card, 1);
+                    if (seen != 0) Sys.Write8(seen + card, (byte)(32 | (set ? 17 : 0) | (unwalked ? 4 : 0)));
                 }
                 else
                 {
                     bool old = unwalked ? Sys.Read8(_oldCards + card) != 0 : Sys.Read8(_taken + card) == 2;
                     bool keep = set && (old || BufferOverlaps(card << Runtime.CardShift, (card + 1) << Runtime.CardShift));
                     Sys.Write8(_taken + card, keep ? (byte)1 : (byte)0);
+                    if (seen != 0) Sys.Write8(seen + card, (byte)(32 | 2 | (set ? 1 : 0) | (unwalked ? 4 : 0) | (old ? 8 : 0) | (keep ? 16 : 0)));
                 }
                 card = card + 1;
             }
