@@ -130,6 +130,114 @@ public sealed partial class Binder
         return said;
     }
 
+    /// <summary>
+    /// A STATIC'S INITIALISER THAT IS DATA, NOT CODE (FieldDecl.StaticConstant):
+    /// true when the field may be laid down with its value instead of stored
+    /// by the type's initialiser -- `value` that value, or null for the
+    /// default, which needs nothing laid down at all. Judged by syntax alone,
+    /// so every unit decides alike (SourceIndexBuilder: whether a private
+    /// initialiser gives the type startup work), and never where dropping the
+    /// store could drop a diagnostic:
+    /// - `default` or `default(T)`: any type;
+    /// - `null` (forgiven or not): only a type that certainly takes it -- a
+    ///   string, an object, an array, a `?` type (a named type may be a
+    ///   struct, which null is an error for);
+    /// - a literal, negated or not, for a keyword scalar or a string, by the
+    ///   rules a table's element follows (IntegerElement: in range, no integer
+    ///   suffix; a float's real needs its f, a double's none, never an m).
+    /// Whether it IS laid down is StaticInitialisersOf's: only while no earlier
+    /// initialiser of the type ran code, which may have written the field.
+    /// </summary>
+    internal static bool DataInitialiser(FieldDecl f, out StaticScalar? value)
+    {
+        value = null;
+        if (f.Init is not { } init || (f.Mods & Mods.Static) == 0 || (f.Mods & Mods.Const) != 0
+            || f.Attributes.Count > 0 || f.FixedSize is not null || f.Type.PointerDepth != 0)
+        {
+            return false;
+        }
+        Expr e = init;
+        while (e is SuppressExpr forgiven) e = forgiven.Operand;
+        TypeRef t = f.Type;
+        if (e is DefaultExpr) return true;
+        if (e is LiteralExpr { Kind: Lit.Null }) return t.ArrayRank > 0 || t.Nullable || t.Name is "string" or "object";
+        if (t.ArrayRank != 0 || t.Nullable || t.Args.Count != 0) return false;
+        bool negative = false;
+        if (e is UnaryExpr { Op: UnOp.Neg, Operand: LiteralExpr negated })
+        {
+            negative = true;
+            e = negated;
+        }
+        if (e is not LiteralExpr lit) return false;
+        switch (t.Name)
+        {
+            case "string":
+                if (negative || lit.Kind != Lit.Str) return false;
+                value = new StaticScalar { Element = "string", Text = lit.Text };
+                return true;
+            case "bool":
+                if (negative || lit.Kind != Lit.Bool) return false;
+                if (lit.IntValue != 0) value = new StaticScalar { Element = "bool", Integer = 1 };
+                return true;
+            case "float" or "double":
+            {
+                double real;
+                if (lit.Kind == Lit.Real)
+                {
+                    bool singleSuffix = lit.Text.EndsWith("f", StringComparison.OrdinalIgnoreCase);
+                    if (lit.Text.EndsWith("m", StringComparison.OrdinalIgnoreCase) || singleSuffix != (t.Name == "float")) return false;
+                    real = lit.RealValue;
+                }
+                else if (lit.Kind == Lit.Int)
+                {
+                    if (IntegerSuffix(lit.Text)) return false;
+                    // A literal past long.MaxValue is a ulong's (IntegerElement).
+                    real = lit.IntValue < 0 ? (double)(ulong)lit.IntValue : lit.IntValue;
+                }
+                else if (lit.Kind == Lit.Char) real = lit.IntValue;
+                else return false;
+                if (negative) real = -real;
+                if (t.Name == "float") real = (float)real;
+                // Positive zero is the default; -0.0 has bits of its own.
+                if (BitConverter.DoubleToInt64Bits(real) != 0) value = new StaticScalar { Element = t.Name, Real = real };
+                return true;
+            }
+            case "char" or "byte" or "sbyte" or "short" or "ushort" or "int" or "uint" or "long" or "ulong" or "nint" or "nuint":
+            {
+                if (lit.Kind == Lit.Int && IntegerSuffix(lit.Text)) return false;
+                // A native integer takes what C# converts to it implicitly from
+                // a constant: an int's range, a uint's.
+                string ranged = t.Name switch { "nint" => "int", "nuint" => "uint", _ => t.Name };
+                if (!IntegerElement(ranged, lit, negative, out long bits)) return false;
+                if (bits != 0) value = new StaticScalar { Element = t.Name, Integer = bits };
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// WHETHER A MEMBER'S DECLARATORS GIVE ITS TYPE STARTUP WORK, as another
+    /// unit reads it (SourceIndexBuilder's `static ;` mark): an initialiser
+    /// that is not data (DataInitialiser). One that is data may still run --
+    /// after an initialiser that runs code (StaticInitialisersOf's run) --
+    /// but then that one has given the type startup work already, so the
+    /// mark changes exactly when the type's StaticInit$ comes or goes.
+    /// </summary>
+    internal static bool StartupWork(IEnumerable<MemberDecl> declarators)
+    {
+        foreach (MemberDecl member in declarators)
+        {
+            if (member is FieldDecl { Init: not null } field && !DataInitialiser(field, out _)) return true;
+            if (member is PropertyDecl { Init: not null }) return true;
+        }
+        return false;
+    }
+
+    /// <summary>An integer literal written with a type of its own (u, l, ul): whether the field takes it is the binder's to say.</summary>
+    private static bool IntegerSuffix(string text) => text.Length > 0 && text[^1] is 'u' or 'U' or 'l' or 'L';
+
     /// <summary>The most bytes of elements a zeroed static array is laid down with (ZeroedArrayOf).</summary>
     public const int ZeroedLimit = 65536;
 

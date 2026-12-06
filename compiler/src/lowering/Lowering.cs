@@ -1033,6 +1033,7 @@ public sealed partial class Lowering
                 _m.Data.Add(holder);
                 continue;
             }
+            if (StaticConstantData(f, size)) continue;
             NoteStatic(StaticSymbol(f), f, ReadOnlyStatic(f));
             _m.Data.Add(new DataItem(StaticSymbol(f), new byte[size])
             {
@@ -1177,6 +1178,52 @@ public sealed partial class Lowering
         }
         _m.Data.Add(item);
         return sym;
+    }
+
+    /// <summary>
+    /// A STATIC'S CONSTANT AS DATA (FieldDecl.StaticConstant): the field's
+    /// word laid down holding its value -- a scalar's bits, or a string
+    /// literal's address (InternString) -- so the store the type's
+    /// initialiser would have made is never run. Read-only data where the
+    /// field is `static readonly` and the type has no static constructor,
+    /// which alone may assign it again (as StaticArrayData's field). False
+    /// when the field has none.
+    /// </summary>
+    private bool StaticConstantData(FieldSymbol f, int size)
+    {
+        if (f.Owner.Decl is not TypeDecl owner
+            || owner.Members.OfType<FieldDecl>().FirstOrDefault(d => d.Name == f.Name && d.StaticConstant is not null) is not { StaticConstant: { } constant } declared)
+        {
+            return false;
+        }
+        bool fixedField = declared.Mods.HasFlag(Mods.Readonly)
+            && !owner.Members.OfType<MethodDecl>().Any(m => (m.IsCtor && m.Mods.HasFlag(Mods.Static)) || m.Name == "StaticConstructorBody$");
+        byte[] block = new byte[Math.Max(size, constant.Element == "string" ? _t.WordSize : 1)];
+        switch (constant.Element)
+        {
+            case "string":
+                break;
+            case "float":
+                BitConverter.TryWriteBytes(block.AsSpan(0, 4), (float)constant.Real);
+                break;
+            case "double":
+                BitConverter.TryWriteBytes(block.AsSpan(0, 8), constant.Real);
+                break;
+            default:
+                for (int b = 0; b < block.Length && b < 8; b++) block[b] = (byte)(constant.Integer >> (8 * b));
+                break;
+        }
+        NoteStatic(StaticSymbol(f), f, ReadOnlyStatic(f) || fixedField);
+        DataItem holder = new(StaticSymbol(f), block)
+        {
+            Align = AlignFor(block.Length, _t.Align64), FromLibrary = IsLibrary(f.Owner), SystemCode = SystemCode(f.Owner), SourcePath = SourcePathOf(f),
+            ReadOnly = fixedField, Volatile = f.Volatile,
+            NoReferences = constant.Element != "string",
+            SourceFile = declared.File, Line = declared.Line, Display = f.Owner.Name + "." + f.Name,
+        };
+        if (constant.Text is string text) holder.Relocs.Add(new DataReloc(0, InternString(text), 0));
+        _m.Data.Add(holder);
+        return true;
     }
 
     private readonly Dictionary<string, string> _utf8Data = new(StringComparer.Ordinal);

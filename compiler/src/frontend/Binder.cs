@@ -4633,6 +4633,12 @@ public sealed partial class Binder
         // first initialiser that is neither one nor a constant: that one may
         // read a later field, null then in .NET.
         bool candidates = d.TypeParams.Count == 0 && !d.Specialised;
+        // DATA, UNTIL THE FIRST INITIALISER THAT RUNS CODE (DataInitialiser):
+        // before it, nothing can have written a field, so a constant laid
+        // down in the image is what the store would have left, and a default
+        // is what is there already. After it, a store may undo what that
+        // code wrote, and every initialiser runs, in order.
+        bool dataRun = d.TypeParams.Count == 0 && !d.Specialised;
 
         foreach (MemberDecl m in d.Members)
         {
@@ -4649,6 +4655,14 @@ public sealed partial class Binder
                 if (d.TypeParams.Count == 0 && !d.Specialised && (StaticArrayOf(f) ?? ZeroedArrayOf(f, d)) is StaticArray table)
                 {
                     f.StaticData = table;
+                    f.Init = null;
+                    continue;
+                }
+                // A CONSTANT OR A DEFAULT IS DATA too, while nothing before it
+                // ran code (dataRun): laid down, or nothing to lay.
+                if (dataRun && DataInitialiser(f, out StaticScalar? constant))
+                {
+                    f.StaticConstant = constant;
                     f.Init = null;
                     continue;
                 }
@@ -4685,9 +4699,11 @@ public sealed partial class Binder
                     File = m.File, Scope = m.Scope, Namespace = m.Namespace, Line = m.Line, Col = m.Col,
                 });
                 body.Add(new ExprStmt { Expr = new CallExpr { Target = new NameExpr { Name = step, Line = m.Line, Col = m.Col }, Line = m.Line, Col = m.Col }, Line = m.Line, Col = m.Col });
+                dataRun = false;
                 continue;
             }
             if (!PreinitConstant(initial)) candidates = false;
+            dataRun = false;
 
             // EACH INITIALISER ITS OWN SCOPE, as C# has it: two of them that
             // each name a pattern's match `t` -- Escape's PromoteTrace and

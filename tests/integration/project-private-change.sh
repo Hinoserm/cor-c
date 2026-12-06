@@ -3,7 +3,8 @@
 # stay current (SourceIndexBuilder.Hiding), and link with the new object
 # (ManagedLayouts: a private field by its place and type, a private method
 # not at all). A new instance field, a field's type, a const, the first
-# static with an initialiser, or a public member rebuilds them.
+# static with an initialiser that runs code, or a public member rebuilds
+# them; a static laid down as data does not.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
@@ -51,6 +52,15 @@ sed -i 's/private long _more;/private int _more;/' "$work/Answer.cs"
 step field-retyped 2/2 43
 sed -i 's/    public int Read/    private const int Limit = 1;\n    public int Read/' "$work/Answer.cs"
 step const-added 2/2 43
+# A STATIC LAID DOWN AS DATA (Binder.DataInitialiser) gives the type no
+# startup work: the other unit stays current. Made code, the type has some,
+# and every unit touching it is rebuilt; made data again, it has none again.
+sed -i 's/    public int Read/    private static int _data = 7;\n    public int Read/' "$work/Answer.cs"
+step data-static 1/2 43
+sed -i 's/_data = 7;/_data = "abcdefg".Length;/' "$work/Answer.cs"
+step data-to-code 2/2 43
+sed -i 's/_data = "abcdefg".Length;/_data = 7;/' "$work/Answer.cs"
+step code-to-data 2/2 43
 sed -i 's/    public int Read/    private static int[] _table = new int[1];\n    public int Read/' "$work/Answer.cs"
 step static-initialised 2/2 43
 sed -i 's/    public int Read/    private static int _plain;\n    private static string _second = "x";\n    public int Read/' "$work/Answer.cs"

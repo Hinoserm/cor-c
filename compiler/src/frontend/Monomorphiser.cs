@@ -3554,6 +3554,7 @@ public sealed class Monomorphiser
                     Init = f.Init is null ? null : Rewrite(f.Init, map),
                     DeclaredInit = f.DeclaredInit is null ? null : Rewrite(f.DeclaredInit, map),
                     StaticData = f.StaticData,
+                    StaticConstant = f.StaticConstant,
                     // A candidate for the link to lay down made, as its step says (Lto.Preinit).
                     Preinit = f.Preinit,
                     VtableSlotHint = f.VtableSlotHint,

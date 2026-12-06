@@ -1,0 +1,107 @@
+// test: a static's constant or default initialiser is laid down as data, in order with the code ones
+// expect-exit: 0
+// expect-output:
+// data 42 -7 255 A True 1.5 -2.25 -0 hello 3000000000 -1
+// defaults 0 False  null null
+// reset by order 0 5 9
+// readonly 17 text
+// after code 3 4
+// nint -2147483648 4294967295
+//
+// LAID DOWN, NOT STORED (Binder.DataInitialiser, FieldDecl.StaticConstant):
+// a type whose initialisers are all constants or defaults has none to run,
+// and no guard at its uses; its fields hold their values before any code.
+// IN ORDER WITH CODE: an initialiser after one that ran code still runs,
+// after it -- C# gives `B = 0` after `A = Set()` the 0 even though Set
+// wrote 7 into B, and `C = A + 4` reads A as Set left it.
+using System;
+
+static class Data
+{
+    static int I = 42;
+    static long L = -7;
+    static byte B = 255;
+    static char C = 'A';
+    static bool T = true;
+    static float F = 1.5f;
+    static double D = -2.25;
+    static double NegativeZero = -0.0;
+    static string S = "hello";
+    static uint U = 3000000000;
+    static sbyte M = -1;
+
+    public static string Say()
+        => "data " + I + " " + L + " " + B + " " + C + " " + T + " " + F + " " + D + " "
+           + (1 / NegativeZero < 0 ? "-0" : "+0") + " " + S + " " + U + " " + M;
+}
+
+static class Defaults
+{
+    static int Z = 0;
+    static bool No = false;
+    static string? Nothing = null;
+    static object? Empty = null!;
+    static int[]? Table = default;
+
+    public static string Say()
+        => "defaults " + Z + " " + No + " " + Nothing + " " + (Empty == null ? "null" : "set") + " " + (Table == null ? "null" : "set");
+}
+
+static class Ordered
+{
+    static int A = Set();
+    static int B = 0;
+    static int C = A + 4;
+    static int K = 9;
+
+    static int Set()
+    {
+        B = 7;
+        K = 1;
+        return 5;
+    }
+
+    // B: reset to 0 after Set wrote 7. A: 5. K: Set wrote 1, then K = 9 ran.
+    public static string Say() => "reset by order " + B + " " + A + " " + K;
+    public static int Sum => C;
+}
+
+static class Fixed
+{
+    static readonly int R = 17;
+    static readonly string W = "text";
+
+    public static string Say() => "readonly " + R + " " + W;
+}
+
+static class AfterCode
+{
+    static int First = Three();
+    static int Second = 4;
+
+    static int Three() => 3;
+
+    public static string Say() => "after code " + First + " " + Second;
+}
+
+static class Native
+{
+    static nint Low = -2147483648;
+    static nuint High = 4294967295;
+
+    public static string Say() => "nint " + Low + " " + High;
+}
+
+static class Program
+{
+    static int Main()
+    {
+        Console.WriteLine(Data.Say());
+        Console.WriteLine(Defaults.Say());
+        Console.WriteLine(Ordered.Say());
+        Console.WriteLine(Fixed.Say());
+        Console.WriteLine(AfterCode.Say());
+        Console.WriteLine(Native.Say());
+        return Ordered.Sum == 9 ? 0 : 1;
+    }
+}

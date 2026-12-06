@@ -107,7 +107,8 @@ public static class SourceIndexBuilder
     /// - a method, or a static without an initialiser: nothing;
     /// - an instance field: its place, modifiers and type;
     /// - a constructor: that the type has one of its own;
-    /// - a static with an initialiser: that the type has some, which every
+    /// - a static with an initialiser: that the type has some that runs
+    ///   (Binder.StartupWork; one laid down as data runs nothing), which every
     ///   unit touching the type reads as whether it must be made before use
     ///   (Binder.StaticInitialisers, Lowering.TouchType) -- and, of a type
     ///   whose members are told apart, in its shape (ByMember) an array's
@@ -587,7 +588,10 @@ public static class SourceIndexBuilder
                                 }
                             }
                             if (hiding == PrivateMember.Constructor && !markedCtor) { visible.Append("ctor ; "); if (byMember) shapeText.Append("ctor ; "); markedCtor = true; }
-                            markedStatics |= hiding == PrivateMember.Initialised;
+                            // STARTUP WORK, not an initialiser as such: a private
+                            // static laid down as data (Binder.DataInitialiser) gives
+                            // the type none, and its value is its own unit's.
+                            markedStatics |= hiding == PrivateMember.Initialised && Binder.StartupWork(declarators[memberIndex]);
                             if (bodyIndex < bodies.Length && token.Pos >= bodies[bodyIndex].From)
                             {
                                 // A BODY WHOSE TEXT SAYS IT NEVER RETURNS STAYS ONE

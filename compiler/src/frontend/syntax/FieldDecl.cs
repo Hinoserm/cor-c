@@ -36,6 +36,15 @@ public sealed class FieldDecl : MemberDecl
     public StaticArray? StaticData { get; set; }
 
     /// <summary>
+    /// A STATIC'S CONSTANT VALUE, laid down in the image instead of stored at
+    /// run time (Binder.DataInitialiser): lowering writes it into the field's
+    /// word, so no step of the type's initialiser runs for it -- and a type
+    /// whose every initialiser is one has no initialiser at all, and no guard
+    /// at any use. Set in place of Init, which is then null, as StaticData.
+    /// </summary>
+    public StaticScalar? StaticConstant { get; set; }
+
+    /// <summary>
     /// A STATIC THE LINK MAY LAY DOWN MADE (Lto.Preinit): its initialiser is
     /// a step of its own (MethodDecl.PreinitField), and its storage the
     /// link's, so lowering lays none down.

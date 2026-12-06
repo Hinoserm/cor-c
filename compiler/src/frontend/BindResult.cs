@@ -915,6 +915,20 @@ public sealed partial class BindResult
 /// as their bits), doubles (float and double), or strings, null for a null
 /// element.
 /// </summary>
+/// <summary>
+/// A static's initial value laid down in the image (FieldDecl.StaticConstant,
+/// Binder.DataInitialiser): the bits of a keyword scalar -- an integer, a
+/// char or a bool in Integer, a float or a double in Real -- or a string
+/// literal's text. Its type is the field's declared keyword type (Element).
+/// </summary>
+public sealed class StaticScalar
+{
+    public required string Element { get; init; }
+    public long Integer { get; init; }
+    public double Real { get; init; }
+    public string? Text { get; init; }
+}
+
 public sealed class StaticArray
 {
     public required string Element { get; init; }
