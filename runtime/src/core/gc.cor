@@ -1331,9 +1331,8 @@ public static class Gc
         _cardsSeenTried = true;
         if (!held) GcLock.Exit();
         if (!mine) return;
-        // (Mapped with the lock let go where the caller does not hold it,
-        // to keep the lock short: the kernel's MapLazy walks and fills page
-        // tables.)
+        // (Mapped with the lock let go where the caller does not hold it:
+        // the lock is not held across a platform call that does not need it.)
         nuint seen = Platform.MapLazy((nuint)CardTableBytes);
         if (seen == 0)
         {
@@ -1345,6 +1344,17 @@ public static class Gc
         {
             nuint first = chunk >> Runtime.CardShift;
             nuint last = (HeapChunks.Limit(chunk) - 1) >> Runtime.CardShift;
+            Platform.Commit(seen + first, last - first + 1);
+        }
+        // AND A BATCH'S PAGES NOT YET MADE (HeapChunks.TakePages): mapped,
+        // their cards committed as they were mapped, listed one by one later
+        // (TakeFresh) with nothing committed then -- a batch mapped before
+        // this table was made would have its pages' records faulted in
+        // inside a stop.
+        if (HeapChunks.FreshNext > HeapChunks.FreshLow)
+        {
+            nuint first = HeapChunks.FreshLow >> Runtime.CardShift;
+            nuint last = (HeapChunks.FreshNext - 1) >> Runtime.CardShift;
             Platform.Commit(seen + first, last - first + 1);
         }
         _cardsSeen = seen;
@@ -1410,12 +1420,13 @@ public static class Gc
         if (Checking()) MakeCardsSeen(true);
     }
 
-    /// THE CARDS OF [at, at + bytes) COMMITTED, in every table (the cards,
-    /// the taken, the old cards, the checks' record): what a store
-    /// there marks is a page that is there, so a card mark never takes a
-    /// lazily committed page's fault (Platform.MapLazy) for memory the
-    /// collector knows of. Called in thread context as the heap grows by a
-    /// chunk (HeapChunks.Take, TakePages), and by a platform for memory of
+    /// THE CARDS OF [at, at + bytes) COMMITTED, in the cards, the taken and
+    /// the old cards (the checks' record is a heap chunk's alone:
+    /// CommitCardsSeen): what a store there marks is a page that is there,
+    /// so a card mark never takes a lazily committed page's fault
+    /// (Platform.MapLazy) for memory the collector knows of. Called in
+    /// thread context as the heap grows by a chunk or pages (HeapChunks.Take,
+    /// TakeOne, TakePages), and by a platform for memory of
     /// its own that holds references -- a kernel's stacks, an arena. Nothing
     /// where the tables are committed by touch anyway (Platform.Commit).
     public static void CommitCards(nuint at, nuint bytes)
@@ -18434,7 +18445,8 @@ public static class HeapChunks
     /// whether it had run, a call under each test -- an allocation's way
     /// into a collection, which made the marker a call cycle the inliner
     /// put nothing of in place (MarkRef stayed a call in every scan loop).
-    /// Nothing of the collector's is to have one.
+    /// Nothing of the collector's is to have one
+    /// (tests/integration/collector-no-type-initializers.sh).
     /// </summary>
     public static nuint FreshStamp
     {
@@ -19293,6 +19305,10 @@ public static class HeapChunks
     // THE BATCH'S PAGES NOT YET MADE: [_freshLow, _freshNext), mapped and
     // untouched, given out from the top down.
     static nuint _freshLow, _freshNext, _freshBytes;
+    /// The batch's pages not yet made, [FreshLow, FreshNext), read under the
+    /// heap lock (Gc.MakeCardsSeen).
+    internal static nuint FreshLow => _freshLow;
+    internal static nuint FreshNext => _freshNext;
 
     /// A page of the last batch not yet given out, made now -- its header
     /// written, listed, indexed -- or zero when the batch is used up. The

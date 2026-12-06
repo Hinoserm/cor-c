@@ -4064,16 +4064,19 @@ class PoolWorker : Action
 public static partial class Scheduler
 {
     // Made on first use, not at start-up: a static initialiser runs before
-    // Main, and on bare metal Main is what says where the heap is.
-    static Action?[] _ring = null!;
-    static AsyncContext?[] _ringContexts = null!;
+    // Main, and on bare metal Main is what says where the heap is. NO
+    // INITIALISER AT ALL, not even `= null!`: any one gives Scheduler a type
+    // initializer, and every read of its statics -- each Post, each timer --
+    // a test of whether it has run, with a call under it (21 of them).
+    static Action?[] _ring;
+    static AsyncContext?[] _ringContexts;
     static int _head;
     static int _count;
     static AtomicCell? _gate;
     // Set once the gate's ring and timers are made (Gate): read before them.
     static volatile int _gateReady;
 
-    static TimerEntry?[] _timers = null!;
+    static TimerEntry?[] _timers;
     static int _timerCount;
     static long _timerSequence;
 

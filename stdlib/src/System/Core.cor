@@ -939,12 +939,24 @@ public static partial class String {
     /// given text handed here is the one every later equal text gets back.
     /// Held for the life of the process, as .NET holds it.
     static Dictionary<string, string>? _interned;
-    static readonly object _internLock = new object();
+    // MADE AT THE FIRST INTERN, installed by one exchange: an initialiser
+    // (`= new object()`) gave String a type initializer, and every read of
+    // a String static anywhere -- 47 sites in a small program -- a test of
+    // whether it had run, with a call under it, for a lock only Intern takes.
+    static object? _internLock;
+
+    static object InternLock()
+    {
+        object? made = _internLock;
+        if (made is not null) return made;
+        System.Threading.Interlocked.CompareExchange(ref _internLock, new object(), null);
+        return _internLock!;
+    }
 
     public static string Intern(string str)
     {
         if (str == null) throw new ArgumentNullException("str");
-        lock (_internLock)
+        lock (InternLock())
         {
             _interned ??= new Dictionary<string, string>();
             if (_interned.TryGetValue(str, out string? held)) return held;
@@ -956,7 +968,7 @@ public static partial class String {
     public static string? IsInterned(string str)
     {
         if (str == null) throw new ArgumentNullException("str");
-        lock (_internLock)
+        lock (InternLock())
         {
             return _interned is not null && _interned.TryGetValue(str, out string? held) ? held : null;
         }
@@ -4251,8 +4263,11 @@ public static class BitConverter {
 // thing the hexadecimal and binary shapes have to know, since (-1).ToString("X")
 // is eight F's for an int and sixteen for a long.
 static class NumberFormat {
-    private static string Lower = "0123456789abcdef";
-    private static string Upper = "0123456789ABCDEF";
+    // Constants, not statics with initializers: one such initializer gave
+    // NumberFormat a type initializer, and every number formatted a test of
+    // whether it had run, with a call under it (67 sites in a small program).
+    private const string Lower = "0123456789abcdef";
+    private const string Upper = "0123456789ABCDEF";
 
     private static string Digits(ulong value, int radix, string alphabet) {
         if (value == 0) { return "0"; }
