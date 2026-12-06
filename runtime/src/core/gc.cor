@@ -734,7 +734,12 @@ public static class Gc
     // begin, BeginCards). VerifyMinor says the parent's, so a report names
     // the path that left it unread. The walked path only: under the checks
     // the pages are always walked (_pagesUnwalked is off).
+    // Made as the checks are turned on (MakeCardsSeen); a cycle uses it from
+    // its first card step only (_cardsSeenNow, BeginCards), so a table made
+    // between the steps of a stop -- which lets go of the heap lock between
+    // them (StopStep) -- is not half used by that cycle.
     static nuint _cardsSeen;
+    static nuint _cardsSeenNow;
     // THE CARDS A PAGE'S OLD BLOCKS LIE IN, a byte a card as the cards are,
     // written as each page is swept (SweepPage, SweepPageAlone): what a
     // minor cycle's snapshot read off every young page's blocks one by one
@@ -944,9 +949,9 @@ public static class Gc
                                 SayNumber("gc verify:   last completed ", _lastCompleted);
                                 SayNumber("gc verify:   concurrent ", _concurrent ? 1 : 0);
                                 SayNumber("gc verify:   rescan passes so far ", RescanPasses);
-                                // WHAT THE SNAPSHOT DID WITH THE OLD BLOCK'S CARD (_cardsSeen).
+                                // WHAT THE SNAPSHOT DID WITH THE OLD BLOCK'S CARD (_cardsSeenNow).
                                 SayNumber("gc verify:   card at the snapshot (1 set|2 young chunk|8 old there|16 kept|32 looked at; 0 not looked at) ",
-                                    _cardsSeen != 0 ? Sys.Read8(_cardsSeen + (p >> Runtime.CardShift)) : 0);
+                                    _cardsSeenNow != 0 ? Sys.Read8(_cardsSeenNow + (p >> Runtime.CardShift)) : 0);
                                 SayNumber("gc verify:   old cards byte ", _oldCards != 0 ? Sys.Read8(_oldCards + (p >> Runtime.CardShift)) : 0);
                                 SayNumber("gc verify:   old block's chunk walked this cycle ", HeapChunks.StartsCycle(chunk) == _cycle ? 1 : 0);
                                 SayNumber("gc verify:   old block's page class ", HeapChunks.PageClass(chunk));
@@ -1307,23 +1312,34 @@ public static class Gc
 
     /// THE CHECKS' RECORD OF THE CARDS (_cardsSeen), made as the checks are
     /// turned on, in thread context (StartGenerations, the VerifyMarks
-    /// setter, VerifyHeapOn, CheckFrees) and never inside a collection's
-    /// stop: a fourth table the size of the cards -- in long mode 2^37 bytes
-    /// of address space -- is not taken by a heap no check asks of. Asked
-    /// once (_cardsSeenTried): refused, the reports go without it. The
-    /// heap's chunks are committed in it under the heap lock, so a chunk
-    /// mapped meanwhile is committed either here or by CommitCards, which
-    /// sees _cardsSeen once it is set. Only heap cards are recorded
-    /// (TakeCardsSome), so the statics' are not committed.
+    /// setter, VerifyHeapOn, CheckFrees): a fourth table the size of the
+    /// cards -- in long mode 2^37 bytes of address space -- is not taken by
+    /// a heap no check asks of. A cycle takes it up at its first card step
+    /// (BeginCards, _cardsSeenNow), whenever between a stop's steps it was
+    /// made. Asked once (_cardsSeenTried, claimed under the heap lock, so
+    /// two threads turning checks on map one table); refused, it is said
+    /// and the reports go without it. The heap's chunks are committed in it
+    /// under the heap lock, so a chunk mapped meanwhile is committed either
+    /// here or as it is mapped (CommitCardsSeen, which sees _cardsSeen once
+    /// it is set). `held`: the heap has just started, under the lock
+    /// (Start, from StartGenerations).
     static void MakeCardsSeen(bool held)
     {
         if (_cardsSeenTried || Runtime.Cards == 0) return;
+        if (!held) GcLock.Enter();
+        bool mine = !_cardsSeenTried;
         _cardsSeenTried = true;
-        // (Mapped outside the heap lock where the caller does not hold it:
-        // a kernel's MapLazy takes its own range lock. `held`: the heap
-        // has just started, under the lock -- Start, from StartGenerations.)
+        if (!held) GcLock.Exit();
+        if (!mine) return;
+        // (Mapped with the lock let go where the caller does not hold it,
+        // to keep the lock short: the kernel's MapLazy walks and fills page
+        // tables.)
         nuint seen = Platform.MapLazy((nuint)CardTableBytes);
-        if (seen == 0) return;
+        if (seen == 0)
+        {
+            Runtime.WriteLiteral(2, "gc: the checks' record of the cards was refused; the reports go without it\n");
+            return;
+        }
         if (!held) GcLock.Enter();
         for (nuint chunk = HeapChunks.Newest(); chunk != 0; chunk = HeapChunks.Next(chunk))
         {
@@ -1428,7 +1444,19 @@ public static class Gc
         Platform.Commit(cards + first, last - first + 1);
         if (_taken != 0) Platform.Commit(_taken + first, last - first + 1);
         if (_oldCards != 0) Platform.Commit(_oldCards + first, last - first + 1);
-        if (_cardsSeen != 0) Platform.Commit(_cardsSeen + first, last - first + 1);
+    }
+
+    /// The checks' record of the cards (_cardsSeen) committed over a heap
+    /// chunk just mapped, under the heap lock (HeapChunks): only heap
+    /// chunks' cards are recorded (TakeCardsSome), so an arena's, a stack's
+    /// and the statics' are not committed in it (CommitCards).
+    internal static void CommitCardsSeen(nuint at, nuint bytes)
+    {
+        nuint seen = _cardsSeen;
+        if (seen == 0 || bytes == 0) return;
+        nuint first = at >> Runtime.CardShift;
+        nuint last = (at + bytes - 1) >> Runtime.CardShift;
+        Platform.Commit(seen + first, last - first + 1);
     }
 
     /// Whether the cycle about to run may be minor: there has been a major
@@ -2545,15 +2573,17 @@ public static class Gc
     {
         _cardsWhich = 0;
         _cardsOpen = false;
-        // THIS CYCLE'S RECORD ONLY (_cardsSeen): what a byte says of a card
-        // the snapshot did not look at is "nothing", not an older cycle's.
-        if (_minor && _cardsSeen != 0 && Checking())
+        // THIS CYCLE'S RECORD ONLY (_cardsSeenNow, fixed here for the
+        // cycle): what a byte says of a card the snapshot did not look at is
+        // "nothing", not an older cycle's.
+        _cardsSeenNow = _minor && Checking() ? _cardsSeen : 0;
+        if (_cardsSeenNow != 0)
         {
             for (nuint chunk = HeapChunks.Newest(); chunk != 0; chunk = HeapChunks.Next(chunk))
             {
                 nuint first = chunk >> Runtime.CardShift;
                 nuint last = (HeapChunks.Limit(chunk) - 1) >> Runtime.CardShift;
-                Sys.MemorySet(_cardsSeen + first, 0, last - first + 1);
+                Sys.MemorySet(_cardsSeenNow + first, 0, last - first + 1);
             }
         }
     }
@@ -2578,7 +2608,7 @@ public static class Gc
     {
         nuint cards = Runtime.Cards;
         long work = 0;
-        nuint seen = minor && Checking() ? _cardsSeen : 0;
+        nuint seen = minor ? _cardsSeenNow : 0;
         while (true)
         {
             nuint chunk = HeapChunks.SnapshotChunk(_cardsWhich);
@@ -8892,6 +8922,8 @@ public static class Gc
 
     /// A page mapped in Start for SayFreeShape's counts (at 2048); nothing
     /// else uses it -- the numbers are laid out in the frame (SayDigits).
+    /// Mapped up front because SayFreeShape is the out-of-memory report,
+    /// which must ask the system for nothing.
     static nuint _digits;
 
     /// Called as the allocator gives up, with the request: the platform's
@@ -8932,17 +8964,27 @@ public static class Gc
         Runtime.WriteLiteral(2, label);
         DigitLine line = default;
         nuint at = Sys.AddressOf(ref line);
-        // From the line's end back: one division by ten per digit.
+        // From the line's end back: one division by ten per digit, in the
+        // machine's word once the number fits it (on i386 a 64-bit division
+        // is a call).
         nuint fill = DigitLine.Bytes - 1;
         Sys.Write8(at + fill, 10);
-        do
+        while (n > (ulong)nuint.MaxValue)
         {
             ulong rest = n / 10;
             fill = fill - 1;
             Sys.Write8(at + fill, (byte)(48 + (n - rest * 10)));
             n = rest;
         }
-        while (n != 0);
+        nuint word = (nuint)n;
+        do
+        {
+            nuint rest = word / 10;
+            fill = fill - 1;
+            Sys.Write8(at + fill, (byte)(48 + (word - rest * 10)));
+            word = rest;
+        }
+        while (word != 0);
         if (negative)
         {
             fill = fill - 1;
@@ -8952,11 +8994,12 @@ public static class Gc
     }
 
     /// SayDigits' line, in the frame: a sign, the 20 digits of the largest
-    /// ulong and a line's end fit in its 24 bytes with one to spare.
+    /// ulong and a line's end fit in its 24 bytes with two to spare. Its
+    /// words are only ever written through its address.
     struct DigitLine
     {
         public const int Bytes = 24;
-        public ulong A, B, C;
+        public ulong Words0, Words1, Words2;
     }
 
     // The largest heap and live size any collection ended with, for SayStats.
@@ -18384,8 +18427,21 @@ public static class HeapChunks
     /// once its marks have been made ready (Gc.ResetUntrustedMarks), else
     /// NoCycle. Set by the collector; read under the heap lock by whoever
     /// lays a chunk out.
+    ///
+    /// HELD PLUS ONE (_freshStamp), so that its zero default is NoCycle and
+    /// HeapChunks has no type initializer: `= NoCycle` gave it one, and
+    /// every read of a HeapChunks static in the marker (MarkWord) tested
+    /// whether it had run, a call under each test -- an allocation's way
+    /// into a collection, which made the marker a call cycle the inliner
+    /// put nothing of in place (MarkRef stayed a call in every scan loop).
+    /// Nothing of the collector's is to have one.
     /// </summary>
-    public static nuint FreshStamp = NoCycle;
+    public static nuint FreshStamp
+    {
+        get => _freshStamp - 1;
+        set => _freshStamp = value + 1;
+    }
+    static nuint _freshStamp;
 
     /// <summary>
     /// A CHUNK LAID OUT NOW, ITS MARKS READY FOR THE CYCLE UNDER WAY: its
@@ -19186,6 +19242,7 @@ public static class HeapChunks
         }
         Maps = Maps + 1;
         Gc.CommitCards(raw, n * pageBytes);
+        Gc.CommitCardsSeen(raw, n * pageBytes);
         CheckNew(raw, n * pageBytes);
         // ONE PAGE MADE NOW, THE REST AS THEY ARE ASKED FOR (TakeFresh). A
         // page's header is a write, and on an operating system that gives
@@ -19227,6 +19284,7 @@ public static class HeapChunks
         }
         Maps = Maps + 1;
         Gc.CommitCards(raw, bytes);
+        Gc.CommitCardsSeen(raw, bytes);
         CheckNew(raw, bytes);
         MakePage(raw, bytes);
         return raw;
@@ -19726,6 +19784,7 @@ public static class HeapChunks
         _chunks = raw;
         _heapBytes = _heapBytes + (long)ask;
         Gc.CommitCards(raw, ask);
+        Gc.CommitCardsSeen(raw, ask);
         CheckNew(raw, ask);
         IndexAdd(raw);
 
