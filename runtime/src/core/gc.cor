@@ -13610,6 +13610,9 @@ public static class Gc
 
     /// `local`: the draining thread's own stack (ClaimLocal), where what it
     /// marks goes with no atomic operation, or 0 for the shared queue.
+    /// TRUE where the word may name a young block this cycle cannot name --
+    /// a newcomer, or a block of a young chunk the minor did not walk -- so
+    /// the slot it came from is carded again for the next cycle (MarkSlot).
     ///
     /// WHETHER THE BLOCK HAS A FOOTER is learnt here, where its chunk is
     /// found anyway, and travels with it: a page's block has none, so its
@@ -13627,6 +13630,7 @@ public static class Gc
         nuint block;
         nuint tail;
         nuint home = 0;
+        bool searched = false;      // found by the snapshot's chunks (OfSnapshot), which a chunk mapped since is not in
         nuint slots = _markSlots;
         if (slots != 0)
         {
@@ -13662,6 +13666,7 @@ public static class Gc
         }
         else if (_snapshots)
         {
+            searched = true;
             nuint chunk = HeapChunks.OfSnapshot(at);
             block = chunk == 0 ? 0 : SnapshotBlockIn(chunk, at);
             tail = block == 0 ? 0 : (nuint)TailIn(chunk);
@@ -13687,7 +13692,16 @@ public static class Gc
             // (MarkSlot), so the next cycle reads it when the block can be
             // named; else the card a scan consumed left the block, once its
             // chunk was walked, an ordinary young block nothing reached.
-            return _concurrent && home != 0;
+            // ONLY WHERE THE BLOCK MAY BE A YOUNG ONE A LATER CYCLE NAMES: in a
+            // minor, a chunk young now (one old as the stop began holds old
+            // blocks only, marked already -- carded, every reference into the
+            // old generation would be read again at every minor); in a major,
+            // which walks every chunk, a newcomer's. And, found by the
+            // snapshot's chunks, an address in the heap they do not hold: a
+            // chunk mapped since.
+            if (!_concurrent) return false;
+            if (home != 0) return !_minor || HeapChunks.IsYoung(home);
+            return searched && HeapChunks.InEnvelope(at);
         }
 
         // NOTHING IN A LEAF TO FOLLOW: marked and scanned at once -- its bit
@@ -13772,7 +13786,9 @@ public static class Gc
         return MarkWord(at, local);
     }
 
-    /// The word at `slot` of a heap block (or the statics) marked from, and
+    /// The word at `slot` of a heap block (or the statics) marked from (MarkRef
+    /// answers true where the block it names may be a young one this cycle
+    /// cannot name: MarkWord), and
     /// its card set again where the block it names cannot be named this
     /// cycle (MarkWord): the next cycle reads the slot when it can.
     static void MarkSlot(nuint slot, nuint local)
@@ -17976,6 +17992,11 @@ public static class HeapChunks
     static nuint _chunks;        // newest chunk first
     static nuint _floor;         // lowest block address in any chunk
     static nuint _ceiling;       // one past the highest chunk
+
+    /// Whether `at` lies between the lowest block and the end of the highest
+    /// chunk: two words read with no lock (they only widen), so a word just
+    /// past a chunk mapped a moment ago may be taken for outside.
+    public static bool InEnvelope(nuint at) => at >= _floor && at < _ceiling;
     static nuint _memo;          // the chunk the last lookup hit
     static long _heapBytes;     // every chunk's size, summed
     static long _cap;           // the most to take from the OS; 0 = no cap
