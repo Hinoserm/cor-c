@@ -910,12 +910,6 @@ public sealed partial class BindResult
 }
 
 /// <summary>
-/// A static array of constants (FieldDecl.StaticData): its element type,
-/// by keyword, and its values -- whole numbers (bool, char and the integers,
-/// as their bits), doubles (float and double), or strings, null for a null
-/// element.
-/// </summary>
-/// <summary>
 /// A static's initial value laid down in the image (FieldDecl.StaticConstant,
 /// Binder.DataInitialiser): the bits of a keyword scalar -- an integer, a
 /// char or a bool in Integer, a float or a double in Real -- or a string
@@ -929,6 +923,12 @@ public sealed class StaticScalar
     public string? Text { get; init; }
 }
 
+/// <summary>
+/// A static array of constants (FieldDecl.StaticData): its element type,
+/// by keyword, and its values -- whole numbers (bool, char and the integers,
+/// as their bits), doubles (float and double), or strings, null for a null
+/// element.
+/// </summary>
 public sealed class StaticArray
 {
     public required string Element { get; init; }

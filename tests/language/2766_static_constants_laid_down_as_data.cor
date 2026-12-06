@@ -7,6 +7,7 @@
 // readonly 17 text
 // after code 3 4
 // nint -2147483648 4294967295
+// folded as C# folds -0.0 +0 q 0
 //
 // LAID DOWN, NOT STORED (Binder.DataInitialiser, FieldDecl.StaticConstant):
 // a type whose initialisers are all constants or defaults has none to run,
@@ -92,6 +93,18 @@ static class Native
     public static string Say() => "nint " + Low + " " + High;
 }
 
+static class Folded
+{
+    // `-0` is the integer 0 before it is a double: +0.0, as C# folds it.
+    static double PlusZero = -0;
+    static double MinusZero = -0.0;
+    static string? Maybe = "q";
+    static int Written = default(int);
+
+    public static string Say()
+        => "folded as C# folds " + (1 / MinusZero < 0 ? "-0.0" : "+0.0") + " " + (1 / PlusZero < 0 ? "-0" : "+0") + " " + Maybe + " " + Written;
+}
+
 static class Program
 {
     static int Main()
@@ -102,6 +115,7 @@ static class Program
         Console.WriteLine(Fixed.Say());
         Console.WriteLine(AfterCode.Say());
         Console.WriteLine(Native.Say());
+        Console.WriteLine(Folded.Say());
         return Ordered.Sum == 9 ? 0 : 1;
     }
 }

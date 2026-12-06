@@ -591,7 +591,7 @@ public static class SourceIndexBuilder
                             // STARTUP WORK, not an initialiser as such: a private
                             // static laid down as data (Binder.DataInitialiser) gives
                             // the type none, and its value is its own unit's.
-                            markedStatics |= hiding == PrivateMember.Initialised && Binder.StartupWork(declarators[memberIndex]);
+                            if (!markedStatics && hiding == PrivateMember.Initialised) markedStatics = Binder.StartupWork(declarators[memberIndex]);
                             if (bodyIndex < bodies.Length && token.Pos >= bodies[bodyIndex].From)
                             {
                                 // A BODY WHOSE TEXT SAYS IT NEVER RETURNS STAYS ONE
@@ -765,9 +765,10 @@ public static class SourceIndexBuilder
                         // unit touching the type reads that (Lowering.TouchType).
                         // An initialised static's text is the shape's already
                         // (MemberName; a private one's above); this says so even of
-                        // a static constructor's type.
+                        // a static constructor's type. Startup work only
+                        // (Binder.StartupWork): a static laid down as data has none.
                         if (byMember && type.Members.Any(member => (member.Mods & Mods.Static) != 0
-                                && member is FieldDecl { Init: not null } or PropertyDecl { Init: not null } or MethodDecl { IsCtor: true }))
+                                && (member is MethodDecl { IsCtor: true } || Binder.StartupWork(new[] { member }))))
                             shapeText.Append("static ;");
                         // EACH MEMBER WITH THE CONSTANTS OF THE TYPE IT NAMES, and
                         // theirs: `C = P + 1`, `B(int k = P)` change with P, and a

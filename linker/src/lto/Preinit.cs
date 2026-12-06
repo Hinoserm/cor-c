@@ -509,7 +509,21 @@ public static class Preinit
                 // made them in, had it made them all at startup.
                 foreach (TypeNote note in _types.Values.OrderBy(t => t.Owner, StringComparer.Ordinal))
                 {
-                    if (!note.BeforeFieldInit || world.InitializerOf(note.Initializer) is not { Frozen: false } entry) continue;
+                    // EVERY TYPE NOT RUN SAYS WHY (--preinit-report), as every
+                    // refused one does: a type left out silently was a guard at
+                    // every use with nothing to say where to look.
+                    if (!note.BeforeFieldInit)
+                    {
+                        if (Switches.PreinitReport) world.Report.Add(note.Owner + " runs at its first touch: a static constructor is written (precise, not beforefieldinit)");
+                        continue;
+                    }
+                    if (world.InitializerOf(note.Initializer) is not { Frozen: false } entry)
+                    {
+                        if (Switches.PreinitReport)
+                            world.Report.Add(note.Owner + " runs at its first touch: " + (world.InitializerOf(note.Initializer) is null
+                                ? "its initializer '" + note.Initializer + "' is in no unit of the link" : "its initializer is frozen"));
+                        continue;
+                    }
                     world.Begin();
                     try
                     {

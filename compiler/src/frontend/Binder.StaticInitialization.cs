@@ -125,7 +125,8 @@ public sealed partial class Binder
             if (initial is null) continue;
             if (member is FieldDecl && initial is NewExpr { } made && (made.Elements is not null || made.ArraySize is not null || made.Utf8Bytes is not null)) return null;
             bool candidate = member is FieldDecl { Attributes.Count: 0 } field && field.Type.PointerDepth == 0;
-            said.Add(candidate && PreinitShape(initial) || PreinitConstant(initial) ? "init" : "code");
+            // Data (DataInitialiser) never ends the link's run, as the binder has it.
+            said.Add(candidate && PreinitShape(initial) || PreinitConstant(initial) || member is FieldDecl data && DataInitialiser(data, out _) ? "init" : "code");
         }
         return said;
     }
@@ -136,15 +137,18 @@ public sealed partial class Binder
     /// by the type's initialiser -- `value` that value, or null for the
     /// default, which needs nothing laid down at all. Judged by syntax alone,
     /// so every unit decides alike (SourceIndexBuilder: whether a private
-    /// initialiser gives the type startup work), and never where dropping the
-    /// store could drop a diagnostic:
-    /// - `default` or `default(T)`: any type;
-    /// - `null` (forgiven or not): only a type that certainly takes it -- a
-    ///   string, an object, an array, a `?` type (a named type may be a
-    ///   struct, which null is an error for);
-    /// - a literal, negated or not, for a keyword scalar or a string, by the
-    ///   rules a table's element follows (IntegerElement: in range, no integer
-    ///   suffix; a float's real needs its f, a double's none, never an m).
+    /// initialiser gives the type startup work), and never where the binder
+    /// would have said anything of the initialiser -- an error or a warning
+    /// is only said by binding it:
+    /// - a null or a default (`null`, `default`, `default(T)` with T written
+    ///   as the field's own type): forgiven (`null!`), or into a `?` type, or
+    ///   (a default) into a keyword value type -- a null into a non-nullable
+    ///   reference is a warning (CS8625), a named type may be a struct;
+    /// - a literal, negated or not, for a keyword scalar or a string (a `?`
+    ///   string too), by the rules a table's element follows (IntegerElement:
+    ///   in range, no integer suffix; a float's real needs its f, a double's
+    ///   none, never an m). `-0` is the integer 0 before it is a float's or a
+    ///   double's, as C# folds it.
     /// Whether it IS laid down is StaticInitialisersOf's: only while no earlier
     /// initialiser of the type ran code, which may have written the field.
     /// </summary>
@@ -157,11 +161,18 @@ public sealed partial class Binder
             return false;
         }
         Expr e = init;
-        while (e is SuppressExpr forgiven) e = forgiven.Operand;
+        bool forgiven = false;
+        while (e is SuppressExpr suppressed) { e = suppressed.Operand; forgiven = true; }
         TypeRef t = f.Type;
-        if (e is DefaultExpr) return true;
-        if (e is LiteralExpr { Kind: Lit.Null }) return t.ArrayRank > 0 || t.Nullable || t.Name is "string" or "object";
-        if (t.ArrayRank != 0 || t.Nullable || t.Args.Count != 0) return false;
+        bool keywordValue = t.ArrayRank == 0 && !t.Nullable && t.Args.Count == 0 && t.Name is "bool" or "char" or "byte" or "sbyte" or "short" or "ushort"
+            or "int" or "uint" or "long" or "ulong" or "nint" or "nuint" or "float" or "double";
+        if (e is DefaultExpr written)
+        {
+            if (written.Type.Name.Length != 0 && written.Type.ToString() != t.ToString()) return false;
+            return forgiven || t.Nullable || keywordValue;
+        }
+        if (e is LiteralExpr { Kind: Lit.Null }) return forgiven || t.Nullable;
+        if (t.ArrayRank != 0 || t.Args.Count != 0 || t.Nullable && t.Name != "string") return false;
         bool negative = false;
         if (e is UnaryExpr { Op: UnOp.Neg, Operand: LiteralExpr negated })
         {
@@ -186,18 +197,31 @@ public sealed partial class Binder
                 {
                     bool singleSuffix = lit.Text.EndsWith("f", StringComparison.OrdinalIgnoreCase);
                     if (lit.Text.EndsWith("m", StringComparison.OrdinalIgnoreCase) || singleSuffix != (t.Name == "float")) return false;
-                    real = lit.RealValue;
+                    real = negative ? -lit.RealValue : lit.RealValue;
+                    if (t.Name == "float") real = (float)real;
                 }
-                else if (lit.Kind == Lit.Int)
+                else if (lit.Kind is Lit.Int or Lit.Char)
                 {
-                    if (IntegerSuffix(lit.Text)) return false;
-                    // A literal past long.MaxValue is a ulong's (IntegerElement).
-                    real = lit.IntValue < 0 ? (double)(ulong)lit.IntValue : lit.IntValue;
+                    if (lit.Kind == Lit.Int && IntegerSuffix(lit.Text)) return false;
+                    // AN INTEGER CONSTANT, NEGATED AS AN INTEGER, THEN CONVERTED
+                    // ONCE to the field's type: `-0` is +0.0, and a large one is
+                    // rounded straight to a float, not through a double. A
+                    // literal past long.MaxValue is a ulong's (IntegerElement),
+                    // which no `-` applies to.
+                    bool big = lit.Kind == Lit.Int && lit.IntValue < 0;
+                    if (big && negative) return false;
+                    if (big)
+                    {
+                        ulong whole = (ulong)lit.IntValue;
+                        real = t.Name == "float" ? (float)whole : (double)whole;
+                    }
+                    else
+                    {
+                        long whole = negative ? -lit.IntValue : lit.IntValue;
+                        real = t.Name == "float" ? (float)whole : (double)whole;
+                    }
                 }
-                else if (lit.Kind == Lit.Char) real = lit.IntValue;
                 else return false;
-                if (negative) real = -real;
-                if (t.Name == "float") real = (float)real;
                 // Positive zero is the default; -0.0 has bits of its own.
                 if (BitConverter.DoubleToInt64Bits(real) != 0) value = new StaticScalar { Element = t.Name, Real = real };
                 return true;

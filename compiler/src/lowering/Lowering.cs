@@ -1191,13 +1191,19 @@ public sealed partial class Lowering
     /// </summary>
     private bool StaticConstantData(FieldSymbol f, int size)
     {
-        if (f.Owner.Decl is not TypeDecl owner
-            || owner.Members.OfType<FieldDecl>().FirstOrDefault(d => d.Name == f.Name && d.StaticConstant is not null) is not { StaticConstant: { } constant } declared)
+        if (f.Owner.Decl is not TypeDecl owner) return false;
+        // ONE LOOK AT A TYPE'S MEMBERS, not one for each of its statics (a
+        // table of registers has thousands): its constant fields by name and
+        // whether it has a static constructor.
+        if (!_staticConstants.TryGetValue(owner, out var known))
         {
-            return false;
+            Dictionary<string, FieldDecl> constants = new(StringComparer.Ordinal);
+            foreach (FieldDecl d in owner.Members.OfType<FieldDecl>()) if (d.StaticConstant is not null) constants.TryAdd(d.Name, d);
+            bool constructor = owner.Members.OfType<MethodDecl>().Any(m => (m.IsCtor && m.Mods.HasFlag(Mods.Static)) || m.Name == "StaticConstructorBody$");
+            _staticConstants[owner] = known = (constants, constructor);
         }
-        bool fixedField = declared.Mods.HasFlag(Mods.Readonly)
-            && !owner.Members.OfType<MethodDecl>().Any(m => (m.IsCtor && m.Mods.HasFlag(Mods.Static)) || m.Name == "StaticConstructorBody$");
+        if (!known.Constants.TryGetValue(f.Name, out FieldDecl? declared) || declared.StaticConstant is not { } constant) return false;
+        bool fixedField = declared.Mods.HasFlag(Mods.Readonly) && !known.Constructor;
         byte[] block = new byte[Math.Max(size, constant.Element == "string" ? _t.WordSize : 1)];
         switch (constant.Element)
         {
@@ -1213,18 +1219,22 @@ public sealed partial class Lowering
                 for (int b = 0; b < block.Length && b < 8; b++) block[b] = (byte)(constant.Integer >> (8 * b));
                 break;
         }
-        NoteStatic(StaticSymbol(f), f, ReadOnlyStatic(f) || fixedField);
+        NoteStatic(StaticSymbol(f), f, ReadOnlyStatic(f));
         DataItem holder = new(StaticSymbol(f), block)
         {
             Align = AlignFor(block.Length, _t.Align64), FromLibrary = IsLibrary(f.Owner), SystemCode = SystemCode(f.Owner), SourcePath = SourcePathOf(f),
             ReadOnly = fixedField, Volatile = f.Volatile,
-            NoReferences = constant.Element != "string",
+            // Out of the collector's roots only where the word can never be
+            // an address (NeverAddress): a long or a nint may be made one later.
+            NoReferences = constant.Element != "string" && NeverAddress(f.Type),
             SourceFile = declared.File, Line = declared.Line, Display = f.Owner.Name + "." + f.Name,
         };
         if (constant.Text is string text) holder.Relocs.Add(new DataReloc(0, InternString(text), 0));
         _m.Data.Add(holder);
         return true;
     }
+
+    private readonly Dictionary<TypeDecl, (Dictionary<string, FieldDecl> Constants, bool Constructor)> _staticConstants = new(ReferenceEqualityComparer.Instance);
 
     private readonly Dictionary<string, string> _utf8Data = new(StringComparer.Ordinal);
 
