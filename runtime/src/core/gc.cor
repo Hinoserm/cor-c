@@ -757,7 +757,12 @@ public static class Gc
     /// cycle) asked for by a program rather than the platform: a kernel sets
     /// it from its command line (gc.verify=1). Read at every collection, so
     /// it may be set after the heap started.
-    public static bool VerifyMarks;
+    public static bool VerifyMarks
+    {
+        get => _verifyMarks;
+        set { _verifyMarks = value; if (value) MakeCardsSeen(false); }
+    }
+    static bool _verifyMarks;
 
     /// The reports the checks of marking have made (VerifyMinor, VerifyMajor,
     /// VerifyNewcomers, VerifyStopBlock), a test's to read: 0 when nothing
@@ -1300,6 +1305,38 @@ public static class Gc
         return false;
     }
 
+    /// THE CHECKS' RECORD OF THE CARDS (_cardsSeen), made as the checks are
+    /// turned on, in thread context (StartGenerations, the VerifyMarks
+    /// setter, VerifyHeapOn, CheckFrees) and never inside a collection's
+    /// stop: a fourth table the size of the cards -- in long mode 2^37 bytes
+    /// of address space -- is not taken by a heap no check asks of. Asked
+    /// once (_cardsSeenTried): refused, the reports go without it. The
+    /// heap's chunks are committed in it under the heap lock, so a chunk
+    /// mapped meanwhile is committed either here or by CommitCards, which
+    /// sees _cardsSeen once it is set. Only heap cards are recorded
+    /// (TakeCardsSome), so the statics' are not committed.
+    static void MakeCardsSeen(bool held)
+    {
+        if (_cardsSeenTried || Runtime.Cards == 0) return;
+        _cardsSeenTried = true;
+        // (Mapped outside the heap lock where the caller does not hold it:
+        // a kernel's MapLazy takes its own range lock. `held`: the heap
+        // has just started, under the lock -- Start, from StartGenerations.)
+        nuint seen = Platform.MapLazy((nuint)CardTableBytes);
+        if (seen == 0) return;
+        if (!held) GcLock.Enter();
+        for (nuint chunk = HeapChunks.Newest(); chunk != 0; chunk = HeapChunks.Next(chunk))
+        {
+            nuint first = chunk >> Runtime.CardShift;
+            nuint last = (HeapChunks.Limit(chunk) - 1) >> Runtime.CardShift;
+            Platform.Commit(seen + first, last - first + 1);
+        }
+        _cardsSeen = seen;
+        if (!held) GcLock.Exit();
+    }
+
+    static bool _cardsSeenTried;
+
     static void StartGenerations()
     {
         _verifyGenerations = Platform.VerifyGenerations();
@@ -1354,6 +1391,7 @@ public static class Gc
             CommitCards(chunk, HeapChunks.End(chunk) - chunk);
         }
         CommitCards(Sys.DataStart(), Sys.DataEnd() - Sys.DataStart());
+        if (Checking()) MakeCardsSeen(true);
     }
 
     /// THE CARDS OF [at, at + bytes) COMMITTED, in every table (the cards,
@@ -2507,29 +2545,6 @@ public static class Gc
     {
         _cardsWhich = 0;
         _cardsOpen = false;
-        // THE RECORD MADE AT THE FIRST CHECKED MINOR CYCLE (_cardsSeen): a
-        // fourth table the size of the cards -- in long mode 2^37 bytes of
-        // address space -- is not taken by a heap no check asks of, and the
-        // checks may be turned on after the heap starts (Gc.VerifyMarks). What
-        // the cards already cover is committed in it now (CommitCards does
-        // the rest); refused, the reports go without the record.
-        if (_minor && _cardsSeen == 0 && Runtime.Cards != 0 && Checking())
-        {
-            nuint seen = Platform.MapLazy((nuint)CardTableBytes);
-            if (seen != 0)
-            {
-                for (nuint chunk = HeapChunks.Newest(); chunk != 0; chunk = HeapChunks.Next(chunk))
-                {
-                    nuint first = chunk >> Runtime.CardShift;
-                    nuint last = (HeapChunks.Limit(chunk) - 1) >> Runtime.CardShift;
-                    Platform.Commit(seen + first, last - first + 1);
-                }
-                nuint low = Sys.DataStart() >> Runtime.CardShift;
-                nuint high = (Sys.DataEnd() - 1) >> Runtime.CardShift;
-                Platform.Commit(seen + low, high - low + 1);
-                _cardsSeen = seen;
-            }
-        }
         // THIS CYCLE'S RECORD ONLY (_cardsSeen): what a byte says of a card
         // the snapshot did not look at is "nothing", not an older cycle's.
         if (_minor && _cardsSeen != 0 && Checking())
@@ -8875,14 +8890,17 @@ public static class Gc
         SayNumber("gc:   live bytes ", _liveBytes);
     }
 
-    /// A label and a number on standard error without allocating: the
-    /// digits are written into a fixed buffer on the stack of static data.
-    static nuint _digits;           // a page mapped in Start: SayFreeShape's counts at 2048; the digits are said from the frame (SayDigits)
+    /// A page mapped in Start for SayFreeShape's counts (at 2048); nothing
+    /// else uses it -- the numbers are laid out in the frame (SayDigits).
+    static nuint _digits;
 
     /// Called as the allocator gives up, with the request: the platform's
     /// own account of where the heap went. It must allocate nothing.
     public static nuint OutOfMemoryHook;
 
+    /// A label and a number on standard error, allocating nothing and
+    /// taking no lock (SayDigits): said inside collections and with
+    /// interrupts off.
     internal static void SayNumber(string label, long value)
     {
         SayDigits(label, value < 0 ? 0 - (ulong)value : (ulong)value, value < 0);
@@ -8901,40 +8919,44 @@ public static class Gc
         SayDigits(label, value, false);
     }
 
-    // NOTHING SHARED: the digits go out a word at a time through a word of
-    // this frame, as Runtime.WriteLiteral's characters do. In one page they
-    // were each report's and every thread's at once -- a refused array store
-    // said on one thread while the collector reported on another wrote over
-    // each other's digits -- and before the page was mapped a label went out
-    // with no number and no line's end.
+    // NOTHING SHARED, AND ONE WRITE: the sign, the digits and the line's end
+    // are laid out in this frame (DigitLine) and go out in one write after
+    // the label. In one shared page they were each report's and every
+    // thread's at once -- a refused array store said on one thread while the
+    // collector reported on another wrote over each other's digits -- and
+    // before the page was mapped a label went out with no number and no
+    // line's end. Two threads' reports may still meet between a label and
+    // its number, never inside the number.
     static void SayDigits(string label, ulong n, bool negative)
     {
         Runtime.WriteLiteral(2, label);
-        nuint word = 0;
-        nuint at = Sys.AddressOf(ref word);
-        nuint fill = 0;
+        DigitLine line = default;
+        nuint at = Sys.AddressOf(ref line);
+        // From the line's end back: one division by ten per digit.
+        nuint fill = DigitLine.Bytes - 1;
+        Sys.Write8(at + fill, 10);
+        do
+        {
+            ulong rest = n / 10;
+            fill = fill - 1;
+            Sys.Write8(at + fill, (byte)(48 + (n - rest * 10)));
+            n = rest;
+        }
+        while (n != 0);
         if (negative)
         {
-            Sys.Write8(at, 45);
-            fill = 1;
+            fill = fill - 1;
+            Sys.Write8(at + fill, 45);
         }
-        // The highest power of ten in the number, then each digit from it down.
-        ulong scale = 1;
-        while (n / scale >= 10) scale = scale * 10;
-        while (true)
-        {
-            Sys.Write8(at + fill, (byte)(48 + (n / scale) % 10));
-            fill = fill + 1;
-            if (fill == WordSize.Bytes)
-            {
-                Platform.WriteBytes(2, at, fill);
-                fill = 0;
-            }
-            if (scale == 1) break;
-            scale = scale / 10;
-        }
-        if (fill != 0) Platform.WriteBytes(2, at, fill);
-        Runtime.WriteLiteral(2, "\n");
+        Platform.WriteBytes(2, at + fill, DigitLine.Bytes - fill);
+    }
+
+    /// SayDigits' line, in the frame: a sign, the 20 digits of the largest
+    /// ulong and a line's end fit in its 24 bytes with one to spare.
+    struct DigitLine
+    {
+        public const int Bytes = 24;
+        public ulong A, B, C;
     }
 
     // The largest heap and live size any collection ended with, for SayStats.
@@ -10325,6 +10347,7 @@ public static class Gc
         }
         FastPathsChanged();
         GcLock.Exit();
+        MakeCardsSeen(false);
     }
 
     /// The checked mode for the compiler's FIELD frees alone (FreeField ->
@@ -11746,6 +11769,7 @@ public static class Gc
     {
         VerifyHeap = true;
         CheckHeapOn();
+        MakeCardsSeen(false);
     }
 
     static void VerifyStop(long reportsBefore)
@@ -13672,8 +13696,8 @@ public static class Gc
             // mark began (HeapChunks.Whole), so a heap word out there is in a
             // chunk mapped since, whose blocks this cycle cannot name.
             if (!InWindow(at)) return _concurrent && HeapChunks.InEnvelope(at);
-            // (MarkCalls: the words MarkWord looks a chunk up for; a null
-            // MarkRef answers first in long mode is not one.)
+            // (MarkCalls: the words MarkWord looks a chunk up for; a null,
+            // which MarkRef answers first, is not one.)
             if (CountMarks) MarkCalls = MarkCalls + 1;
             nuint chunk = Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes);
             block = 0;
@@ -13825,13 +13849,13 @@ public static class Gc
         // here, so that this stays small enough to be put in place in the
         // scan loops (InWindow's test written out made it too big on
         // x86-64), and MarkWord says of a word outside the window (a chunk
-        // mapped since). NULL FIRST in long mode, most of the words a scan
-        // meets: the window where the heap is does not cover address 0, and
-        // a null would go on to MarkWord's call (on i386 the table answers
-        // it with its one load, as before).
-#if TARGET_64BIT
+        // mapped since). NULL FIRST, most of the words a scan meets, on both
+        // targets: in long mode the window does not cover address 0, and
+        // where the table is off (_markSlots 0: the snapshot not whole, the
+        // references being noted, on i386 as in long mode) a null would go on
+        // to MarkWord's call; with the table on, the compare is cheaper than
+        // the table's load it saves.
         if (at == 0) return false;
-#endif
         if (slots != 0 && InWindow(at) && Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0) return false;
         return MarkWord(at, local);
     }
