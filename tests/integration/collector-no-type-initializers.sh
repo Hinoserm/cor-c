@@ -20,8 +20,10 @@ for target in x86 x86-64; do
     "$corc" --lib-root "$root" compile --target "$target" tests/language/2435_the_stop_in_steps_loses_no_object.cor -o "$work/$target" 2> "$work/$target.log" \
         || { cat "$work/$target.log"; fail "test 2435 did not compile for $target"; }
     objdump -d --no-show-raw-insn "$work/$target" > "$work/$target.s"
-    # Each call or tail jump to a symbol, under the function it is in.
-    awk '/^[0-9a-f]+ <.*>:$/ { fn = $2; next } /\t(call|jmp)[a-z]* +[0-9a-f]+ </ { print fn, $NF }' "$work/$target.s" > "$work/$target.calls"
+    # Each call or tail jump to ANOTHER FUNCTION'S START, as "caller callee":
+    # a jump to a label of a function's own (<fn+0x..>) is no call.
+    awk '/^[0-9a-f]+ <.*>:$/ { fn = substr($2, 1, length($2) - 1); next }
+         /\t(call|jmp)[a-z]* +[0-9a-f]+ </ { if (index($NF, "+") == 0) print fn, $NF }' "$work/$target.s" > "$work/$target.calls"
     # NOT A PASS BY SEEING NOTHING: the collector's functions, and at least
     # one scan loop, are there to be looked at by the names the checks below
     # use. (Which scan loops stand as functions of their own is the
@@ -36,7 +38,7 @@ for target in x86 x86-64; do
     fi
     # MarkRef put in place wherever it is called -- the scan loops, and
     # whatever a scan loop was put in place in: no call of it anywhere.
-    if grep -F 'm_Gc_MarkRef_' "$work/$target.calls" > "$work/$target.markref"; then
+    if awk '$2 ~ /^<m_Gc_MarkRef_/' "$work/$target.calls" | grep . > "$work/$target.markref"; then
         cat "$work/$target.markref"; fail "MarkRef is called, not put in place ($target)"
     fi
     "$work/$target" > "$work/$target.run" 2>&1 || { cat "$work/$target.run"; fail "test 2435 did not run for $target"; }
