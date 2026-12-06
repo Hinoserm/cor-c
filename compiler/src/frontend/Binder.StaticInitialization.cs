@@ -141,7 +141,7 @@ public sealed partial class Binder
     /// would have said anything of the initialiser -- an error or a warning
     /// is only said by binding it:
     /// - a null or a default (`null`, `default`, `default(T)` with T written
-    ///   as the field's own type): forgiven (`null!`), or into a `?` type, or
+    ///   as the field's own type): forgiven (`null!`, `default!`), or into a `?` type, or
     ///   (a default) into a keyword value type -- a null into a non-nullable
     ///   reference is a warning (CS8625), a named type may be a struct;
     /// - a literal, negated or not, for a keyword scalar or a string (a `?`
