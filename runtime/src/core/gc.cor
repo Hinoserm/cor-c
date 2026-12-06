@@ -788,14 +788,15 @@ public static class Gc
     /// from its command line (gc.checkoldcards=1).
     public static bool CheckOldCards;
 
-    // THE FREE JOURNAL (gc.freejournal=1), best-effort -- one slot an address,
-    // the last free written there, two plain stores from whichever thread
-    // frees: every block a sweep frees, and
+    // THE FREE JOURNAL (gc.freejournal=1): every block a sweep frees, and
     // every one freed by hand, written down by its address -- the cycle,
     // whether it was minor, concurrent, or a free by hand -- so that a
     // block found free under a live reference says which collection took
     // it (FreedAt). A table of JournalSlots address and word pairs, mapped
     // once as it is turned on: nothing is asked for while a sweep runs.
+    // BEST-EFFORT: a slot is the address's hash (blocks 512 KB apart share
+    // one, the later free replacing the earlier), and its pair is two plain
+    // stores from whichever thread frees.
     const int JournalSlots = 65536;
     static nuint _journalAddr, _journalInfo;
 
@@ -10017,6 +10018,7 @@ public static class Gc
                 Runtime.SayTrace(2, Sys.FramePointer());
             }
             // Not a chunk the sweep or the recycling walk may still step onto (ReleaseChunk).
+            NoteFreed(block, 2);
             ReleaseChunk(whole, GuardReleases, true);
             GcLock.Exit();
             return;
@@ -10064,6 +10066,7 @@ public static class Gc
             && block >= HeapChunks.First(_current))
         {
             ZeroWords(block, _bump);
+            NoteFreed(block, 2);
             _bump = block;
             // Its bit cleared with the end lowered over it (HeapChunks.SetEnd).
             SyncEnd();
@@ -10526,6 +10529,7 @@ public static class Gc
         }
         if (owning != 0 && !IsCurrentChunk(owning) && block == HeapChunks.First(owning) && block + size == HeapChunks.Limit(owning))
         {
+            NoteFreed(block, 2);
             ReleaseChunk(owning, GuardReleases, true);
             return;
         }

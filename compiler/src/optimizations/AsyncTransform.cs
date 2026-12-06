@@ -391,7 +391,9 @@ public static class AsyncTransform
         // THE BODY'S OWN RETURNS, found before the split adds the returns that
         // end an invocation to be resumed: at these the method has finished,
         // and its saved registers are emptied below.
-        List<Instr> completions = f.Blocks.SelectMany(b => b.Instrs).Where(i => i.Op == Opcode.Ret).ToList();
+        // An exception that leaves the method (an iterator's failure ends in an
+        // unwind, an async body's in its catch-all's return) finishes it too.
+        List<Instr> completions = f.Blocks.SelectMany(b => b.Instrs).Where(i => i.Op is Opcode.Ret or Opcode.Unwind).ToList();
 
         // ---- split each suspension into a save and a resumption ------------------
         Block originalEntry = f.Entry;
@@ -495,20 +497,30 @@ public static class AsyncTransform
         // was laid at: kept by the machine's whole-word scan, and taken by the
         // checks for an old block's lost mark. Not at the returns the split
         // made, whose invocation is resumed from these very fields.
-        if (regField.Count > 0)
+        // Only what may be an address: a number or a float names no block.
+        List<int> emptied = regField.Where(p => p.Key.Type == word).Select(p => p.Value).OrderBy(x => x).ToList();
+        if (emptied.Count > 0)
         {
             foreach (Instr ret in completions)
             {
                 (Block cb, int c) = Locate(f, ret);
                 List<Instr> empty = new();
-                foreach ((VReg v, int field) in regField.OrderBy(p => p.Value))
+                // SHADED FIRST, as a save is (Runtime.ShadeObject): a reference
+                // reloaded from a field after the thread's stack copy, and
+                // stored on into an object the mark has scanned, is found only
+                // in that field until the marker reads the machine -- zeroed
+                // unshaded, it was lost to a concurrent mark.
+                if (shade is not null)
                 {
-                    // Only what may be an address: a number or a float names no block.
-                    if (v.Type != word) continue;
+                    VReg held = Escape.Word(f, empty, machine, ret.Line, "shadep");
+                    empty.Add(new Instr { Op = Opcode.Call, Callee = shade, Operands = { RegOperand.Of(held) }, Line = ret.Line });
+                }
+                foreach (int field in emptied)
+                {
                     empty.Add(new Instr
                     {
-                        Op = Opcode.Store, Size = v.Type.Bytes(), Offset = field,
-                        Operands = { RegOperand.Of(machine), new ImmOperand(0, v.Type) },
+                        Op = Opcode.Store, Size = word.Bytes(), Offset = field, Line = ret.Line,
+                        Operands = { RegOperand.Of(machine), new ImmOperand(0, word) },
                     });
                 }
                 cb.Instrs.InsertRange(c, empty);
