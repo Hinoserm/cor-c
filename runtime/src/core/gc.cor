@@ -7223,7 +7223,9 @@ public static class Gc
                 // (Written down for this cycle's roots where there is a
                 // table to write it in: an owned page is no snapshot's to
                 // walk, and its damaged slot is found here or not at all.)
-                else NoteDamaged(page, at, size, word);
+                // (Nowhere to write it -- no table yet and no lock held to map
+                // one, or the table full: counted, DamagedUnread.)
+                else if (!NoteDamaged(page, at, size, word)) DamagedUnread = DamagedUnread + 1;
                 at = at + size;
             }
         }
