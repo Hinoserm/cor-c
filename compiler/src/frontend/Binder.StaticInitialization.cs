@@ -152,10 +152,13 @@ public sealed partial class Binder
     /// Whether it IS laid down is StaticInitialisersOf's: only while no earlier
     /// initialiser of the type ran code, which may have written the field.
     /// </summary>
-    internal static bool DataInitialiser(FieldDecl f, out StaticScalar? value)
+    internal static bool DataInitialiser(FieldDecl f, out StaticScalar? value) => DataInitialiser(f, f.Init, out value);
+
+    /// <summary>DataInitialiser of `init` as the field's initialiser (the binder holds it apart once Init is cleared).</summary>
+    internal static bool DataInitialiser(FieldDecl f, Expr? written, out StaticScalar? value)
     {
         value = null;
-        if (f.Init is not { } init || (f.Mods & Mods.Static) == 0 || (f.Mods & Mods.Const) != 0
+        if (written is not { } init || (f.Mods & Mods.Static) == 0 || (f.Mods & Mods.Const) != 0
             || f.Attributes.Count > 0 || f.FixedSize is not null || f.Type.PointerDepth != 0)
         {
             return false;
@@ -166,10 +169,11 @@ public sealed partial class Binder
         TypeRef t = f.Type;
         bool keywordValue = t.ArrayRank == 0 && !t.Nullable && t.Args.Count == 0 && t.Name is "bool" or "char" or "byte" or "sbyte" or "short" or "ushort"
             or "int" or "uint" or "long" or "ulong" or "nint" or "nuint" or "float" or "double";
-        if (e is DefaultExpr written)
+        if (e is DefaultExpr given)
         {
-            if (written.Type.Name.Length != 0 && written.Type.ToString() != t.ToString()) return false;
-            return forgiven || t.Nullable || keywordValue;
+            if (given.Type.Name.Length != 0 && given.Type.ToString() != t.ToString()) return false;
+            // `default!` is a DefaultExpr forgiven, not a SuppressExpr (Parser).
+            return forgiven || given.Forgiven || t.Nullable || keywordValue;
         }
         if (e is LiteralExpr { Kind: Lit.Null }) return forgiven || t.Nullable;
         if (t.ArrayRank != 0 || t.Args.Count != 0 || t.Nullable && t.Name != "string") return false;

@@ -2,7 +2,7 @@
 // expect-exit: 0
 // expect-output:
 // data 42 -7 255 A True 1.5 -2.25 -0 hello 3000000000 -1
-// defaults 0 False  null null
+// defaults 0 False  null null null
 // reset by order 0 5 9
 // readonly 17 text
 // after code 3 4
@@ -43,9 +43,10 @@ static class Defaults
     static string? Nothing = null;
     static object? Empty = null!;
     static int[]? Table = default;
+    static string Forgiven = default!;
 
     public static string Say()
-        => "defaults " + Z + " " + No + " " + Nothing + " " + (Empty == null ? "null" : "set") + " " + (Table == null ? "null" : "set");
+        => "defaults " + Z + " " + No + " " + Nothing + " " + (Empty == null ? "null" : "set") + " " + (Table == null ? "null" : "set") + " " + (Forgiven == null ? "null" : "set");
 }
 
 static class Ordered

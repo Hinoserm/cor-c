@@ -517,13 +517,9 @@ public static class Preinit
                         if (Switches.PreinitReport) world.Report.Add(note.Owner + " runs at its first touch: a static constructor is written (precise, not beforefieldinit)");
                         continue;
                     }
-                    if (world.InitializerOf(note.Initializer) is not { Frozen: false } entry)
-                    {
-                        if (Switches.PreinitReport)
-                            world.Report.Add(note.Owner + " runs at its first touch: " + (world.InitializerOf(note.Initializer) is null
-                                ? "its initializer '" + note.Initializer + "' is in no unit of the link" : "its initializer is frozen"));
-                        continue;
-                    }
+                    // FROZEN: made already, inside an earlier type's run (Commit),
+                    // and said "made at the link" there.
+                    if (world.InitializerOf(note.Initializer) is not { Frozen: false } entry) continue;
                     world.Begin();
                     try
                     {

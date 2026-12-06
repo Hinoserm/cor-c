@@ -4702,7 +4702,10 @@ public sealed partial class Binder
                 dataRun = false;
                 continue;
             }
-            if (!PreinitConstant(initial)) candidates = false;
+            // DATA NEVER ENDS THE LINK'S RUN, stored or laid down: it reads
+            // nothing, so no later field can be seen through it -- one rule
+            // with InitialiserClasses, which every other unit reads.
+            if (!PreinitConstant(initial) && !(m is FieldDecl stored && DataInitialiser(stored, initial, out _))) candidates = false;
             dataRun = false;
 
             // EACH INITIALISER ITS OWN SCOPE, as C# has it: two of them that
