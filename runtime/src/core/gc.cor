@@ -2392,14 +2392,14 @@ public static class Gc
                     nuint end = at + RootsBetweenYields * WordSize.Bytes;
                     if (end > to || end < at) end = to;
                     if (stack) ScanRoots(at, end);
-                    else ScanRange(at, end);
+                    else ScanRootRange(at, end);
                     at = end;
                     if (at < to) Sys.Call(YieldHook, 0, 0, 0);
                 }
                 return;
             }
             if (stack) ScanRoots(from, to);
-            else ScanRange(from, to);
+            else ScanRootRange(from, to);
             return;
         }
         nuint p = (from + WordSize.Bytes - 1) & ~(nuint)(WordSize.Bytes - 1);
@@ -3036,7 +3036,7 @@ public static class Gc
             nuint bits = (nuint)Sys.Read32(map + (1 + index / 32) * 4) & 0xFFFFFFFF;
             if (((bits >> (int)(index & 31)) & 1) != 0)
             {
-                MarkSlot(payload + index * w, local);
+                if (MarkRef(Sys.ReadAddress(payload + index * w), local)) Recard(payload + index * w);
             }
             index = index + 1;
         }
@@ -7229,6 +7229,7 @@ public static class Gc
             bool marked = marks != 0 && (word & FlagFree) == 0 && HeapChunks.TestBit(page, marks, block);
             if ((word & FlagFree) == 0 && (marked || _concurrent && Newcomer(page, block, word)))
             {
+                if (!marked && Checking() && !HeapChunks.IsYoung(page)) SayOldNewcomer(page, block, word);
                 if (_verify && !_minor && marked)
                 {
                     CheckDangling(block, size);
@@ -8985,7 +8986,7 @@ public static class Gc
         // Expected 0 (ResetUntrustedMarks, StampFresh): a chunk a marker had
         // to make ready itself, the claim others wait out.
         SayNumber("gc: chunks made ready by a marker ", LazyClaims);
-        // Slots whose block a cycle could not name, carded for the next (MarkSlot).
+        // Slots whose block a cycle could not name, carded for the next (Recard).
         SayNumber("gc: slots carded again ", Recarded);
         SayNumber("gc: given up, no snapshot ", GaveUpNoSnapshot);
         SayNumber("gc: given up, stop list overflowed ", GaveUpStopList);
@@ -13591,7 +13592,7 @@ public static class Gc
 
         if (Runtime.Marking == 2)
         {
-            ScanRange(start, end);
+            ScanRootRange(start, end);
             RegisteredMidMark = RegisteredMidMark + 1;
         }
 
@@ -13612,7 +13613,7 @@ public static class Gc
     /// marks goes with no atomic operation, or 0 for the shared queue.
     /// TRUE where the word may name a young block this cycle cannot name --
     /// a newcomer, or a block of a young chunk the minor did not walk -- so
-    /// the slot it came from is carded again for the next cycle (MarkSlot).
+    /// the slot it came from is carded again for the next cycle (Recard).
     ///
     /// WHETHER THE BLOCK HAS A FOOTER is learnt here, where its chunk is
     /// found anyway, and travels with it: a page's block has none, so its
@@ -13689,16 +13690,18 @@ public static class Gc
             // cycle did not walk (BeginChunk walks the young ones only),
             // which no start bit tells -- kept by the sweep (Newcomer) and
             // marked by no one. The caller's slot is carded again
-            // (MarkSlot), so the next cycle reads it when the block can be
+            // (Recard), so the next cycle reads it when the block can be
             // named; else the card a scan consumed left the block, once its
             // chunk was walked, an ordinary young block nothing reached.
-            // ONLY WHERE THE BLOCK MAY BE A YOUNG ONE A LATER CYCLE NAMES: in a
-            // minor, a chunk young now (one old as the stop began holds old
-            // blocks only, marked already -- carded, every reference into the
-            // old generation would be read again at every minor); in a major,
-            // which walks every chunk, a newcomer's. And, found by the
-            // snapshot's chunks, an address in the heap they do not hold: a
-            // chunk mapped since.
+            // Only where the block may be a young one a later cycle names. In a
+            // minor: a chunk young now (one old as the stop began holds old
+            // blocks only, marked already; carded, every reference into the
+            // old generation would be read again at every minor). In a major,
+            // which walks every chunk: any word in a chunk naming no block --
+            // a newcomer's, or a number, which the next minor lets go. Found
+            // by the snapshot's chunks (the table off): an address in the
+            // heap's envelope they do not hold, a chunk mapped since -- or a
+            // mapping between chunks, carded for nothing.
             if (!_concurrent) return false;
             if (home != 0) return !_minor || HeapChunks.IsYoung(home);
             return searched && HeapChunks.InEnvelope(at);
@@ -13776,28 +13779,31 @@ public static class Gc
 
     /// A word of a block being scanned, marked from: those that lie in no
     /// chunk -- null above all -- turned away by one load before the call.
+    /// True where the word may name a young block this cycle cannot name
+    /// (MarkWord), for the caller to card its slot again (Recard).
     static bool MarkRef(nuint at, nuint local)
     {
         nuint slots = _markSlots;
-        if (slots != 0 && (!InWindow(at) || Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0))
+        if (slots != 0)
         {
-            return false;
+            // OUTSIDE THE TABLE'S WINDOW (long mode): the table was whole as the
+            // mark began (HeapChunks.Whole), so a heap word out there is in a
+            // chunk mapped since -- whose blocks this cycle cannot name.
+            if (!InWindow(at)) return _concurrent && HeapChunks.InEnvelope(at);
+            if (Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0) return false;
         }
         return MarkWord(at, local);
     }
 
-    /// The word at `slot` of a heap block (or the statics) marked from (MarkRef
-    /// answers true where the block it names may be a young one this cycle
-    /// cannot name: MarkWord), and
-    /// its card set again where the block it names cannot be named this
-    /// cycle (MarkWord): the next cycle reads the slot when it can.
-    static void MarkSlot(nuint slot, nuint local)
-    {
-        if (MarkRef(Sys.ReadAddress(slot), local)) Recard(slot);
-    }
-
-    /// Slots carded again for blocks a cycle could not name (MarkSlot).
+    /// Slots carded again for blocks a cycle could not name (Recard).
     public static long Recarded;
+
+    /// THE CARD OF A SLOT WHOSE BLOCK THIS CYCLE COULD NOT NAME, set again:
+    /// where the word a scan read from it may name a young block the cycle
+    /// cannot name (MarkRef, MarkWord), the next cycle reads the slot when it
+    /// can. Called by the scans of a heap block's or a card's words after
+    /// MarkRef answers true -- MarkRef put in place in each loop, so a null
+    /// word costs its one load and compare as before.
 
     static void Recard(nuint slot)
     {
@@ -13945,6 +13951,27 @@ public static class Gc
 
     static long _markBitReports;
     static long _unscannedReports;
+    static long _oldNewcomerReports;
+
+    /// <summary>
+    /// A NEWCOMER KEPT IN A CHUNK NOT YOUNG: what the marks' carding again
+    /// rests on (MarkWord) -- every block handed out makes its chunk young
+    /// first (YoungAt, SetYoung), so a block the mark could not name lies in
+    /// a young chunk, whose slots pointing at it are carded again. A
+    /// newcomer the sweep keeps in a chunk not young is an allocation path
+    /// that forgot it: its referents' cards may be consumed for good.
+    /// </summary>
+    static void SayOldNewcomer(nuint chunk, nuint block, nuint word)
+    {
+        if (_oldNewcomerReports >= 8) return;
+        _oldNewcomerReports = _oldNewcomerReports + 1;
+        _verifyReports = _verifyReports + 1;
+        SayNumber("gc verify old newcomer: a newcomer kept in a chunk not young ", block);
+        SayNumber("gc verify old newcomer:   header ", word);
+        SayNumber("gc verify old newcomer:   chunk ", chunk);
+        SayNumber("gc verify old newcomer:   page class ", HeapChunks.PageClass(chunk));
+        SayNumber("gc verify old newcomer:   cycle ", _cycle);
+    }
 
     /// Whether the checks of marking and the heap run (gc.verify and the like).
     static bool Checking() => _verify || _verifyGenerations || VerifyMarks || VerifyHeap;
@@ -14317,8 +14344,26 @@ public static class Gc
         }
     }
 
+    /// A RANGE OF ROOTS, every word-aligned word of [from, to) marked from with
+    /// no card set again (ScanRange's Recard): roots read whole at every
+    /// cycle -- the statics where their cards are not read, a registered
+    /// range -- are read again anyway, and a stop block's every card is set
+    /// after its scan (CardsOver).
+    static void ScanRootRange(nuint from, nuint to)
+    {
+        const int w = WordSize.Bytes;
+        nuint p = (from + w - 1) & ~(nuint)(w - 1);
+        while (p < to)
+        {
+            MarkRef(Sys.ReadAddress(p), 0);
+            p = p + w;
+        }
+    }
+
     /// Every word-aligned word of [from, to) marked from, as a reference may
-    /// be any of them; `local` as ScanBlock's.
+    /// be any of them; `local` as ScanBlock's. A heap block's or a card's
+    /// words: a slot whose block the cycle cannot name is carded again
+    /// (Recard).
     static void ScanRange(nuint from, nuint to, nuint local = 0)
     {
         const int w = WordSize.Bytes;
@@ -14326,7 +14371,7 @@ public static class Gc
 
         while (p < to)
         {
-            MarkSlot(p, local);
+            if (MarkRef(Sys.ReadAddress(p), local)) Recard(p);
             p = p + w;
         }
     }
@@ -14396,7 +14441,7 @@ public static class Gc
             {
                 if ((bits & 1) != 0 && at + w <= end)
                 {
-                    MarkSlot(at, local);
+                    if (MarkRef(Sys.ReadAddress(at), local)) Recard(at);
                 }
                 bits = bits >> 1;
                 at = at + w;
@@ -17704,6 +17749,8 @@ public static class Gc
                 {
                     if (_heapCheck && (word & FlagFree) == 0) CheckGuard(block, "a chunk's sweep");
                     bool marked = marks != 0 && (word & FlagFree) == 0 && HeapChunks.TestBit(chunk, marks, block);
+                    if (!marked && (word & FlagFree) == 0 && Checking() && _concurrent && Newcomer(chunk, block, word) && !HeapChunks.IsYoung(chunk))
+                        SayOldNewcomer(chunk, block, word);
                     if (!marked && !(_concurrent && Newcomer(chunk, block, word)))
                     {
                         // A free block a minor sweep meets is still on the free
@@ -17994,8 +18041,11 @@ public static class HeapChunks
     static nuint _ceiling;       // one past the highest chunk
 
     /// Whether `at` lies between the lowest block and the end of the highest
-    /// chunk: two words read with no lock (they only widen), so a word just
-    /// past a chunk mapped a moment ago may be taken for outside.
+    /// chunk: two words read with no lock. They only widen, and a chunk's
+    /// are written under the heap lock before any block of it is handed out,
+    /// so a reference read to one of its blocks finds the envelope already
+    /// covering it (stores are not reordered with stores on x86, nor loads
+    /// with loads).
     public static bool InEnvelope(nuint at) => at >= _floor && at < _ceiling;
     static nuint _memo;          // the chunk the last lookup hit
     static long _heapBytes;     // every chunk's size, summed
