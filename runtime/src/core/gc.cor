@@ -13627,7 +13627,6 @@ public static class Gc
     [MethodImpl(MethodImplOptions.NoInlining)]
     static bool MarkWord(nuint at, nuint local)
     {
-        if (CountMarks) MarkCalls = MarkCalls + 1;
         nuint block;
         nuint tail;
         nuint home = 0;
@@ -13644,10 +13643,12 @@ public static class Gc
             // comes after), and one made since holds only newcomers: a page's
             // are refused by their headers or marked and kept, a mixed
             // chunk's by its start table, which is not this cycle's.
+            //
             // OUTSIDE THE TABLE'S WINDOW (long mode): the table was whole as the
             // mark began (HeapChunks.Whole), so a heap word out there is in a
             // chunk mapped since, whose blocks this cycle cannot name.
             if (!InWindow(at)) return _concurrent && HeapChunks.InEnvelope(at);
+            if (CountMarks) MarkCalls = MarkCalls + 1;
             nuint chunk = Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes);
             block = 0;
             tail = 0;
@@ -13671,6 +13672,7 @@ public static class Gc
         }
         else if (_snapshots)
         {
+            if (CountMarks) MarkCalls = MarkCalls + 1;
             searched = true;
             nuint chunk = HeapChunks.OfSnapshot(at);
             block = chunk == 0 ? 0 : SnapshotBlockIn(chunk, at);
@@ -13679,6 +13681,7 @@ public static class Gc
         }
         else
         {
+            if (CountMarks) MarkCalls = MarkCalls + 1;
             block = (nuint)BlockForPointer(at);
             tail = block == 0 ? 0 : (nuint)TailOf(block);
             home = block == 0 ? 0 : HeapChunks.Of(block);
@@ -13781,8 +13784,9 @@ public static class Gc
     /// whole (BuildBlockAnchors), else 0: MarkWord's way in, and MarkRef's.
     static nuint _markSlots;
 
-    /// A word of a block being scanned, marked from: those that lie in no
-    /// chunk -- null above all -- turned away by one load before the call.
+    /// A word of a block being scanned, marked from: a null, and a word in
+    /// the table's window that lies in no chunk, turned away here with no
+    /// call; any other word goes on to MarkWord.
     /// True where the word may name a young block this cycle cannot name
     /// (MarkWord), for the caller to card its slot again (Recard).
     static bool MarkRef(nuint at, nuint local)
@@ -13791,8 +13795,12 @@ public static class Gc
         // A word outside the table's window goes on to MarkWord, which says
         // of it (long mode); one call here, so that this stays small enough
         // to be put in place in the scan loops.
-        // (Written out instead, InWindow's test made MarkRef too big to be put in
-        // place on x86-64: one call a word there either way.)
+        // NULL FIRST, most of the words a scan meets: in long mode the window
+        // where the heap is does not cover address 0, and a null would go on
+        // to MarkWord's call. In the window, a word in no chunk is answered
+        // here by the table; any other word goes on to MarkWord, which says
+        // of one outside the window (a chunk mapped since).
+        if (at == 0) return false;
         if (slots != 0 && InWindow(at) && Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0) return false;
         return MarkWord(at, local);
     }
