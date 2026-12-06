@@ -13648,6 +13648,8 @@ public static class Gc
             // mark began (HeapChunks.Whole), so a heap word out there is in a
             // chunk mapped since, whose blocks this cycle cannot name.
             if (!InWindow(at)) return _concurrent && HeapChunks.InEnvelope(at);
+            // (MarkCalls: the words MarkWord looks a chunk up for; a null
+            // MarkRef answers first in long mode is not one.)
             if (CountMarks) MarkCalls = MarkCalls + 1;
             nuint chunk = Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes);
             block = 0;
@@ -13792,15 +13794,18 @@ public static class Gc
     static bool MarkRef(nuint at, nuint local)
     {
         nuint slots = _markSlots;
-        // A word outside the table's window goes on to MarkWord, which says
-        // of it (long mode); one call here, so that this stays small enough
-        // to be put in place in the scan loops.
-        // NULL FIRST, most of the words a scan meets: in long mode the window
-        // where the heap is does not cover address 0, and a null would go on
-        // to MarkWord's call. In the window, a word in no chunk is answered
-        // here by the table; any other word goes on to MarkWord, which says
-        // of one outside the window (a chunk mapped since).
+        // In the table's window, a word in no chunk is answered here by the
+        // table, with no call; any other word goes on to MarkWord -- one call
+        // here, so that this stays small enough to be put in place in the
+        // scan loops (InWindow's test written out made it too big on
+        // x86-64), and MarkWord says of a word outside the window (a chunk
+        // mapped since). NULL FIRST in long mode, most of the words a scan
+        // meets: the window where the heap is does not cover address 0, and
+        // a null would go on to MarkWord's call (on i386 the table answers
+        // it with its one load, as before).
+#if TARGET_64BIT
         if (at == 0) return false;
+#endif
         if (slots != 0 && InWindow(at) && Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0) return false;
         return MarkWord(at, local);
     }
@@ -13813,7 +13818,7 @@ public static class Gc
     /// cannot name (MarkRef, MarkWord), the next cycle reads the slot when it
     /// can. Called by the scans of a heap block's or a card's words after
     /// MarkRef answers true -- MarkRef put in place in each loop, so a null
-    /// word costs its one load and compare as before.
+    /// word costs no call (MarkRef).
     static void Recard(nuint slot)
     {
         nuint cards = Runtime.Cards;
