@@ -1331,8 +1331,12 @@ public static class Gc
         _cardsSeenTried = true;
         if (!held) GcLock.Exit();
         if (!mine) return;
-        // (Mapped with the lock let go where the caller does not hold it:
-        // the lock is not held across a platform call that does not need it.)
+        // (Mapped with the heap lock let go where the caller does not hold
+        // it: a kernel's MapLazy takes its range lock, its page-table lock
+        // and the lazy gate, and refills its pool of frames, none of which
+        // needs the heap lock held around it -- Start's path holds it
+        // across the other tables' MapLazy already, which shows it is
+        // allowed, not that it is wanted.)
         nuint seen = Platform.MapLazy((nuint)CardTableBytes);
         if (seen == 0)
         {
@@ -19305,9 +19309,12 @@ public static class HeapChunks
     // THE BATCH'S PAGES NOT YET MADE: [_freshLow, _freshNext), mapped and
     // untouched, given out from the top down.
     static nuint _freshLow, _freshNext, _freshBytes;
-    /// The batch's pages not yet made, [FreshLow, FreshNext), read under the
-    /// heap lock (Gc.MakeCardsSeen).
+    /// The batch's pages not yet made are [FreshLow, FreshNext), both read
+    /// under the heap lock (Gc.MakeCardsSeen). FreshLow: the batch's first
+    /// page.
     internal static nuint FreshLow => _freshLow;
+    /// FreshNext: the end of the pages not yet made, lowered by each page
+    /// made (TakeFresh); equal to FreshLow once the batch is used up.
     internal static nuint FreshNext => _freshNext;
 
     /// A page of the last batch not yet given out, made now -- its header
