@@ -388,6 +388,11 @@ public static class AsyncTransform
             }
         }
 
+        // THE BODY'S OWN RETURNS, found before the split adds the returns that
+        // end an invocation to be resumed: at these the method has finished,
+        // and its saved registers are emptied below.
+        List<Instr> completions = f.Blocks.SelectMany(b => b.Instrs).Where(i => i.Op == Opcode.Ret).ToList();
+
         // ---- split each suspension into a save and a resumption ------------------
         Block originalEntry = f.Entry;
         List<Block> resumptions = new();
@@ -480,6 +485,34 @@ public static class AsyncTransform
             }
             resumeBlock.Instrs.AddRange(after);
             resumptions.Add(resumeBlock);
+        }
+
+        // A FINISHED MACHINE'S SAVED REGISTERS EMPTIED: each field kept what a
+        // register held at the last suspension that saved it, and the machine
+        // outlives the method -- a value a continuation or a task holds -- so a
+        // field naming a block the method freed since (an owned variable, a
+        // buffer given back) named the address the next block of that size
+        // was laid at: kept by the machine's whole-word scan, and taken by the
+        // checks for an old block's lost mark. Not at the returns the split
+        // made, whose invocation is resumed from these very fields.
+        if (regField.Count > 0)
+        {
+            foreach (Instr ret in completions)
+            {
+                (Block cb, int c) = Locate(f, ret);
+                List<Instr> empty = new();
+                foreach ((VReg v, int field) in regField.OrderBy(p => p.Value))
+                {
+                    // Only what may be an address: a number or a float names no block.
+                    if (v.Type != word) continue;
+                    empty.Add(new Instr
+                    {
+                        Op = Opcode.Store, Size = v.Type.Bytes(), Offset = field,
+                        Operands = { RegOperand.Of(machine), new ImmOperand(0, v.Type) },
+                    });
+                }
+                cb.Instrs.InsertRange(c, empty);
+            }
         }
 
         // ---- the dispatch ------------------------------------------------------------------

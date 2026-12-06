@@ -788,7 +788,9 @@ public static class Gc
     /// from its command line (gc.checkoldcards=1).
     public static bool CheckOldCards;
 
-    // THE FREE JOURNAL (gc.freejournal=1): every block a sweep frees, and
+    // THE FREE JOURNAL (gc.freejournal=1), best-effort -- one slot an address,
+    // the last free written there, two plain stores from whichever thread
+    // frees: every block a sweep frees, and
     // every one freed by hand, written down by its address -- the cycle,
     // whether it was minor, concurrent, or a free by hand -- so that a
     // block found free under a live reference says which collection took
@@ -862,7 +864,6 @@ public static class Gc
     }
     static long _oldCardsReports;
     static long _aloneSaid;
-
 
     /// Corsac.GC.Verify: after a minor cycle has marked, every old block is
     /// read word by word, and a word that lands on a young block this cycle
@@ -9766,11 +9767,6 @@ public static class Gc
             FreesDroppedMarking = FreesDroppedMarking + 1;
             return;
         }
-        // THE FREE JOURNAL HEARS EVERY FREE BY HAND from here, whichever way
-        // it goes below (the buffer's top, in place, a page, a merge): a
-        // free that refuses the block after this leaves a word the checks
-        // read as a free, which they print and never act on.
-        NoteFreed(at - HeaderBytes, 2);
 
         nuint tb = Sys.ThreadBlock();
 
@@ -9833,6 +9829,7 @@ public static class Gc
             // has never been written; the bytes are cleared here instead.
             ZeroWords(block, ptr);
             Unmark(rewound, block);
+            NoteFreed(block, 2);
             Sys.WriteAddress(tb + Tls.AllocPtr, block);
             Frees = Frees + 1;
             FreedBytes = FreedBytes + (long)size;
@@ -9895,6 +9892,7 @@ public static class Gc
                     ZeroWords(block + HeaderBytes, block + bytes);
                     StampClass(block, bytes, FlagFree);
                     Unmark(page, block);
+                    NoteFreed(block, 2);
                     // Back on a list the thread was charged for (Charge).
                     Sys.WriteAddress(block + KindAt, Sys.ReadAddress(slot + WordSize.Bytes));
                     Sys.WriteAddress(slot + WordSize.Bytes, block);
@@ -10045,6 +10043,7 @@ public static class Gc
             }
             FreeInPlace(block, size);
             Unmark(whole, block);
+            NoteFreed(block, 2);
             GcLock.Exit();
             return;
         }
@@ -10534,6 +10533,7 @@ public static class Gc
         {
             FreeInPlace(block, size);
             Unmark(owning, block);
+            NoteFreed(block, 2);
             return;
         }
         Merge(block);
@@ -12858,6 +12858,7 @@ public static class Gc
             return;
         }
         Unmark(chunk, block);
+        NoteFreed(block, 2);
 
         nuint first = HeapChunks.First(chunk);
         nuint end = HeapChunks.End(chunk);
@@ -17637,7 +17638,7 @@ public static class Gc
                         deadSize = deadSize + size;
                         if ((word & FlagFree) == 0) CollectedBytes = CollectedBytes + (long)size;
                         // Journaled as a class page's dead run is (ClearDeadRun).
-                        if ((word & FlagFree) == 0) NoteFreed(block, 1);
+                        if (_journalAddr != 0 && (word & FlagFree) == 0) NoteFreed(block, 1);
                         if (AllocSamples.Tracking && (word & FlagFree) == 0) AllocSamples.Collected(block + HeaderBytes);
                         if (_heapCheck) Forget(block);
                         if (_deadCensus && (word & FlagFree) == 0)
