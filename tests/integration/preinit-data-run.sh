@@ -5,8 +5,10 @@
 # read a later field, null then in .NET. A default or a constant between two
 # candidates reads nothing -- laid down as data, or stored after code -- so
 # the candidate after it is still one; code there ends the run. Told apart by
-# the link's count of candidates (--preinit-report), the same program three
-# ways: nothing between, a default between, code between.
+# the link's count of candidates (--preinit-report: "X of Y statics", Y the
+# candidates the binder marked), the same program four ways: nothing between,
+# a default between (DataInitialiser, stored after the candidate A), a
+# constant between (PreinitConstant), code between (one candidate fewer: B).
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
@@ -50,10 +52,17 @@ EOF
 
 program none ''
 program default 'public static int N = default;'
+program constant 'public static int N = 5;'
 program code 'public static int N = Program.Compute();'
 
-none=$(cat "$work/none.count"); default=$(cat "$work/default.count"); code=$(cat "$work/code.count")
-test "$default" = "$none" || fail "a default between two candidates changed the link's count: $none, then $default"
-test "$code" != "$none" || fail "code between two candidates left the count as it was ($none): B should no longer be a candidate"
+# The candidates the binder marked (Y), and those the link made (X).
+marked() { cut -d' ' -f2 "$work/$1.count"; }
+made() { cut -d' ' -f1 "$work/$1.count"; }
+for kind in default constant; do
+    test "$(marked $kind)" = "$(marked none)" || fail "a $kind between two candidates changed the candidates: $(marked none), then $(marked $kind)"
+    test "$(made $kind)" = "$(made none)" || fail "a $kind between two candidates changed what the link made: $(made none), then $(made $kind)"
+done
+test "$(marked code)" = "$(($(marked none) - 1))" || fail "code between two candidates: $(marked code) candidates, not one fewer than $(marked none) (B should no longer be one)"
 
-printf 'PASS data never ends the run of statics (%s, default %s, code %s): %s\n' "$none" "$default" "$code" "$work"
+printf 'PASS data never ends the run of statics (%s, default %s, constant %s, code %s): %s\n' \
+    "$(cat "$work/none.count")" "$(cat "$work/default.count")" "$(cat "$work/constant.count")" "$(cat "$work/code.count")" "$work"

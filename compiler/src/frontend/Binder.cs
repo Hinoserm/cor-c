@@ -4702,8 +4702,9 @@ public sealed partial class Binder
                 dataRun = false;
                 continue;
             }
-            // DATA NEVER ENDS THE LINK'S RUN (here: data stored after code;
-            // laid down, it never reaches this line): it reads
+            // DATA NEVER ENDS THE LINK'S RUN (here: data stored after an
+            // initialiser that is code or a candidate; laid down, it never
+            // reaches this line): it reads
             // nothing, so no later field can be seen through it -- one rule
             // with InitialiserClasses, which every other unit reads.
             if (!PreinitConstant(initial) && !(m is FieldDecl stored && DataInitialiser(stored, initial, out _))) candidates = false;
