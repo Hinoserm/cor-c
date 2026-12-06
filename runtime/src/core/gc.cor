@@ -728,10 +728,12 @@ public static class Gc
     // in the cycle's marking (ScanTakenCards).
     static nuint _taken;
     // WHAT EACH CARD'S SNAPSHOT SAID, under the checks (Checking), a byte a
-    // card: 1 set by a store, 2 in a young chunk, 4 a page left unwalked,
-    // 8 an old block there (the walk's flag or _oldCards), 16 kept to be
-    // read, 32 written this minor cycle. VerifyMinor says the parent's, so a
-    // report names the path that left it unread.
+    // card: 1 set by a store, 2 in a young chunk, 8 an old block there (the
+    // walk's flag), 16 kept to be read, 32 looked at by this minor cycle's
+    // snapshot (the table is cleared over every chunk as the cycle's cards
+    // begin, BeginCards). VerifyMinor says the parent's, so a report names
+    // the path that left it unread. The walked path only: under the checks
+    // the pages are always walked (_pagesUnwalked is off).
     static nuint _cardsSeen;
     // THE CARDS A PAGE'S OLD BLOCKS LIE IN, a byte a card as the cards are,
     // written as each page is swept (SweepPage, SweepPageAlone): what a
@@ -938,12 +940,11 @@ public static class Gc
                                 SayNumber("gc verify:   concurrent ", _concurrent ? 1 : 0);
                                 SayNumber("gc verify:   rescan passes so far ", RescanPasses);
                                 // WHAT THE SNAPSHOT DID WITH THE OLD BLOCK'S CARD (_cardsSeen).
-                                SayNumber("gc verify:   card at the snapshot (1 set|2 young chunk|4 unwalked|8 old there|16 kept|32 recorded) ",
+                                SayNumber("gc verify:   card at the snapshot (1 set|2 young chunk|8 old there|16 kept|32 looked at; 0 not looked at) ",
                                     _cardsSeen != 0 ? Sys.Read8(_cardsSeen + (p >> Runtime.CardShift)) : 0);
                                 SayNumber("gc verify:   old cards byte ", _oldCards != 0 ? Sys.Read8(_oldCards + (p >> Runtime.CardShift)) : 0);
                                 SayNumber("gc verify:   old block's chunk walked this cycle ", HeapChunks.StartsCycle(chunk) == _cycle ? 1 : 0);
                                 SayNumber("gc verify:   old block's page class ", HeapChunks.PageClass(chunk));
-                                SayNumber("gc verify:   pages unwalked ", _pagesUnwalked ? 1 : 0);
                                 SayNumber("gc verify:   old block in a captured buffer ", BufferOverlaps(block, block + size) ? 1 : 0);
                                 SayFreed("gc verify:   old block", block + HeaderBytes);
                                 SayFreed("gc verify:   young block", target + HeaderBytes);
@@ -1356,7 +1357,8 @@ public static class Gc
         CommitCards(Sys.DataStart(), Sys.DataEnd() - Sys.DataStart());
     }
 
-    /// THE CARDS OF [at, at + bytes) COMMITTED, in both tables: what a store
+    /// THE CARDS OF [at, at + bytes) COMMITTED, in every table (the cards,
+    /// the taken, the old cards, the checks' record): what a store
     /// there marks is a page that is there, so a card mark never takes a
     /// lazily committed page's fault (Platform.MapLazy) for memory the
     /// collector knows of. Called in thread context as the heap grows by a
@@ -2506,6 +2508,17 @@ public static class Gc
     {
         _cardsWhich = 0;
         _cardsOpen = false;
+        // THIS CYCLE'S RECORD ONLY (_cardsSeen): what a byte says of a card
+        // the snapshot did not look at is "nothing", not an older cycle's.
+        if (_minor && _cardsSeen != 0 && Checking())
+        {
+            for (nuint chunk = HeapChunks.Newest(); chunk != 0; chunk = HeapChunks.Next(chunk))
+            {
+                nuint first = chunk >> Runtime.CardShift;
+                nuint last = (HeapChunks.Limit(chunk) - 1) >> Runtime.CardShift;
+                Sys.MemorySet(_cardsSeen + first, 0, last - first + 1);
+            }
+        }
     }
 
     /// AT THE SNAPSHOT: every set card over the heap cleared, with the heap
@@ -2569,14 +2582,14 @@ public static class Gc
                 if (!young)
                 {
                     if (set) Sys.Write8(_taken + card, 1);
-                    if (seen != 0) Sys.Write8(seen + card, (byte)(32 | (set ? 17 : 0) | (unwalked ? 4 : 0)));
+                    if (seen != 0) Sys.Write8(seen + card, (byte)(32 | (set ? 17 : 0)));
                 }
                 else
                 {
                     bool old = unwalked ? Sys.Read8(_oldCards + card) != 0 : Sys.Read8(_taken + card) == 2;
                     bool keep = set && (old || BufferOverlaps(card << Runtime.CardShift, (card + 1) << Runtime.CardShift));
                     Sys.Write8(_taken + card, keep ? (byte)1 : (byte)0);
-                    if (seen != 0) Sys.Write8(seen + card, (byte)(32 | 2 | (set ? 1 : 0) | (unwalked ? 4 : 0) | (old ? 8 : 0) | (keep ? 16 : 0)));
+                    if (seen != 0) Sys.Write8(seen + card, (byte)(32 | 2 | (set ? 1 : 0) | (old ? 8 : 0) | (keep ? 16 : 0)));
                 }
                 card = card + 1;
             }
