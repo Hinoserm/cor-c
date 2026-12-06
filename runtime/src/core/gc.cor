@@ -7199,12 +7199,19 @@ public static class Gc
             if (page == 0 || HeapChunks.StartsCycle(page) != _cycle) return;
             nuint at = HeapChunks.First(page);
             nuint end = HeapChunks.End(page);
-            while (at < end)
+            // BY THE CLASS'S GRID, as the snapshot walks a page
+            // (SnapshotPage), not by each header's size: a slot whose
+            // header is not the class's size is a damaged one (NoteDamaged),
+            // given no start and passed -- stepped by what its header said,
+            // the walk ended there or went on off the grid, and the slots
+            // after it were left out of the snapshot or written in askew.
+            nuint cls = HeapChunks.PageClass(page);
+            if (cls == 0) return;
+            nuint size = ClassSize(cls - 1);
+            while (at + size <= end)
             {
                 nuint word = Sys.ReadAddress(at);
-                nuint size = word & SizeMask;
-                if (size < LeastBlock || Beyond(at, size, end)) break;
-                if ((word & FlagFree) == 0)
+                if ((word & SizeMask) == size && (word & FlagFree) == 0)
                 {
                     HeapChunks.SetStartShared(page, at);
                 }
@@ -7304,7 +7311,25 @@ public static class Gc
             nuint word = Sys.ReadAddress(block);
             if ((word & SizeMask) != size)
             {
-                break;
+                // A DAMAGED SLOT (NoteDamaged): kept as it is and counted
+                // live, the page young for every cycle to walk again, and
+                // the sweep gone on with by the grid. Stopping here left
+                // the page's later blocks uncounted -- and a page with
+                // nothing counted live is given back (PlacePage).
+                if (run != 0)
+                {
+                    ClearDeadRun(run, block, size);
+                    if (tail == 0) head = run;
+                    else Sys.WriteAddress(tail + KindAt, run);
+                    tail = block - size;
+                    freeBytes = freeBytes + (block - run);
+                    run = 0;
+                }
+                live = live + 1;
+                liveBytes = liveBytes + size;
+                stillYoung = true;
+                block = block + size;
+                continue;
             }
             SweepVisits = SweepVisits + 1;
             if (_heapCheck) CheckGuard(block, "a class page's sweep");
@@ -7444,7 +7469,21 @@ public static class Gc
             nuint word = Sys.ReadAddress(block);
             if ((word & ~(nuint)7) != size)
             {
-                break;
+                // A damaged slot: kept, counted live, passed (SweepPage).
+                if (run != 0)
+                {
+                    ClearDeadRun(run, block, size);
+                    if (tail == 0) head = run;
+                    else Sys.WriteAddress((tail + kindAt), run);
+                    tail = block - size;
+                    freeBytes = freeBytes + (block - run);
+                    run = 0;
+                }
+                live = live + 1;
+                liveBytes = liveBytes + size;
+                stillYoung = true;
+                block = block + size;
+                continue;
             }
             bool free = (word & FlagFree) != 0;
             bool marked = marks != 0 && !free && HeapChunks.TestBit(page, marks, block);
@@ -8481,6 +8520,14 @@ public static class Gc
         {
             due = true;
             ShortCollections = ShortCollections + 1;
+        }
+        // NOT AT ONCE AFTER A CYCLE GIVEN UP (RetryRoom): the quota is still
+        // passed -- nothing was freed -- and every slow allocation after it
+        // would begin the whole cycle again.
+        if (due && _retryAt != 0 && _since + (long)need < _retryAt)
+        {
+            due = false;
+            RetriesPutOff = RetriesPutOff + 1;
         }
         if (due && HeapChunks.Any())
         {
@@ -15343,6 +15390,7 @@ public static class Gc
         uint t0 = clock != 0 ? Sys.Low32(Sys.Call(clock, 0, 0, 0)) : 0;
         if (!_concurrent) MarkExempt();
         GcRoots.ScanAll();
+        ScanDamaged();
 
         // A MINOR CYCLE'S OTHER ROOTS, read with the ordinary ones: what old
         // objects were given since the last cycle, and what the stacks held
@@ -16054,6 +16102,79 @@ public static class Gc
         else if (Sys.Read32(Sys.AddressOf(ref _sleepers)) != 0) Platform.Wake(GcLock.Words() + GcLock.GreyTail, 0x7FFFFFFF);
     }
 
+    // A CYCLE GIVEN UP IS NOT BEGUN AGAIN AT ONCE. It frees nothing, so the
+    // quota that called for it is still passed, and the next slow allocation
+    // -- every one, on every thread -- began the whole cycle again: the
+    // stop's walk of every chunk, the cards, the rounds. Where what made it
+    // give up was still there the next time (a page whose header a stray
+    // write had broken: no snapshot, at every try), a kernel's heap of 76 MB
+    // was walked 15,905 times in half an hour, grew to 580 MB uncollected,
+    // and the program whose allocations paid for the walks spent five
+    // sixths of its time in them (the SK8V, 2026-12-06). So the pressure
+    // collection waits, after a give-up, until a little more has been
+    // allocated -- a sixteenth of the quota, and no less than MinThreshold
+    // -- and twice as much after each give-up that follows with no cycle
+    // finished between, up to sixteen quotas: what the tries cost stays in
+    // proportion to what the program allocates, however long the cause
+    // lasts, and one lost barrier report (the usual give-up, gone by the
+    // next try) costs a sixteenth of a quota of delay. A cycle made to its
+    // end (FinishCycle) ends the run. THE COLLECTIONS MEMORY ITSELF DEMANDS
+    // -- a request the heap has no room for (AllocClass, CollectedNothing),
+    // one asked for (CollectMade) -- are not put off: they count their own
+    // tries, and end in out of memory.
+    //
+    // (The other collectors that can fail a concurrent cycle fall back to
+    // one with the world stopped -- HotSpot's CMS and G1 to a full
+    // collection on a concurrent-mode or evacuation failure, .NET's
+    // background collection to a blocking one. There is none to fall back
+    // to here: several threads are never collected alone (CollectBoth), and
+    // a snapshot a broken chunk refused is refused with the world stopped
+    // as well.)
+    static long _givenUpRun;        // cycles given up since the last one made to its end
+    static long _retryAt;           // _since below which no pressure collection begins; 0, none waited for
+    /// Slow allocations that found a collection due and waited for the
+    /// retry instead (RetryRoom); the longest run of cycles given up.
+    public static long RetriesPutOff, LongestGivenUpRun;
+
+    const int RetryDoublingsMost = 8;
+
+    /// What must be allocated after a give-up before the next pressure
+    /// collection: see above. The heap lock is held.
+    static long RetryRoom()
+    {
+        long room = _threshold / 16;
+        if (room < MinThreshold) room = MinThreshold;
+        long doublings = _givenUpRun - 1;
+        if (doublings > RetryDoublingsMost) doublings = RetryDoublingsMost;
+        return doublings > 0 ? room << (int)doublings : room;
+    }
+
+    /// A RUN OF GIVE-UPS IS SAID, asked for or not: at the fourth in a row
+    /// and each time the run doubles after, with every reason's count and
+    /// what broke the walks. One give-up is ordinary; four with no cycle
+    /// finished between is a heap that is not being collected, and its
+    /// owner must hear it from the collector -- the kernel above printed
+    /// "22 collections" for half an hour and nothing else. Allocates
+    /// nothing and takes no lock (SayNumber); the heap lock is held.
+    static void SayGivenUp()
+    {
+        long run = _givenUpRun;
+        if (run > LongestGivenUpRun) LongestGivenUpRun = run;
+        if (run < 4 || (run & (run - 1)) != 0) return;
+        SayNumber("gc: cycles given up in a row, nothing collected: ", run);
+        SayNumber("gc:   for no snapshot ", GaveUpNoSnapshot);
+        SayNumber("gc:   the stop's list ", GaveUpStopList);
+        SayNumber("gc:   the walk ", GaveUpWalk);
+        SayNumber("gc:   the barrier lost ", GaveUpBarrierLost);
+        SayNumber("gc:   the barrier at the scan ", GaveUpBarrierAtScan);
+        SayNumber("gc:   walks broken by a page ", WalkPage);
+        SayNumber("gc:   by a block ", WalkBadBlock);
+        SayNumber("gc:   by no index ", WalkNoIndex);
+        SayNumber("gc:   by no anchors ", WalkNoAnchors);
+        SayNumber("gc:   heap bytes ", HeapChunks.HeapBytes);
+        SayNumber("gc:   the next try after bytes allocated ", _retryAt - _since);
+    }
+
     /// A concurrent collection that cannot finish soundly -- a barrier
     /// report was lost, the barrier's pool empty -- is given up: every thread is seen out
     /// of its barrier, nothing is freed, and its marks are left where they
@@ -16117,6 +16238,9 @@ public static class Gc
         _forceMajor = true;
         _minor = false;
         Aborted = Aborted + 1;
+        _givenUpRun = _givenUpRun + 1;
+        _retryAt = _since + RetryRoom();
+        SayGivenUp();
         HeapChunks.FreshStamp = HeapChunks.NoCycle;
         Sys.AtomicSwap32(ctl + GcLock.Abort, 0);
         Sys.AtomicSwap(ctl + GcLock.Collector, 0);
@@ -16146,6 +16270,8 @@ public static class Gc
         _sweeping = false;
         ResetStopBlocks();          // the stop's list, kept for GiveUp (ScanStopBlocks)
         _putOff = false;            // a cycle made to its end: nothing is owed
+        _givenUpRun = 0;            // nor is a retry waited for (RetryRoom)
+        _retryAt = 0;
         RestartRecycling();
         _snapshots = false;
         _markSlots = 0;
@@ -17149,6 +17275,10 @@ public static class Gc
         // sets them. Listed in the walk below, done after it (SnapshotTogether).
         _walkTogether = !stepping && Workers > 0 && !_census && !_heapCheck && !_verify && !_deadCensus
                      && HeapChunks.HeapBytes >= WorkersWorthBytes && SnapshotQueue();
+        // The damaged slots' table: mapped before workers may need it (a
+        // worker cannot, NoteDamaged), and turned to this cycle's half.
+        if (_walkTogether) MapDamaged();
+        BeginDamaged();
         // A MINOR CYCLE WITH THE WORLD STOPPED WALKS NO PAGE. A page's walk
         // wrote each block's start bit, flagged the cards its old blocks lie
         // in (OldCards), and -- in a major cycle -- took their marks off. The
@@ -17160,9 +17290,11 @@ public static class Gc
         // checking or counting walks them. A page left so keeps the start
         // table of an earlier cycle, which everything that reads one tells
         // by its cycle (StartsCycle) and takes the page by its class instead.
+        // (Nor once a page has had a damaged slot, DamagedSlots: such a
+        // slot is found, and read as roots, only by the page's walk.)
         _pagesUnwalked = _minor && !stepping && _oldCards != 0 && !_census && !_deadCensus && !_heapCheck
                       && !_verify && !_verifyGenerations && !VerifyHeap && !VerifyMarks && !WalkPages && _referencesEnd == 0
-                      && HeapChunks.Whole;
+                      && HeapChunks.Whole && DamagedSlots == 0;
         _snapCount = 0;
         _walkStepping = stepping;
         if (stepping) HeapChunks.MarkWalks();
@@ -17401,7 +17533,10 @@ public static class Gc
                 || Sys.ReadAddress(block + size - FooterBytes) != header)
             {
                 WalkBadBlock = WalkBadBlock + 1;
-                if (StatsAsked || Platform.GcStats()) SayBadBlock(chunk, block, header, size, end, stepping, step);
+                // Said when asked for, and unasked once cycles are being
+                // given up in a row (SayGivenUp): then it is what keeps the
+                // heap from being collected, and its owner must see where.
+                if (StatsAsked || Platform.GcStats() || _givenUpRun >= 2) SayBadBlock(chunk, block, header, size, end, stepping, step);
                 _walkEvery = false;
                 break;
             }
@@ -17456,6 +17591,158 @@ public static class Gc
     static int _snapNext;
     static nuint _snapDone;
     static nuint _snapBroken;
+
+    // ---- a page's damaged slots ---------------------------------------------
+    //
+    // A SLOT OF A SIZE-CLASS PAGE WHOSE HEADER IS NOT ITS CLASS'S SIZE has
+    // been written over by something that is not the allocator: a page's
+    // block has no footer, and the word a write past a block's end reaches
+    // first is the next slot's header (CheckRecent). THE PAGE'S CHAIN IS NOT
+    // BROKEN BY IT -- every slot is where the class's grid puts it, whatever
+    // its header says -- so one such slot is no reason to refuse the page,
+    // and with the page the snapshot, and with the snapshot every collection
+    // from then on: a kernel that met one gave up 15,905 cycles in half an
+    // hour, each a walk of the whole heap paid for by whichever thread
+    // allocated next, collected nothing, and grew from 76 MB live to the
+    // end of its memory (the SK8V, 2026-12-06; the sweeps' loops, which
+    // stopped at such a slot, would have counted the page's later blocks
+    // as none and given a page with nothing counted live back to the
+    // system under them).
+    //
+    // WHAT IS DONE WITH ONE, as SLUB's checks do with a slab object they
+    // find overwritten (mm/slub.c: said, fixed up, and the allocator goes
+    // on) rather than as a C library's, which ends the program:
+    //   - SAID, always and whether statistics were asked for or not, with
+    //     the page, the slot, its words and the slot before it -- whose
+    //     owner is the likeliest writer -- once for each slot newly found
+    //     (the last cycle's are remembered), the first few;
+    //   - GIVEN NO START in the snapshot, so nothing takes it for an
+    //     object: its kind word is as doubtful as its header, and a block
+    //     scanned by a kind that is not one reads what it should not;
+    //   - READ AS ROOTS, every word of it, as a stack is (ScanDamaged): if
+    //     only its header was hit the object is alive and in use, and what
+    //     it refers to must not be swept from under it;
+    //   - KEPT by the sweeps, counted as one live block, its page young so
+    //     that every cycle walks it again, and the slots after it swept as
+    //     any others;
+    //   - and the platform told, if it asked to be (OverwriteHook: a kernel
+    //     then watches that page's writes for the next one).
+    // A slot handed out again -- it was free, and still on its list -- has
+    // its header written by the allocator and is whole from then on.
+    //
+    // THE TABLE: two halves of a page each, this cycle's and the last's
+    // (which is what "newly found" is asked of), word 0 a count and then
+    // pairs of slot and size. Mapped at the first damaged slot, by the
+    // thread that holds the heap lock; a collection whose workers snapshot
+    // pages beside it maps it first (BeginAnchors), since a worker may not.
+    // More damaged slots in one cycle than a half holds is a heap past
+    // collecting, and the snapshot is refused as it always was.
+    const int DamagedBytes = 4096;
+    const int DamagedMost = DamagedBytes / (2 * WordSize.Bytes) - 1;
+    static nuint _damaged;          // the two halves, or 0 before the first
+    static nuint _damagedNow;       // this cycle's half
+    static long _damageSaid;
+    /// A page's slots found damaged by a snapshot, a slot counted at every
+    /// cycle that finds it so; and the words read as roots for them.
+    public static long DamagedSlots, DamagedWords;
+
+    static bool MapDamaged()
+    {
+        if (_damaged != 0) return true;
+        nuint made = Platform.Map(2 * DamagedBytes);
+        if (made == 0) return false;
+        _damaged = made;
+        _damagedNow = made;
+        return true;
+    }
+
+    /// A cycle's walk begins: the last cycle's half kept for "newly found",
+    /// the other emptied for this one.
+    static void BeginDamaged()
+    {
+        if (_damaged == 0) return;
+        _damagedNow = _damagedNow == _damaged ? _damaged + DamagedBytes : _damaged;
+        Sys.WriteAddress(_damagedNow, 0);
+    }
+
+    /// Slot `block` of page `chunk`, of class size `size`, whose header is
+    /// `header`: written into this cycle's table and said. False with no
+    /// table to be had or no room in it. Called by whoever snapshots the
+    /// page: the heap lock's holder, or a collector's worker beside it.
+    static bool NoteDamaged(nuint chunk, nuint block, nuint size, nuint header)
+    {
+        const int w = WordSize.Bytes;
+        if (_damaged == 0 && !(GcLock.HeldByMe() && MapDamaged())) return false;
+        nuint table = _damagedNow;
+        nuint i = Sys.AtomicAdd(table, 1u);
+        if (i >= DamagedMost) return false;
+        Sys.WriteAddress(table + (1 + i * 2) * w, block);
+        Sys.WriteAddress(table + (2 + i * 2) * w, size);
+        DamagedSlots = DamagedSlots + 1;
+        // Newly found: not in the last cycle's half.
+        nuint last = table == _damaged ? _damaged + DamagedBytes : _damaged;
+        nuint had = Sys.ReadAddress(last);
+        if (had > DamagedMost) had = DamagedMost;
+        for (nuint k = 0; k < had; k++)
+        {
+            if (Sys.ReadAddress(last + (1 + k * 2) * w) == block) return true;
+        }
+        if (_damageSaid < 8)
+        {
+            _damageSaid = _damageSaid + 1;
+            nuint first = HeapChunks.First(chunk);
+            SayNumber("gc: a page's slot has a header that is not its class's size, written over from outside the allocator; kept, read as roots, and the heap collected on -- slot ", block);
+            SayNumber("gc:   its page ", chunk);
+            SayNumber("gc:   the class's size ", size);
+            SayNumber("gc:   offset in the page ", block - chunk);
+            SayNumber("gc:   the page laid out to ", HeapChunks.End(chunk) - chunk);
+            SayNumber("gc:   the page's owner ", HeapChunks.Owner(chunk));
+            SayNumber("gc:   header now ", header);
+            for (nuint at = block + w; at < block + size && at < block + 8 * w; at = at + w)
+            {
+                SayNumber("gc:   then ", Sys.ReadAddress(at));
+            }
+            if (block >= first + size)
+            {
+                // The slot before it, whose end the write most likely ran
+                // past: its header, its kind, and its last words.
+                nuint before = block - size;
+                SayNumber("gc:   the slot before it: header ", Sys.ReadAddress(before));
+                SayNumber("gc:     kind ", Sys.ReadAddress(before + KindAt));
+                for (nuint at = size > 4 * w ? block - 4 * w : before + 2 * w; at < block; at = at + w)
+                {
+                    SayNumber("gc:     ending ", Sys.ReadAddress(at));
+                }
+            }
+            SayNumber("gc:   cycle ", _cycle);
+        }
+        if (OverwriteHook != 0 && block >= HeapChunks.First(chunk) + size) Sys.Call(OverwriteHook, block - size, size, 0);
+        return true;
+    }
+
+    /// This cycle's damaged slots read as roots, every word after the
+    /// header, as a stack's words are (ScanRoots): with the other roots,
+    /// alone or beside the program (CollectInner).
+    static void ScanDamaged()
+    {
+        const int w = WordSize.Bytes;
+        if (_damaged == 0) return;
+        nuint table = _damagedNow;
+        nuint count = Sys.ReadAddress(table);
+        if (count > DamagedMost) count = DamagedMost;
+        for (nuint i = 0; i < count; i++)
+        {
+            nuint block = Sys.ReadAddress(table + (1 + i * 2) * w);
+            nuint size = Sys.ReadAddress(table + (2 + i * 2) * w);
+            // Still a page's slot: its page is kept while it is damaged
+            // (the sweeps), and the heap lock was held from its snapshot to
+            // the stop's end; asked all the same before anything is read.
+            nuint chunk = HeapChunks.OfSnapshot(block);
+            if (chunk == 0 || HeapChunks.PageClass(chunk) == 0 || block + size > HeapChunks.End(chunk)) continue;
+            DamagedWords = DamagedWords + (long)(size / w - 1);
+            ScanRootsAttributed(block + HeaderBytes, block + size, 3, true);
+        }
+    }
 
     /// Room in the snapshot queue for a page of every chunk: two words each,
     /// the page and its anchor table. False when there is none to be had.
@@ -17524,8 +17811,8 @@ public static class Gc
     /// blocks are gathered and written once. What the chain walk does to each
     /// block -- its start, its old cards -- is done
     /// here for each allocated one. The heap lock is held and nobody owns the
-    /// page. False when a header is not the class's size: the page is broken,
-    /// and so is the snapshot.
+    /// page. A header that is not the class's size is a damaged slot
+    /// (NoteDamaged), passed; false only when it cannot be written down.
     static bool SnapshotPage(nuint chunk, nuint anchors)
     {
         nuint oldMarks = _minor ? ValidMarksOf(chunk) : 0;
@@ -17553,7 +17840,12 @@ public static class Gc
             nuint header = Sys.ReadAddress(block2);
             if ((header & ~(nuint)7) != size)
             {
-                return false;
+                // A DAMAGED SLOT (NoteDamaged): written down, given no start,
+                // and the page gone on with by its grid. Only with nowhere
+                // to write it down is the page, and the snapshot, broken.
+                if (!NoteDamaged(chunk, block2, size, header)) return false;
+                block2 = block2 + size;
+                continue;
             }
             if ((header & FlagFree) == 0)
             {
