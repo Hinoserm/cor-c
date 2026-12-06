@@ -13644,7 +13644,11 @@ public static class Gc
             // comes after), and one made since holds only newcomers: a page's
             // are refused by their headers or marked and kept, a mixed
             // chunk's by its start table, which is not this cycle's.
-            nuint chunk = InWindow(at) ? Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) : 0;
+            // OUTSIDE THE TABLE'S WINDOW (long mode): the table was whole as the
+            // mark began (HeapChunks.Whole), so a heap word out there is in a
+            // chunk mapped since, whose blocks this cycle cannot name.
+            if (!InWindow(at)) return _concurrent && HeapChunks.InEnvelope(at);
+            nuint chunk = Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes);
             block = 0;
             tail = 0;
             home = chunk;
@@ -13784,14 +13788,12 @@ public static class Gc
     static bool MarkRef(nuint at, nuint local)
     {
         nuint slots = _markSlots;
-        if (slots != 0)
-        {
-            // OUTSIDE THE TABLE'S WINDOW (long mode): the table was whole as the
-            // mark began (HeapChunks.Whole), so a heap word out there is in a
-            // chunk mapped since -- whose blocks this cycle cannot name.
-            if (!InWindow(at)) return _concurrent && HeapChunks.InEnvelope(at);
-            if (Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0) return false;
-        }
+        // A word outside the table's window goes on to MarkWord, which says
+        // of it (long mode); one call here, so that this stays small enough
+        // to be put in place in the scan loops.
+        // (Written out instead, InWindow's test made MarkRef too big to be put in
+        // place on x86-64: one call a word there either way.)
+        if (slots != 0 && InWindow(at) && Sys.ReadAddress(slots + (at >> 12) * WordSize.Bytes) == 0) return false;
         return MarkWord(at, local);
     }
 
@@ -13804,7 +13806,6 @@ public static class Gc
     /// can. Called by the scans of a heap block's or a card's words after
     /// MarkRef answers true -- MarkRef put in place in each loop, so a null
     /// word costs its one load and compare as before.
-
     static void Recard(nuint slot)
     {
         nuint cards = Runtime.Cards;
@@ -13822,7 +13823,10 @@ public static class Gc
     static bool InWindow(nuint at)
     {
 #if TARGET_64BIT
-        return HeapChunks.InSlotWindow(at);
+        // HeapChunks.InSlotWindow written out: a subtraction, a shift and a
+        // test, so that MarkRef, which every scanned word passes through,
+        // stays small enough to be put in place in the scan loops.
+        return ((at - HeapChunks.SlotLow) >> HeapChunks.SpanShift) == 0;
 #else
         return true;
 #endif
@@ -14345,10 +14349,14 @@ public static class Gc
     }
 
     /// A RANGE OF ROOTS, every word-aligned word of [from, to) marked from with
-    /// no card set again (ScanRange's Recard): roots read whole at every
-    /// cycle -- the statics where their cards are not read, a registered
-    /// range -- are read again anyway, and a stop block's every card is set
-    /// after its scan (CardsOver).
+    /// no card set again (ScanRange's Recard). The only words a root range
+    /// holds that the cycle cannot name are newcomers, made after the stop:
+    /// stored into a static, the store comes after the snapshot cleared the
+    /// statics' cards (TakeStaticCards) and sets its own, which the next
+    /// cycle reads; a block handed out during the stop is on the stop list,
+    /// marked black, and every card of it set (ScanStopBlocks, CardsOver); a
+    /// registered range is read whole at every cycle. (A young block of a
+    /// chunk not walked is reached through heap slots, which ScanRange cards.)
     static void ScanRootRange(nuint from, nuint to)
     {
         const int w = WordSize.Bytes;
@@ -17749,7 +17757,7 @@ public static class Gc
                 {
                     if (_heapCheck && (word & FlagFree) == 0) CheckGuard(block, "a chunk's sweep");
                     bool marked = marks != 0 && (word & FlagFree) == 0 && HeapChunks.TestBit(chunk, marks, block);
-                    if (!marked && (word & FlagFree) == 0 && Checking() && _concurrent && Newcomer(chunk, block, word) && !HeapChunks.IsYoung(chunk))
+                    if (!marked && _concurrent && (word & FlagFree) == 0 && Checking() && !HeapChunks.IsYoung(chunk) && Newcomer(chunk, block, word))
                         SayOldNewcomer(chunk, block, word);
                     if (!marked && !(_concurrent && Newcomer(chunk, block, word)))
                     {
@@ -18089,9 +18097,9 @@ public static class HeapChunks
     // whole of 32 bits, which no word holds as a number -- so a word inside
     // it is said by its shift (InWindow), and SlotSpan is a long.
 #if TARGET_64BIT
-    const int SpanShift = 36;
+    public const int SpanShift = 36;
 #else
-    const int SpanShift = 32;
+    public const int SpanShift = 32;
 #endif
     public const long SlotSpan = 1L << SpanShift;
     const nuint SlotEntries = (nuint)1 << (SpanShift - SlotShift);
