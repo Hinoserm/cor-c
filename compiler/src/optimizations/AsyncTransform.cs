@@ -390,14 +390,14 @@ public static class AsyncTransform
 
         // THE BODY'S OWN RETURNS, found before the split adds the returns that
         // end an invocation to be resumed: at these the method has finished,
-        // and its saved registers are emptied below. And its unwinds, where
-        // the body has no landing pad of its own: there an unwind leaves the
-        // method (an iterator's failure). With one, a throw may be caught in
-        // the body and go on -- the pad's catch-all ends in a return, which is
-        // the completion -- so no unwind is taken for one.
-        bool pads = f.Blocks.Any(b => b.IsLandingPad);
+        // and its saved registers are emptied below. And the unwinds that
+        // leave it, as the lowering named them (AsyncFrame.LeavingUnwinds: an
+        // iterator's failure, handed on by its outermost catch-all) -- not any
+        // unwind, which a handler in the body may catch and go on from (an
+        // async body's catch-all ends in a return, already a completion).
+        HashSet<Instr> leaving = new(frame.LeavingUnwinds, ReferenceEqualityComparer.Instance);
         List<Instr> completions = f.Blocks.SelectMany(b => b.Instrs)
-            .Where(i => i.Op == Opcode.Ret || i.Op == Opcode.Unwind && !pads).ToList();
+            .Where(i => i.Op == Opcode.Ret || i.Op == Opcode.Unwind && leaving.Contains(i)).ToList();
 
         // ---- split each suspension into a save and a resumption ------------------
         Block originalEntry = f.Entry;
